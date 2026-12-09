@@ -53,57 +53,57 @@ Each table compares the previous commit (left) to the current commit (right).
 - **allocs/op**: Number of heap allocations per operation. Measures GC pressure.
 
 ```
-                                      │ /tmp/old_bench_filtered.txt │      /tmp/new_bench_filtered.txt      │
-                                      │           sec/op            │    sec/op      vs base                │
-CrushOriginal-8                                        536.0n ± ∞ ¹    812.2n ± ∞ ¹       ~ (p=1.000 n=1) ²
-Placement-8                                            6.257µ ± ∞ ¹    5.438µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-PlacementDomainSpread-8                                5.453µ ± ∞ ¹    6.150µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-CrushOptimized-8                                       396.2n ± ∞ ¹    372.4n ± ∞ ¹       ~ (p=1.000 n=1) ²
-LoadGlobalConfig-8                                     11.45µ ± ∞ ¹    11.99µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashBytes/1MiB-8                                       3.518m ± ∞ ¹    3.879m ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashBytes/64MiB-8                                      241.7m ± ∞ ¹    216.6m ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashBytes/256MiB-8                                     892.4m ± ∞ ¹    883.1m ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashFile/1MiB-8                                        3.216m ± ∞ ¹    3.314m ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashFile/64MiB-8                                       257.2m ± ∞ ¹    246.3m ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashFile/256MiB-8                                       1.015 ± ∞ ¹     1.042 ± ∞ ¹       ~ (p=1.000 n=1) ²
-PadString-8                                            43.43n ± ∞ ¹    44.32n ± ∞ ¹       ~ (p=1.000 n=1) ²
-SanitizeLog/Safe-8                                     270.7n ± ∞ ¹    215.3n ± ∞ ¹       ~ (p=1.000 n=1) ²
-SanitizeLog/Unsafe-8                                   719.8n ± ∞ ¹    718.0n ± ∞ ¹       ~ (p=1.000 n=1) ²
-AWSChunkedReaderSigned-8                               468.9µ ± ∞ ¹    449.2µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-AWSChunkedReaderUnsigned-8                             430.3µ ± ∞ ¹    466.8µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-ParseAWSChunkHeader-8                                  50.30n ± ∞ ¹    45.72n ± ∞ ¹       ~ (p=1.000 n=1) ²
-ParseChecksum-8                                        413.6n ± ∞ ¹    371.6n ± ∞ ¹       ~ (p=1.000 n=1) ²
-ParseChecksumDynamicBaseline-8                         1.038µ ± ∞ ¹    1.036µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-LastModifiedHeader_AppendFormat-8                      219.1n ± ∞ ¹    256.1n ± ∞ ¹       ~ (p=1.000 n=1) ²
-LastModifiedHeader_Format-8                            304.6n ± ∞ ¹    290.2n ± ∞ ¹       ~ (p=1.000 n=1) ²
-EtagMatches-8                                          125.0n ± ∞ ¹    140.7n ± ∞ ¹       ~ (p=1.000 n=1) ²
-EtagMatchesSplit-8                                     237.9n ± ∞ ¹    267.5n ± ∞ ¹       ~ (p=1.000 n=1) ²
-ListPartsTime_AppendFormat-8                           113.9n ± ∞ ¹    124.9n ± ∞ ¹       ~ (p=1.000 n=1) ²
-ListPartsTime_Format-8                                 157.0n ± ∞ ¹    171.5n ± ∞ ¹       ~ (p=1.000 n=1) ²
-FormatListObjectsV2XML_AppendFormat-8                  548.1µ ± ∞ ¹    562.3µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-FormatListObjectsV2XML_OldFormat-8                     394.9µ ± ∞ ¹    403.9µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-PheromoneSelectReplica-8                               109.7n ± ∞ ¹    113.9n ± ∞ ¹       ~ (p=1.000 n=1) ²
-CheckMetricsAndSwap-8                                 10.320n ± ∞ ¹    8.787n ± ∞ ¹       ~ (p=1.000 n=1) ²
-IndexSearch-8                                          3.360n ± ∞ ¹    2.851n ± ∞ ¹       ~ (p=1.000 n=1) ²
-IndexDirectTracking-8                                 0.3305n ± ∞ ¹   0.3605n ± ∞ ¹       ~ (p=1.000 n=1) ²
-PickShedTarget-8                                       1.678µ ± ∞ ¹    1.648µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-WriteThrottled/unlimited-8                             5.550n ± ∞ ¹    5.249n ± ∞ ¹       ~ (p=1.000 n=1) ²
-WriteThrottled/throttled-10Gbps-8                      738.9µ ± ∞ ¹    738.9µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-LocalWrite/1MiB-8                                      469.0µ ± ∞ ¹    443.5µ ± ∞ ¹       ~ (p=1.000 n=1) ²
-LocalWrite/64MiB-8                                     28.05m ± ∞ ¹    25.03m ± ∞ ¹       ~ (p=1.000 n=1) ²
-LocalWrite/256MiB-8                                    107.4m ± ∞ ¹    105.9m ± ∞ ¹       ~ (p=1.000 n=1) ²
-ReadVerify/1MiB-8                                      3.539m ± ∞ ¹    3.145m ± ∞ ¹       ~ (p=1.000 n=1) ²
-ReadVerify/64MiB-8                                     250.3m ± ∞ ¹    291.1m ± ∞ ¹       ~ (p=1.000 n=1) ²
-ReadVerify/256MiB-8                                    880.2m ± ∞ ¹    864.0m ± ∞ ¹       ~ (p=1.000 n=1) ²
-TrustedRead/1MiB-8                                     3.978m ± ∞ ¹    3.910m ± ∞ ¹       ~ (p=1.000 n=1) ²
-TrustedRead/64MiB-8                                    267.3m ± ∞ ¹    254.0m ± ∞ ¹       ~ (p=1.000 n=1) ²
-TrustedRead/256MiB-8                                  1321.1m ± ∞ ¹    904.6m ± ∞ ¹       ~ (p=1.000 n=1) ²
-S3PutSpool/1MiB-8                                      4.941m ± ∞ ¹    4.160m ± ∞ ¹       ~ (p=1.000 n=1) ²
-S3PutSpool/64MiB-8                                     316.3m ± ∞ ¹    276.3m ± ∞ ¹       ~ (p=1.000 n=1) ²
-S3PutSpool/256MiB-8                                     1.375 ± ∞ ¹     1.130 ± ∞ ¹       ~ (p=1.000 n=1) ²
-ParseACLResource_Split-8                               14.84n ± ∞ ¹    10.18n ± ∞ ¹       ~ (p=1.000 n=1) ²
-ParseACLResource_IndexByte-8                           16.32n ± ∞ ¹    11.79n ± ∞ ¹       ~ (p=1.000 n=1) ²
-geomean                                                46.46µ          45.00µ        -3.14%
+                                      │ /tmp/old_bench_filtered.txt │      /tmp/new_bench_filtered.txt       │
+                                      │           sec/op            │    sec/op      vs base                 │
+CrushOriginal-8                                        370.0n ± ∞ ¹    416.2n ± ∞ ¹        ~ (p=1.000 n=1) ²
+Placement-8                                            3.942µ ± ∞ ¹    3.925µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+PlacementDomainSpread-8                                4.203µ ± ∞ ¹    4.076µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+CrushOptimized-8                                       274.4n ± ∞ ¹    278.1n ± ∞ ¹        ~ (p=1.000 n=1) ²
+LoadGlobalConfig-8                                     7.844µ ± ∞ ¹    7.800µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashBytes/1MiB-8                                       2.710m ± ∞ ¹    2.840m ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashBytes/64MiB-8                                      181.0m ± ∞ ¹    183.0m ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashBytes/256MiB-8                                     697.1m ± ∞ ¹    698.3m ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashFile/1MiB-8                                        2.869m ± ∞ ¹    2.768m ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashFile/64MiB-8                                       180.3m ± ∞ ¹    177.8m ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashFile/256MiB-8                                      747.5m ± ∞ ¹    730.3m ± ∞ ¹        ~ (p=1.000 n=1) ²
+PadString-8                                            37.01n ± ∞ ¹    36.13n ± ∞ ¹        ~ (p=1.000 n=1) ²
+SanitizeLog/Safe-8                                     191.0n ± ∞ ¹    189.9n ± ∞ ¹        ~ (p=1.000 n=1) ²
+SanitizeLog/Unsafe-8                                   618.5n ± ∞ ¹    611.0n ± ∞ ¹        ~ (p=1.000 n=1) ²
+AWSChunkedReaderSigned-8                               359.4µ ± ∞ ¹    355.9µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+AWSChunkedReaderUnsigned-8                             358.4µ ± ∞ ¹    352.7µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+ParseAWSChunkHeader-8                                  39.53n ± ∞ ¹    40.77n ± ∞ ¹        ~ (p=1.000 n=1) ²
+ParseChecksum-8                                        483.8n ± ∞ ¹    383.3n ± ∞ ¹        ~ (p=1.000 n=1) ²
+ParseChecksumDynamicBaseline-8                        1304.0n ± ∞ ¹    776.2n ± ∞ ¹        ~ (p=1.000 n=1) ²
+LastModifiedHeader_AppendFormat-8                      182.5n ± ∞ ¹    160.5n ± ∞ ¹        ~ (p=1.000 n=1) ²
+LastModifiedHeader_Format-8                            227.5n ± ∞ ¹    211.8n ± ∞ ¹        ~ (p=1.000 n=1) ²
+EtagMatches-8                                          111.9n ± ∞ ¹    113.5n ± ∞ ¹        ~ (p=1.000 n=1) ²
+EtagMatchesSplit-8                                     196.1n ± ∞ ¹    182.9n ± ∞ ¹        ~ (p=1.000 n=1) ²
+ListPartsTime_AppendFormat-8                          111.40n ± ∞ ¹    93.31n ± ∞ ¹        ~ (p=1.000 n=1) ²
+ListPartsTime_Format-8                                 230.4n ± ∞ ¹    124.9n ± ∞ ¹        ~ (p=1.000 n=1) ²
+FormatListObjectsV2XML_AppendFormat-8                  656.3µ ± ∞ ¹    443.2µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+FormatListObjectsV2XML_OldFormat-8                     304.5µ ± ∞ ¹    293.4µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+PheromoneSelectReplica-8                               99.10n ± ∞ ¹    99.19n ± ∞ ¹        ~ (p=1.000 n=1) ²
+CheckMetricsAndSwap-8                                  6.668n ± ∞ ¹    6.159n ± ∞ ¹        ~ (p=1.000 n=1) ²
+IndexSearch-8                                          1.436n ± ∞ ¹    1.417n ± ∞ ¹        ~ (p=1.000 n=1) ²
+IndexDirectTracking-8                                 0.3145n ± ∞ ¹   0.2936n ± ∞ ¹        ~ (p=1.000 n=1) ²
+PickShedTarget-8                                       1.279µ ± ∞ ¹    1.257µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+WriteThrottled/unlimited-8                             4.310n ± ∞ ¹    4.025n ± ∞ ¹        ~ (p=1.000 n=1) ²
+WriteThrottled/throttled-10Gbps-8                      738.9µ ± ∞ ¹    738.9µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+LocalWrite/1MiB-8                                      346.3µ ± ∞ ¹    354.9µ ± ∞ ¹        ~ (p=1.000 n=1) ²
+LocalWrite/64MiB-8                                     22.41m ± ∞ ¹    22.03m ± ∞ ¹        ~ (p=1.000 n=1) ²
+LocalWrite/256MiB-8                                    87.62m ± ∞ ¹    88.96m ± ∞ ¹        ~ (p=1.000 n=1) ²
+ReadVerify/1MiB-8                                      2.725m ± ∞ ¹    2.628m ± ∞ ¹        ~ (p=1.000 n=1) ²
+ReadVerify/64MiB-8                                     179.8m ± ∞ ¹    169.1m ± ∞ ¹        ~ (p=1.000 n=1) ²
+ReadVerify/256MiB-8                                    690.1m ± ∞ ¹    735.1m ± ∞ ¹        ~ (p=1.000 n=1) ²
+TrustedRead/1MiB-8                                     2.881m ± ∞ ¹    2.742m ± ∞ ¹        ~ (p=1.000 n=1) ²
+TrustedRead/64MiB-8                                    200.5m ± ∞ ¹    179.9m ± ∞ ¹        ~ (p=1.000 n=1) ²
+TrustedRead/256MiB-8                                  1527.6m ± ∞ ¹    727.4m ± ∞ ¹        ~ (p=1.000 n=1) ²
+S3PutSpool/1MiB-8                                      5.569m ± ∞ ¹    3.014m ± ∞ ¹        ~ (p=1.000 n=1) ²
+S3PutSpool/64MiB-8                                     385.8m ± ∞ ¹    197.3m ± ∞ ¹        ~ (p=1.000 n=1) ²
+S3PutSpool/256MiB-8                                   1167.0m ± ∞ ¹    849.4m ± ∞ ¹        ~ (p=1.000 n=1) ²
+ParseACLResource_Split-8                              12.300n ± ∞ ¹    8.246n ± ∞ ¹        ~ (p=1.000 n=1) ²
+ParseACLResource_IndexByte-8                          12.870n ± ∞ ¹    9.101n ± ∞ ¹        ~ (p=1.000 n=1) ²
+geomean                                                38.40µ          34.11µ        -11.19%
 ¹ need >= 6 samples for confidence interval at level 0.95
 ² need >= 4 samples to detect a difference at alpha level 0.05
 
@@ -113,7 +113,7 @@ CrushOriginal-8                                         164.0 ± ∞ ¹     164.
 Placement-8                                             352.0 ± ∞ ¹     352.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 PlacementDomainSpread-8                                 352.0 ± ∞ ¹     352.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 CrushOptimized-8                                        0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
-LoadGlobalConfig-8                                    1.930Ki ± ∞ ¹   1.930Ki ± ∞ ¹       ~ (p=1.000 n=1) ²
+LoadGlobalConfig-8                                    1.977Ki ± ∞ ¹   1.977Ki ± ∞ ¹       ~ (p=1.000 n=1) ²
 HashBytes/1MiB-8                                        64.00 ± ∞ ¹     64.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
 HashBytes/64MiB-8                                       64.00 ± ∞ ¹     64.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
 HashBytes/256MiB-8                                      64.00 ± ∞ ¹     64.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
@@ -123,8 +123,8 @@ HashFile/256MiB-8                                     32.35Ki ± ∞ ¹   32.35K
 PadString-8                                             64.00 ± ∞ ¹     64.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
 SanitizeLog/Safe-8                                      0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 SanitizeLog/Unsafe-8                                    704.0 ± ∞ ¹     704.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
-AWSChunkedReaderSigned-8                              10.92Ki ± ∞ ¹   10.91Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
-AWSChunkedReaderUnsigned-8                            76.68Ki ± ∞ ¹   76.69Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
+AWSChunkedReaderSigned-8                              10.92Ki ± ∞ ¹   10.92Ki ± ∞ ¹       ~ (p=1.000 n=1) ²
+AWSChunkedReaderUnsigned-8                            76.69Ki ± ∞ ¹   76.68Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
 ParseAWSChunkHeader-8                                   0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ParseChecksum-8                                         0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ParseChecksumDynamicBaseline-8                          96.00 ± ∞ ¹     96.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
@@ -134,7 +134,7 @@ EtagMatches-8                                           0.000 ± ∞ ¹     0.00
 EtagMatchesSplit-8                                      80.00 ± ∞ ¹     80.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ListPartsTime_AppendFormat-8                            0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ListPartsTime_Format-8                                  24.00 ± ∞ ¹     24.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
-FormatListObjectsV2XML_AppendFormat-8                 512.1Ki ± ∞ ¹   512.1Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
+FormatListObjectsV2XML_AppendFormat-8                 512.2Ki ± ∞ ¹   512.1Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
 FormatListObjectsV2XML_OldFormat-8                    23.44Ki ± ∞ ¹   23.44Ki ± ∞ ¹       ~ (p=1.000 n=1) ²
 PheromoneSelectReplica-8                                0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 CheckMetricsAndSwap-8                                   0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
@@ -142,22 +142,22 @@ IndexSearch-8                                           0.000 ± ∞ ¹     0.00
 IndexDirectTracking-8                                   0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 PickShedTarget-8                                        176.0 ± ∞ ¹     176.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 WriteThrottled/unlimited-8                              0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
-WriteThrottled/throttled-10Gbps-8                       308.0 ± ∞ ¹     333.0 ± ∞ ¹       ~ (p=1.000 n=1) ³
+WriteThrottled/throttled-10Gbps-8                       616.0 ± ∞ ¹     654.0 ± ∞ ¹       ~ (p=1.000 n=1) ³
 LocalWrite/1MiB-8                                     65.50Ki ± ∞ ¹   65.50Ki ± ∞ ¹       ~ (p=1.000 n=1) ²
-LocalWrite/64MiB-8                                    65.56Ki ± ∞ ¹   65.53Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
-LocalWrite/256MiB-8                                   65.76Ki ± ∞ ¹   65.76Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
-ReadVerify/1MiB-8                                       455.0 ± ∞ ¹     435.0 ± ∞ ¹       ~ (p=1.000 n=1) ³
-ReadVerify/64MiB-8                                    2.253Ki ± ∞ ¹   1.947Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
+LocalWrite/64MiB-8                                    65.52Ki ± ∞ ¹   65.54Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
+LocalWrite/256MiB-8                                   65.72Ki ± ∞ ¹   65.73Ki ± ∞ ¹       ~ (p=1.000 n=1) ³
+ReadVerify/1MiB-8                                       454.0 ± ∞ ¹     452.0 ± ∞ ¹       ~ (p=1.000 n=1) ³
+ReadVerify/64MiB-8                                    1.947Ki ± ∞ ¹   1.947Ki ± ∞ ¹       ~ (p=1.000 n=1) ²
 ReadVerify/256MiB-8                                   5.000Ki ± ∞ ¹   5.000Ki ± ∞ ¹       ~ (p=1.000 n=1) ²
-TrustedRead/1MiB-8                                      800.0 ± ∞ ¹     829.0 ± ∞ ¹       ~ (p=1.000 n=1) ³
+TrustedRead/1MiB-8                                      800.0 ± ∞ ¹     800.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 TrustedRead/64MiB-8                                     800.0 ± ∞ ¹     800.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 TrustedRead/256MiB-8                                    800.0 ± ∞ ¹     800.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
-S3PutSpool/1MiB-8                                       447.0 ± ∞ ¹     448.0 ± ∞ ¹       ~ (p=1.000 n=1) ³
+S3PutSpool/1MiB-8                                       447.0 ± ∞ ¹     447.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 S3PutSpool/64MiB-8                                      448.0 ± ∞ ¹     448.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 S3PutSpool/256MiB-8                                     448.0 ± ∞ ¹     448.0 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ParseACLResource_Split-8                                0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ParseACLResource_IndexByte-8                            0.000 ± ∞ ¹     0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
-geomean                                                           ⁴                  -0.16%               ⁴
+geomean                                                           ⁴                  +0.12%               ⁴
 ¹ need >= 6 samples for confidence interval at level 0.95
 ² all samples are equal
 ³ need >= 4 samples to detect a difference at alpha level 0.05
@@ -198,7 +198,7 @@ IndexSearch-8                                           0.000 ± ∞ ¹    0.000
 IndexDirectTracking-8                                   0.000 ± ∞ ¹    0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 PickShedTarget-8                                        6.000 ± ∞ ¹    6.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 WriteThrottled/unlimited-8                              0.000 ± ∞ ¹    0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
-WriteThrottled/throttled-10Gbps-8                       3.000 ± ∞ ¹    4.000 ± ∞ ¹       ~ (p=1.000 n=1) ³
+WriteThrottled/throttled-10Gbps-8                       7.000 ± ∞ ¹    7.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 LocalWrite/1MiB-8                                       20.00 ± ∞ ¹    20.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
 LocalWrite/64MiB-8                                      19.00 ± ∞ ¹    19.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
 LocalWrite/256MiB-8                                     20.00 ± ∞ ¹    20.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
@@ -213,37 +213,36 @@ S3PutSpool/64MiB-8                                      10.00 ± ∞ ¹    10.00
 S3PutSpool/256MiB-8                                     10.00 ± ∞ ¹    10.00 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ParseACLResource_Split-8                                0.000 ± ∞ ¹    0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
 ParseACLResource_IndexByte-8                            0.000 ± ∞ ¹    0.000 ± ∞ ¹       ~ (p=1.000 n=1) ²
-geomean                                                           ⁴                 +0.60%               ⁴
+geomean                                                           ³                 +0.00%               ³
 ¹ need >= 6 samples for confidence interval at level 0.95
 ² all samples are equal
-³ need >= 4 samples to detect a difference at alpha level 0.05
-⁴ summaries must be >0 to compute geomean
+³ summaries must be >0 to compute geomean
 
-                                  │ /tmp/old_bench_filtered.txt │      /tmp/new_bench_filtered.txt      │
-                                  │             B/s             │      B/s       vs base                │
-HashBytes/1MiB-8                                  284.3Mi ± ∞ ¹   257.8Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashBytes/64MiB-8                                 264.8Mi ± ∞ ¹   295.4Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashBytes/256MiB-8                                286.9Mi ± ∞ ¹   289.9Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashFile/1MiB-8                                   311.0Mi ± ∞ ¹   301.8Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashFile/64MiB-8                                  248.9Mi ± ∞ ¹   259.8Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-HashFile/256MiB-8                                 252.3Mi ± ∞ ¹   245.6Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-AWSChunkedReaderSigned-8                          135.4Mi ± ∞ ¹   141.3Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-AWSChunkedReaderUnsigned-8                        147.5Mi ± ∞ ¹   136.0Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-WriteThrottled/unlimited-8                        171.8Ti ± ∞ ¹   181.7Ti ± ∞ ¹       ~ (p=1.000 n=1) ²
-WriteThrottled/throttled-10Gbps-8                 1.322Gi ± ∞ ¹   1.322Gi ± ∞ ¹       ~ (p=1.000 n=1) ²
-LocalWrite/1MiB-8                                 2.082Gi ± ∞ ¹   2.202Gi ± ∞ ¹       ~ (p=1.000 n=1) ²
-LocalWrite/64MiB-8                                2.228Gi ± ∞ ¹   2.497Gi ± ∞ ¹       ~ (p=1.000 n=1) ²
-LocalWrite/256MiB-8                               2.328Gi ± ∞ ¹   2.361Gi ± ∞ ¹       ~ (p=1.000 n=1) ²
-ReadVerify/1MiB-8                                 282.5Mi ± ∞ ¹   318.0Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-ReadVerify/64MiB-8                                255.7Mi ± ∞ ¹   219.8Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-ReadVerify/256MiB-8                               290.9Mi ± ∞ ¹   296.3Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-TrustedRead/1MiB-8                                251.4Mi ± ∞ ¹   255.7Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-TrustedRead/64MiB-8                               239.5Mi ± ∞ ¹   252.0Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-TrustedRead/256MiB-8                              193.8Mi ± ∞ ¹   283.0Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-S3PutSpool/1MiB-8                                 202.4Mi ± ∞ ¹   240.4Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-S3PutSpool/64MiB-8                                202.3Mi ± ∞ ¹   231.7Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-S3PutSpool/256MiB-8                               186.2Mi ± ∞ ¹   226.5Mi ± ∞ ¹       ~ (p=1.000 n=1) ²
-geomean                                           634.1Mi         668.0Mi        +5.34%
+                                  │ /tmp/old_bench_filtered.txt │      /tmp/new_bench_filtered.txt       │
+                                  │             B/s             │      B/s       vs base                 │
+HashBytes/1MiB-8                                  369.0Mi ± ∞ ¹   352.1Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashBytes/64MiB-8                                 353.7Mi ± ∞ ¹   349.8Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashBytes/256MiB-8                                367.2Mi ± ∞ ¹   366.6Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashFile/1MiB-8                                   348.5Mi ± ∞ ¹   361.3Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashFile/64MiB-8                                  354.9Mi ± ∞ ¹   360.0Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+HashFile/256MiB-8                                 342.5Mi ± ∞ ¹   350.6Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+AWSChunkedReaderSigned-8                          176.6Mi ± ∞ ¹   178.3Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+AWSChunkedReaderUnsigned-8                        177.1Mi ± ∞ ¹   180.0Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+WriteThrottled/unlimited-8                        221.3Ti ± ∞ ¹   236.9Ti ± ∞ ¹        ~ (p=1.000 n=1) ²
+WriteThrottled/throttled-10Gbps-8                 1.322Gi ± ∞ ¹   1.322Gi ± ∞ ¹        ~ (p=1.000 n=1) ²
+LocalWrite/1MiB-8                                 2.820Gi ± ∞ ¹   2.752Gi ± ∞ ¹        ~ (p=1.000 n=1) ²
+LocalWrite/64MiB-8                                2.789Gi ± ∞ ¹   2.837Gi ± ∞ ¹        ~ (p=1.000 n=1) ²
+LocalWrite/256MiB-8                               2.853Gi ± ∞ ¹   2.810Gi ± ∞ ¹        ~ (p=1.000 n=1) ²
+ReadVerify/1MiB-8                                 366.9Mi ± ∞ ¹   380.5Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+ReadVerify/64MiB-8                                355.9Mi ± ∞ ¹   378.6Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+ReadVerify/256MiB-8                               371.0Mi ± ∞ ¹   348.2Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+TrustedRead/1MiB-8                                347.1Mi ± ∞ ¹   364.6Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+TrustedRead/64MiB-8                               319.2Mi ± ∞ ¹   355.8Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+TrustedRead/256MiB-8                              167.6Mi ± ∞ ¹   351.9Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+S3PutSpool/1MiB-8                                 179.6Mi ± ∞ ¹   331.8Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+S3PutSpool/64MiB-8                                165.9Mi ± ∞ ¹   324.4Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+S3PutSpool/256MiB-8                               219.4Mi ± ∞ ¹   301.4Mi ± ∞ ¹        ~ (p=1.000 n=1) ²
+geomean                                           765.8Mi         862.8Mi        +12.66%
 ¹ need >= 6 samples for confidence interval at level 0.95
 ² need >= 4 samples to detect a difference at alpha level 0.05
 ```
@@ -256,59 +255,59 @@ three columns: time (speed), bytes (memory), allocs (GC pressure).
 
 | Benchmark | Avg. Time/Op | Avg. Bytes/Op | Avg. Allocs/Op |
 |-----------|--------------|---------------|----------------|
-| BenchmarkAdaptivePutBlob64KiB-8 | 1.00 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkAWSChunkedReaderSigned-8 | 449228.00 ns/op | 148.17 B/op | 11175.00 allocs/op |
-| BenchmarkAWSChunkedReaderUnsigned-8 | 466771.00 ns/op | 142.60 B/op | 78534.00 allocs/op |
-| BenchmarkCheckMetricsAndSwap-8 | 8.79 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkCrushOptimized-8 | 372.40 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkCrushOriginal-8 | 812.20 ns/op | 164.00 B/op | 3.00 allocs/op |
-| BenchmarkEtagMatches-8 | 140.70 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkEtagMatchesSplit-8 | 267.50 ns/op | 80.00 B/op | 1.00 allocs/op |
-| BenchmarkFormatListObjectsV2XML_AppendFormat-8 | 562285.00 ns/op | 524435.00 B/op | 16.00 allocs/op |
-| BenchmarkFormatListObjectsV2XML_OldFormat-8 | 403890.00 ns/op | 24000.00 B/op | 1000.00 allocs/op |
-| BenchmarkHashBytes/1MiB-8 | 3879379.00 ns/op | 270.29 B/op | 64.00 allocs/op |
-| BenchmarkHashBytes/256MiB-8 | 883110234.00 ns/op | 303.97 B/op | 64.00 allocs/op |
-| BenchmarkHashBytes/64MiB-8 | 216625736.00 ns/op | 309.79 B/op | 64.00 allocs/op |
-| BenchmarkHashFile/1MiB-8 | 3313867.00 ns/op | 316.42 B/op | 33128.00 allocs/op |
-| BenchmarkHashFile/256MiB-8 | 1042184224.00 ns/op | 257.57 B/op | 33128.00 allocs/op |
-| BenchmarkHashFile/64MiB-8 | 246325363.00 ns/op | 272.44 B/op | 33128.00 allocs/op |
-| BenchmarkIndexDirectTracking-8 | 0.36 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkIndexSearch-8 | 2.85 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkLastModifiedHeader_AppendFormat-8 | 256.10 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkLastModifiedHeader_Format-8 | 290.20 ns/op | 32.00 B/op | 1.00 allocs/op |
-| BenchmarkListPartsTime_AppendFormat-8 | 124.90 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkListPartsTime_Format-8 | 171.50 ns/op | 24.00 B/op | 1.00 allocs/op |
-| BenchmarkLoadGlobalConfig-8 | 11990.00 ns/op | 1976.00 B/op | 58.00 allocs/op |
-| BenchmarkLocalWrite/1MiB-8 | 443535.00 ns/op | 2364.13 B/op | 67077.00 allocs/op |
-| BenchmarkLocalWrite/256MiB-8 | 105900301.00 ns/op | 2534.79 B/op | 67343.00 allocs/op |
-| BenchmarkLocalWrite/64MiB-8 | 25033952.00 ns/op | 2680.71 B/op | 67099.00 allocs/op |
-| BenchmarkPadString-8 | 44.32 ns/op | 64.00 B/op | 1.00 allocs/op |
-| BenchmarkParseACLResource_IndexByte-8 | 11.79 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkParseACLResource_Split-8 | 10.18 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkParseAWSChunkHeader-8 | 45.72 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkParseChecksum-8 | 371.60 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkParseChecksumDynamicBaseline-8 | 1036.00 ns/op | 96.00 B/op | 4.00 allocs/op |
-| BenchmarkPheromoneSelectReplica-8 | 113.90 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkPickShedTarget-8 | 1648.00 ns/op | 176.00 B/op | 6.00 allocs/op |
-| BenchmarkPlacement-8 | 5438.00 ns/op | 352.00 B/op | 6.00 allocs/op |
-| BenchmarkPlacementDomainSpread-8 | 6150.00 ns/op | 352.00 B/op | 6.00 allocs/op |
-| BenchmarkReadVerify/1MiB-8 | 3144581.00 ns/op | 333.45 B/op | 435.00 allocs/op |
-| BenchmarkReadVerify/256MiB-8 | 864004369.00 ns/op | 310.69 B/op | 5120.00 allocs/op |
-| BenchmarkReadVerify/64MiB-8 | 291141806.00 ns/op | 230.50 B/op | 1994.00 allocs/op |
-| BenchmarkRebalanceCycle/blobs=1000-8 | 1.00 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkRebalanceCycle/blobs=100-8 | 1.00 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkS3PutSpool/1MiB-8 | 4160118.00 ns/op | 252.05 B/op | 448.00 allocs/op |
-| BenchmarkS3PutSpool/256MiB-8 | 1130146548.00 ns/op | 237.52 B/op | 448.00 allocs/op |
-| BenchmarkS3PutSpool/64MiB-8 | 276252938.00 ns/op | 242.93 B/op | 448.00 allocs/op |
-| BenchmarkSanitizeLog/Safe-8 | 215.30 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkSanitizeLog/Unsafe-8 | 718.00 ns/op | 704.00 B/op | 1.00 allocs/op |
-| BenchmarkTrustedRead/1MiB-8 | 3910116.00 ns/op | 268.17 B/op | 829.00 allocs/op |
-| BenchmarkTrustedRead/256MiB-8 | 904557398.00 ns/op | 296.76 B/op | 800.00 allocs/op |
-| BenchmarkTrustedRead/64MiB-8 | 254006766.00 ns/op | 264.20 B/op | 800.00 allocs/op |
-| BenchmarkVolumeGetBlob64KiB-8 | 1.00 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkVolumePutBlob64KiB-8 | 1.00 ns/op | 0.00 B/op | 0.00 allocs/op |
-| BenchmarkWriteThrottled/throttled-10Gbps-8 | 738901.00 ns/op | 1419.10 B/op | 333.00 allocs/op |
-| BenchmarkWriteThrottled/unlimited-8 | 5.25 ns/op | 199756000.00 B/op | 0.00 allocs/op |
+| BenchmarkAdaptivePutBlob64KiB-8 | 15.00 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkAWSChunkedReaderSigned-8 | 355943.00 ns/op | 187.00 B/op | 11184.00 allocs/op |
+| BenchmarkAWSChunkedReaderUnsigned-8 | 352680.00 ns/op | 188.73 B/op | 78522.00 allocs/op |
+| BenchmarkCheckMetricsAndSwap-8 | 6.16 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkCrushOptimized-8 | 278.10 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkCrushOriginal-8 | 416.20 ns/op | 164.00 B/op | 3.00 allocs/op |
+| BenchmarkEtagMatches-8 | 113.50 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkEtagMatchesSplit-8 | 182.90 ns/op | 80.00 B/op | 1.00 allocs/op |
+| BenchmarkFormatListObjectsV2XML_AppendFormat-8 | 443151.00 ns/op | 524429.00 B/op | 16.00 allocs/op |
+| BenchmarkFormatListObjectsV2XML_OldFormat-8 | 293374.00 ns/op | 24000.00 B/op | 1000.00 allocs/op |
+| BenchmarkHashBytes/1MiB-8 | 2839763.00 ns/op | 369.25 B/op | 64.00 allocs/op |
+| BenchmarkHashBytes/256MiB-8 | 698335091.00 ns/op | 384.39 B/op | 64.00 allocs/op |
+| BenchmarkHashBytes/64MiB-8 | 182969827.00 ns/op | 366.78 B/op | 64.00 allocs/op |
+| BenchmarkHashFile/1MiB-8 | 2768008.00 ns/op | 378.82 B/op | 33128.00 allocs/op |
+| BenchmarkHashFile/256MiB-8 | 730281406.00 ns/op | 367.58 B/op | 33128.00 allocs/op |
+| BenchmarkHashFile/64MiB-8 | 177787149.00 ns/op | 377.47 B/op | 33128.00 allocs/op |
+| BenchmarkIndexDirectTracking-8 | 0.29 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkIndexSearch-8 | 1.42 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkLastModifiedHeader_AppendFormat-8 | 160.50 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkLastModifiedHeader_Format-8 | 211.80 ns/op | 32.00 B/op | 1.00 allocs/op |
+| BenchmarkListPartsTime_AppendFormat-8 | 93.31 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkListPartsTime_Format-8 | 124.90 ns/op | 24.00 B/op | 1.00 allocs/op |
+| BenchmarkLoadGlobalConfig-8 | 7800.00 ns/op | 2024.00 B/op | 58.00 allocs/op |
+| BenchmarkLocalWrite/1MiB-8 | 354881.00 ns/op | 2954.72 B/op | 67074.00 allocs/op |
+| BenchmarkLocalWrite/256MiB-8 | 88963664.00 ns/op | 3017.36 B/op | 67305.00 allocs/op |
+| BenchmarkLocalWrite/64MiB-8 | 22030609.00 ns/op | 3046.16 B/op | 67114.00 allocs/op |
+| BenchmarkPadString-8 | 36.13 ns/op | 64.00 B/op | 1.00 allocs/op |
+| BenchmarkParseACLResource_IndexByte-8 | 9.10 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkParseACLResource_Split-8 | 8.25 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkParseAWSChunkHeader-8 | 40.77 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkParseChecksum-8 | 383.30 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkParseChecksumDynamicBaseline-8 | 776.20 ns/op | 96.00 B/op | 4.00 allocs/op |
+| BenchmarkPheromoneSelectReplica-8 | 99.19 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkPickShedTarget-8 | 1257.00 ns/op | 176.00 B/op | 6.00 allocs/op |
+| BenchmarkPlacement-8 | 3925.00 ns/op | 352.00 B/op | 6.00 allocs/op |
+| BenchmarkPlacementDomainSpread-8 | 4076.00 ns/op | 352.00 B/op | 6.00 allocs/op |
+| BenchmarkReadVerify/1MiB-8 | 2628033.00 ns/op | 399.00 B/op | 452.00 allocs/op |
+| BenchmarkReadVerify/256MiB-8 | 735135030.00 ns/op | 365.15 B/op | 5120.00 allocs/op |
+| BenchmarkReadVerify/64MiB-8 | 169052350.00 ns/op | 396.97 B/op | 1994.00 allocs/op |
+| BenchmarkRebalanceCycle/blobs=1000-8 | 15.00 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkRebalanceCycle/blobs=100-8 | 15.00 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkS3PutSpool/1MiB-8 | 3013834.00 ns/op | 347.92 B/op | 447.00 allocs/op |
+| BenchmarkS3PutSpool/256MiB-8 | 849354966.00 ns/op | 316.05 B/op | 448.00 allocs/op |
+| BenchmarkS3PutSpool/64MiB-8 | 197261376.00 ns/op | 340.20 B/op | 448.00 allocs/op |
+| BenchmarkSanitizeLog/Safe-8 | 189.90 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkSanitizeLog/Unsafe-8 | 611.00 ns/op | 704.00 B/op | 1.00 allocs/op |
+| BenchmarkTrustedRead/1MiB-8 | 2742433.00 ns/op | 382.35 B/op | 800.00 allocs/op |
+| BenchmarkTrustedRead/256MiB-8 | 727436691.00 ns/op | 369.02 B/op | 800.00 allocs/op |
+| BenchmarkTrustedRead/64MiB-8 | 179871341.00 ns/op | 373.09 B/op | 800.00 allocs/op |
+| BenchmarkVolumeGetBlob64KiB-8 | 15.00 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkVolumePutBlob64KiB-8 | 15.00 ns/op | 0.00 B/op | 0.00 allocs/op |
+| BenchmarkWriteThrottled/throttled-10Gbps-8 | 738863.00 ns/op | 1419.18 B/op | 654.00 allocs/op |
+| BenchmarkWriteThrottled/unlimited-8 | 4.03 ns/op | 260517000.00 B/op | 0.00 allocs/op |
 
 
 ### Performance History
@@ -337,62 +336,62 @@ xychart-beta
     title "Performance Trend (Avg. Time, Last 10 Commits)"
     x-axis "Commit"
     y-axis "Avg. Time (ns/op)"
-    x-axis [053f1f1,eac9efe,831121d,980e2e4]
-    line "AdaptivePutBlob64KiB" [11,14,14,17,2,21,22,0,1,1]
-    line "AWSChunkedReaderSigned" [491416,498672,442773,430592,417063,468300,639900,491677,484975,449228]
-    line "AWSChunkedReaderUnsigned" [461568,451388,492050,411358,443710,437322,620229,444225,440294,466771]
-    line "CheckMetricsAndSwap" [9,10,10,9,8,10,13,8,8,9]
-    line "CrushOptimized" [292,400,336,344,308,339,409,360,318,372]
-    line "CrushOriginal" [438,496,496,428,403,445,454,438,434,812]
-    line "EtagMatches" [136,140,163,124,126,140,223,133,175,141]
-    line "EtagMatchesSplit" [258,242,236,222,252,264,409,241,248,268]
-    line "FormatListObjectsV2XML_AppendFormat" [661678,756413,554380,514051,493197,543948,973983,558135,610732,562285]
-    line "FormatListObjectsV2XML_OldFormat" [431853,415522,375614,353709,349122,384501,857573,393886,394080,403890]
-    line "HashBytes/1MiB" [3524523,4375127,4746296,2885465,3263197,3523174,3036895,3768662,2993816,3879379]
-    line "HashBytes/256MiB" [780063614,1024959183,969970227,960250564,764665642,873088794,1067333368,809311354,1040890868,883110234]
-    line "HashBytes/64MiB" [194053876,285996622,217000263,208138371,213360215,225011218,272269344,197507381,203428661,216625736]
-    line "HashFile/1MiB" [3903427,4916313,3947332,3448696,3561886,3644318,3763144,3515901,4383428,3313867]
-    line "HashFile/256MiB" [996414790,790951710,1027044743,940365736,818876196,942556688,1174796734,1003606729,1090615659,1042184224]
-    line "HashFile/64MiB" [242609956,266520347,247083013,266290769,207364669,256458904,242811642,245382100,222858439,246325363]
-    line "IndexDirectTracking" [0,0,0,0,0,0,1,0,0,0]
-    line "IndexSearch" [3,3,3,3,3,3,3,3,3,3]
-    line "LastModifiedHeader_AppendFormat" [259,237,238,183,207,256,460,239,207,256]
-    line "LastModifiedHeader_Format" [299,300,268,257,271,277,465,299,280,290]
-    line "ListPartsTime_AppendFormat" [161,128,140,132,124,129,192,123,142,125]
-    line "ListPartsTime_Format" [179,179,164,148,145,163,241,168,161,172]
-    line "LoadGlobalConfig" [9289,10909,9544,9337,9177,9633,10618,9310,9565,11990]
-    line "LocalWrite/1MiB" [439293,526356,459321,409512,486550,454837,651970,458889,391663,443535]
-    line "LocalWrite/256MiB" [105548151,120360407,107903293,113612827,116258696,108717158,124491133,112889575,107393064,105900301]
-    line "LocalWrite/64MiB" [25671836,27703766,26056870,35220548,25697655,24567179,32300570,26892738,24623141,25033952]
-    line "PadString" [47,46,48,42,41,44,71,45,45,44]
-    line "ParseACLResource_IndexByte" [11,15,13,13,14,11,17,15,12,12]
-    line "ParseACLResource_Split" [12,15,13,10,15,13,14,11,14,10]
-    line "ParseAWSChunkHeader" [58,51,52,45,46,46,80,49,55,46]
-    line "ParseChecksum" [0,422,456,459,420,406,746,372,455,372]
-    line "ParseChecksumDynamicBaseline" [0,1068,1121,919,974,1112,2295,1024,1025,1036]
+    x-axis [1e1c8ad,b1b4220,9ae1d83,233983d]
+    line "AdaptivePutBlob64KiB" [22,23,23,13,14,14,14,12,12,15]
+    line "AWSChunkedReaderSigned" [433203,475600,510038,497702,398405,405603,367464,356154,359392,355943]
+    line "AWSChunkedReaderUnsigned" [394898,469715,478628,522282,389214,392376,372898,352893,358354,352680]
+    line "CheckMetricsAndSwap" [9,10,9,9,7,8,6,7,7,6]
+    line "CrushOptimized" [299,316,341,370,309,281,293,270,274,278]
+    line "CrushOriginal" [469,542,480,633,391,412,356,361,370,416]
+    line "EtagMatches" [138,149,157,167,111,110,102,111,112,114]
+    line "EtagMatchesSplit" [223,308,295,345,202,205,184,178,196,183]
+    line "FormatListObjectsV2XML_AppendFormat" [523211,585699,631512,802606,474081,467810,474536,450673,656313,443151]
+    line "FormatListObjectsV2XML_OldFormat" [375441,416963,426814,462698,351614,340940,304406,292257,304514,293374]
+    line "HashBytes/1MiB" [3661223,3188949,3108289,3815334,3226137,3075879,3050829,2683303,2710208,2839763]
+    line "HashBytes/256MiB" [958686623,1000871889,832929863,1181232482,735897073,950221855,693764280,694457534,697102791,698335091]
+    line "HashBytes/64MiB" [214784160,240379862,276574330,272360440,183839307,183832697,189814755,176447810,180964514,182969827]
+    line "HashFile/1MiB" [3488395,3578910,3899941,3635467,3077240,3956007,2975151,2796386,2869007,2768008]
+    line "HashFile/256MiB" [852205708,964823224,1052906405,1137336269,793758936,858635653,721094455,757964152,747492244,730281406]
+    line "HashFile/64MiB" [250666353,229339074,285158313,291770490,222307376,221096417,183172339,175929695,180345850,177787149]
+    line "IndexDirectTracking" [0,0,0,0,0,0,0,0,0,0]
+    line "IndexSearch" [2,2,2,2,1,1,1,1,1,1]
+    line "LastModifiedHeader_AppendFormat" [204,284,202,244,182,182,194,164,182,160]
+    line "LastModifiedHeader_Format" [258,295,317,333,239,240,220,210,228,212]
+    line "ListPartsTime_AppendFormat" [114,138,127,137,126,103,96,92,111,93]
+    line "ListPartsTime_Format" [145,173,175,202,140,133,129,125,230,125]
+    line "LoadGlobalConfig" [9028,10903,10314,10563,8827,8587,8763,7671,7844,7800]
+    line "LocalWrite/1MiB" [425652,503718,462788,550820,368934,353862,379718,336396,346341,354881]
+    line "LocalWrite/256MiB" [105971897,108704862,109612865,120611992,92013750,96652764,86815609,81282538,87620439,88963664]
+    line "LocalWrite/64MiB" [24296318,29194594,29053379,32923638,24305921,22209484,24742418,20608930,22412896,22030609]
+    line "PadString" [42,51,54,55,37,38,36,35,37,36]
+    line "ParseACLResource_IndexByte" [12,11,12,15,11,10,10,9,13,9]
+    line "ParseACLResource_Split" [12,14,14,17,12,11,10,9,12,8]
+    line "ParseAWSChunkHeader" [48,46,46,54,52,42,44,38,40,41]
+    line "ParseChecksum" [420,535,522,558,459,408,387,382,484,383]
+    line "ParseChecksumDynamicBaseline" [949,1068,1100,1180,872,888,817,771,1304,776]
     line "ParseReplicationOrder_NoPrealloc" [350,349,357,354,345,225,229,165,232,234]
     line "ParseReplicationOrder_Prealloc" [229,231,237,234,229,108,107,80,110,109]
-    line "PheromoneSelectReplica" [126,142,138,128,120,123,178,137,126,114]
-    line "PickShedTarget" [0,1816,1720,1665,1536,1671,2318,1629,1728,1648]
-    line "Placement" [4762,6056,5033,4727,4693,5013,5313,4933,5174,5438]
-    line "PlacementDomainSpread" [5679,5795,5475,5036,4732,5271,7101,5385,5436,6150]
-    line "ReadVerify/1MiB" [3101042,3485862,4317772,3422384,4738482,3693236,5680984,3813612,3309792,3144581]
-    line "ReadVerify/256MiB" [815690354,1073247430,969819791,941363504,1027502198,1029484334,1180388144,1112466985,881936688,864004369]
-    line "ReadVerify/64MiB" [203319126,261147241,297291525,224149048,284070728,223418590,533274190,245760668,250176364,291141806]
-    line "RebalanceCycle/blobs=100" [0,14,14,17,2,21,22,0,1,1]
-    line "RebalanceCycle/blobs=1000" [0,14,14,17,2,21,22,0,1,1]
-    line "S3PutSpool/1MiB" [4698909,3882087,3964066,3436747,4689509,3612857,4676705,3780904,4547693,4160118]
-    line "S3PutSpool/256MiB" [1258493581,1186248512,1064203667,1003125992,1365636850,948312258,1432229142,1059762625,1023072676,1130146548]
-    line "S3PutSpool/64MiB" [270841111,273742593,336170503,255939705,280357457,258492742,340754480,227811483,284984441,276252938]
-    line "SanitizeLog/Safe" [232,266,301,214,216,271,350,249,228,215]
-    line "SanitizeLog/Unsafe" [674,739,757,598,778,730,1003,778,732,718]
-    line "TrustedRead/1MiB" [4558682,5041465,4592184,3640041,4036530,3413762,5340601,3711264,3410906,3910116]
-    line "TrustedRead/256MiB" [1331059181,989203582,1043718914,1004362597,1114930363,1069392486,1470815982,1006899684,1149756161,904557398]
-    line "TrustedRead/64MiB" [264425803,278622311,268179003,224845504,255128320,264016569,303970524,241657236,258823853,254006766]
-    line "VolumeGetBlob64KiB" [11,14,14,17,2,21,22,0,1,1]
-    line "VolumePutBlob64KiB" [11,14,14,17,2,21,22,0,1,1]
-    line "WriteThrottled/throttled-10Gbps" [0,738907,738939,738869,738881,738925,738926,738895,738887,738901]
-    line "WriteThrottled/unlimited" [0,6,6,6,5,5,8,6,5,5]
+    line "PheromoneSelectReplica" [109,136,140,130,105,115,108,100,99,99]
+    line "PickShedTarget" [1563,1885,1787,1826,1438,1394,1388,1303,1279,1257]
+    line "Placement" [4578,5307,5358,6826,4484,4255,4776,3820,3942,3925]
+    line "PlacementDomainSpread" [5161,5873,5309,7514,4503,4485,4720,4047,4203,4076]
+    line "ReadVerify/1MiB" [3199797,3992785,3886963,3662557,3312729,2888424,3101224,2766684,2725336,2628033]
+    line "ReadVerify/256MiB" [876574306,1194483912,1099656228,959648898,757053714,749621476,789405468,708666033,690099033,735135030]
+    line "ReadVerify/64MiB" [201745961,297630310,270219012,262537320,189014619,182661141,208186633,167588622,179837614,169052350]
+    line "RebalanceCycle/blobs=100" [22,23,23,13,14,14,14,12,12,15]
+    line "RebalanceCycle/blobs=1000" [22,23,23,13,14,14,14,12,12,15]
+    line "S3PutSpool/1MiB" [4033844,4214692,4416129,4365256,3268717,3811632,3466227,3073657,5568609,3013834]
+    line "S3PutSpool/256MiB" [916226534,1139056370,1216806488,1089961277,997520146,1022116690,813422532,772306879,1167029291,849354966]
+    line "S3PutSpool/64MiB" [304454734,261481960,283104788,315960503,263865038,209232441,205007510,214893294,385772223,197261376]
+    line "SanitizeLog/Safe" [263,270,298,334,207,201,196,187,191,190]
+    line "SanitizeLog/Unsafe" [690,744,768,874,633,633,613,602,618,611]
+    line "TrustedRead/1MiB" [3224380,4771742,3965325,4835717,3051145,3004640,2982183,2911214,2881294,2742433]
+    line "TrustedRead/256MiB" [1014965474,1000719321,1031520071,1011458025,792650352,905293030,750100744,712385312,1527586899,727436691]
+    line "TrustedRead/64MiB" [245464504,306514166,281732163,265781757,219632827,217386980,204281557,179244214,200489591,179871341]
+    line "VolumeGetBlob64KiB" [22,23,23,13,14,14,14,12,12,15]
+    line "VolumePutBlob64KiB" [22,23,23,13,14,14,14,12,12,15]
+    line "WriteThrottled/throttled-10Gbps" [738929,738914,738933,738960,738948,738884,738881,738900,738920,738863]
+    line "WriteThrottled/unlimited" [5,5,6,7,5,5,4,4,4,4]
 ```
 
 #### Memory per Operation (B/op)
@@ -405,62 +404,62 @@ xychart-beta
     title "Memory Trend (Avg. Bytes/Op, Last 10 Commits)"
     x-axis "Commit"
     y-axis "Avg. Bytes/Op"
-    x-axis [053f1f1,eac9efe,831121d,980e2e4]
+    x-axis [1e1c8ad,b1b4220,9ae1d83,233983d]
     line "AdaptivePutBlob64KiB" [0,0,0,0,0,0,0,0,0,0]
-    line "AWSChunkedReaderSigned" [135,133,150,155,160,142,104,135,137,148]
-    line "AWSChunkedReaderUnsigned" [144,147,135,162,150,152,107,150,151,143]
+    line "AWSChunkedReaderSigned" [154,140,130,134,167,164,181,187,185,187]
+    line "AWSChunkedReaderUnsigned" [169,142,139,127,171,170,178,189,186,189]
     line "CheckMetricsAndSwap" [0,0,0,0,0,0,0,0,0,0]
     line "CrushOptimized" [0,0,0,0,0,0,0,0,0,0]
     line "CrushOriginal" [164,164,164,164,164,164,164,164,164,164]
     line "EtagMatches" [0,0,0,0,0,0,0,0,0,0]
     line "EtagMatchesSplit" [80,80,80,80,80,80,80,80,80,80]
-    line "FormatListObjectsV2XML_AppendFormat" [524439,524437,524438,524432,524436,524435,524459,524439,524436,524435]
+    line "FormatListObjectsV2XML_AppendFormat" [524438,524437,524444,524471,524433,524430,524431,524431,524456,524429]
     line "FormatListObjectsV2XML_OldFormat" [24000,24000,24000,24000,24000,24000,24000,24000,24000,24000]
-    line "HashBytes/1MiB" [298,240,221,363,321,298,345,278,350,270]
-    line "HashBytes/256MiB" [344,262,277,280,351,307,252,332,258,304]
-    line "HashBytes/64MiB" [346,235,309,322,315,298,246,340,330,310]
-    line "HashFile/1MiB" [269,213,266,304,294,288,279,298,239,316]
-    line "HashFile/256MiB" [269,339,261,285,328,285,228,267,246,258]
-    line "HashFile/64MiB" [277,252,272,252,324,262,276,273,301,272]
+    line "HashBytes/1MiB" [286,329,337,275,325,341,344,391,387,369]
+    line "HashBytes/256MiB" [280,268,322,227,365,282,387,387,385,384]
+    line "HashBytes/64MiB" [312,279,243,246,365,365,354,380,371,367]
+    line "HashFile/1MiB" [301,293,269,288,341,265,352,375,365,379]
+    line "HashFile/256MiB" [315,278,255,236,338,313,372,354,359,368]
+    line "HashFile/64MiB" [268,293,235,230,302,304,366,381,372,377]
     line "IndexDirectTracking" [0,0,0,0,0,0,0,0,0,0]
     line "IndexSearch" [0,0,0,0,0,0,0,0,0,0]
     line "LastModifiedHeader_AppendFormat" [0,0,0,0,0,0,0,0,0,0]
     line "LastModifiedHeader_Format" [32,32,32,32,32,32,32,32,32,32]
     line "ListPartsTime_AppendFormat" [0,0,0,0,0,0,0,0,0,0]
     line "ListPartsTime_Format" [24,24,24,24,24,24,24,24,24,24]
-    line "LoadGlobalConfig" [1976,1976,1976,1976,1976,1976,1976,1976,1976,1976]
-    line "LocalWrite/1MiB" [2387,1992,2283,2561,2155,2305,1608,2285,2677,2364]
-    line "LocalWrite/256MiB" [2543,2230,2488,2363,2309,2469,2156,2378,2500,2535]
-    line "LocalWrite/64MiB" [2614,2422,2575,1905,2611,2732,2078,2495,2725,2681]
+    line "LoadGlobalConfig" [2024,2024,2024,2024,2024,2024,2024,2024,2024,2024]
+    line "LocalWrite/1MiB" [2463,2082,2266,1904,2842,2963,2761,3117,3028,2955]
+    line "LocalWrite/256MiB" [2533,2469,2449,2226,2917,2777,3092,3302,3064,3017]
+    line "LocalWrite/64MiB" [2762,2299,2310,2038,2761,3022,2712,3256,2994,3046]
     line "PadString" [64,64,64,64,64,64,64,64,64,64]
     line "ParseACLResource_IndexByte" [0,0,0,0,0,0,0,0,0,0]
     line "ParseACLResource_Split" [0,0,0,0,0,0,0,0,0,0]
     line "ParseAWSChunkHeader" [0,0,0,0,0,0,0,0,0,0]
     line "ParseChecksum" [0,0,0,0,0,0,0,0,0,0]
-    line "ParseChecksumDynamicBaseline" [0,96,96,96,96,96,96,96,96,96]
+    line "ParseChecksumDynamicBaseline" [96,96,96,96,96,96,96,96,96,96]
     line "ParseReplicationOrder_NoPrealloc" [408,408,408,408,408,248,248,248,248,248]
     line "ParseReplicationOrder_Prealloc" [240,240,240,240,240,80,80,80,80,80]
     line "PheromoneSelectReplica" [0,0,0,0,0,0,0,0,0,0]
-    line "PickShedTarget" [0,176,176,176,176,176,176,176,176,176]
+    line "PickShedTarget" [176,176,176,176,176,176,176,176,176,176]
     line "Placement" [352,352,352,352,352,352,352,352,352,352]
     line "PlacementDomainSpread" [352,352,352,352,352,352,352,352,352,352]
-    line "ReadVerify/1MiB" [338,301,243,306,221,284,185,275,317,333]
-    line "ReadVerify/256MiB" [329,250,277,285,261,261,227,241,304,311]
-    line "ReadVerify/64MiB" [330,257,226,299,236,300,126,273,268,230]
+    line "ReadVerify/1MiB" [328,263,270,286,317,363,338,379,385,399]
+    line "ReadVerify/256MiB" [306,225,244,280,355,358,340,379,389,365]
+    line "ReadVerify/64MiB" [333,225,248,256,355,367,322,400,373,397]
     line "RebalanceCycle/blobs=100" [0,0,0,0,0,0,0,0,0,0]
     line "RebalanceCycle/blobs=1000" [0,0,0,0,0,0,0,0,0,0]
-    line "S3PutSpool/1MiB" [223,270,265,305,224,290,224,277,231,252]
-    line "S3PutSpool/256MiB" [213,226,252,268,197,283,187,253,262,238]
-    line "S3PutSpool/64MiB" [248,245,200,262,239,260,197,295,235,243]
+    line "S3PutSpool/1MiB" [260,249,237,240,321,275,303,341,188,348]
+    line "S3PutSpool/256MiB" [293,236,221,246,269,263,330,348,230,316]
+    line "S3PutSpool/64MiB" [220,257,237,212,254,321,327,312,174,340]
     line "SanitizeLog/Safe" [0,0,0,0,0,0,0,0,0,0]
     line "SanitizeLog/Unsafe" [704,704,704,704,704,704,704,704,704,704]
-    line "TrustedRead/1MiB" [230,208,228,288,260,307,196,283,307,268]
-    line "TrustedRead/256MiB" [202,271,257,267,241,251,183,267,233,297]
-    line "TrustedRead/64MiB" [254,241,250,298,263,254,221,278,259,264]
+    line "TrustedRead/1MiB" [325,220,264,217,344,349,352,360,364,382]
+    line "TrustedRead/256MiB" [264,268,260,265,339,297,358,377,176,369]
+    line "TrustedRead/64MiB" [273,219,238,252,306,309,329,374,335,373]
     line "VolumeGetBlob64KiB" [0,0,0,0,0,0,0,0,0,0]
     line "VolumePutBlob64KiB" [0,0,0,0,0,0,0,0,0,0]
-    line "WriteThrottled/throttled-10Gbps" [0,1419,1419,1419,1419,1419,1419,1419,1419,1419]
-    line "WriteThrottled/unlimited" [0,176770000,186164000,187511000,194997000,199889000,132168000,182220000,205010000,199756000]
+    line "WriteThrottled/throttled-10Gbps" [1419,1419,1419,1419,1419,1419,1419,1419,1419,1419]
+    line "WriteThrottled/unlimited" [198270000,208920000,168251000,153999000,191294000,221267000,253612000,252233000,243287000,260517000]
 ```
 
 #### Allocations per Operation (allocs/op)
@@ -473,10 +472,10 @@ xychart-beta
     title "Allocation Trend (Avg. Allocs/Op, Last 10 Commits)"
     x-axis "Commit"
     y-axis "Avg. Allocs/Op"
-    x-axis [053f1f1,eac9efe,831121d,980e2e4]
+    x-axis [1e1c8ad,b1b4220,9ae1d83,233983d]
     line "AdaptivePutBlob64KiB" [0,0,0,0,0,0,0,0,0,0]
-    line "AWSChunkedReaderSigned" [11191,11184,11178,11173,11180,11181,11235,11176,11206,11175]
-    line "AWSChunkedReaderUnsigned" [78532,78527,78526,78519,78518,78518,78548,78511,78518,78534]
+    line "AWSChunkedReaderSigned" [11186,11220,11219,11198,11190,11190,11188,11185,11184,11184]
+    line "AWSChunkedReaderUnsigned" [78531,78545,78538,78548,78530,78528,78521,78528,78528,78522]
     line "CheckMetricsAndSwap" [0,0,0,0,0,0,0,0,0,0]
     line "CrushOptimized" [0,0,0,0,0,0,0,0,0,0]
     line "CrushOriginal" [3,3,3,3,3,3,3,3,3,3]
@@ -489,7 +488,7 @@ xychart-beta
     line "HashBytes/64MiB" [64,64,64,64,64,64,64,64,64,64]
     line "HashFile/1MiB" [33128,33128,33128,33128,33128,33128,33128,33128,33128,33128]
     line "HashFile/256MiB" [33128,33128,33128,33128,33128,33128,33128,33128,33128,33128]
-    line "HashFile/64MiB" [33128,33128,33128,33128,33128,33128,33128,33128,33128,33128]
+    line "HashFile/64MiB" [33128,33128,33128,33112,33128,33128,33128,33128,33128,33128]
     line "IndexDirectTracking" [0,0,0,0,0,0,0,0,0,0]
     line "IndexSearch" [0,0,0,0,0,0,0,0,0,0]
     line "LastModifiedHeader_AppendFormat" [0,0,0,0,0,0,0,0,0,0]
@@ -497,37 +496,37 @@ xychart-beta
     line "ListPartsTime_AppendFormat" [0,0,0,0,0,0,0,0,0,0]
     line "ListPartsTime_Format" [1,1,1,1,1,1,1,1,1,1]
     line "LoadGlobalConfig" [58,58,58,58,58,58,58,58,58,58]
-    line "LocalWrite/1MiB" [67077,67076,67076,67076,67076,67077,67081,67080,67078,67077]
-    line "LocalWrite/256MiB" [67320,67343,67343,67320,67423,67302,67420,67368,67396,67343]
-    line "LocalWrite/64MiB" [67123,67119,67112,67100,67113,67119,67140,67115,67103,67099]
+    line "LocalWrite/1MiB" [67079,67078,67077,67078,67079,67075,67075,67075,67074,67074]
+    line "LocalWrite/256MiB" [67343,67368,67354,67345,67344,67325,67318,67302,67302,67305]
+    line "LocalWrite/64MiB" [67097,67125,67120,67145,67112,67112,67104,67104,67096,67114]
     line "PadString" [1,1,1,1,1,1,1,1,1,1]
     line "ParseACLResource_IndexByte" [0,0,0,0,0,0,0,0,0,0]
     line "ParseACLResource_Split" [0,0,0,0,0,0,0,0,0,0]
     line "ParseAWSChunkHeader" [0,0,0,0,0,0,0,0,0,0]
     line "ParseChecksum" [0,0,0,0,0,0,0,0,0,0]
-    line "ParseChecksumDynamicBaseline" [0,4,4,4,4,4,4,4,4,4]
+    line "ParseChecksumDynamicBaseline" [4,4,4,4,4,4,4,4,4,4]
     line "ParseReplicationOrder_NoPrealloc" [6,6,6,6,6,5,5,5,5,5]
     line "ParseReplicationOrder_Prealloc" [2,2,2,2,2,1,1,1,1,1]
     line "PheromoneSelectReplica" [0,0,0,0,0,0,0,0,0,0]
-    line "PickShedTarget" [0,6,6,6,6,6,6,6,6,6]
+    line "PickShedTarget" [6,6,6,6,6,6,6,7,6,6]
     line "Placement" [6,6,6,6,6,6,6,6,6,6]
     line "PlacementDomainSpread" [6,6,6,6,6,6,6,6,6,6]
-    line "ReadVerify/1MiB" [460,435,469,435,463,457,473,460,462,435]
-    line "ReadVerify/256MiB" [5120,9808,5120,5120,9808,5120,9808,9808,5120,5120]
-    line "ReadVerify/64MiB" [2307,2776,2776,1994,2776,2307,3557,2307,2776,1994]
+    line "ReadVerify/1MiB" [461,461,467,461,460,434,454,452,454,452]
+    line "ReadVerify/256MiB" [5120,5120,9808,5120,5120,5120,5120,5120,5120,5120]
+    line "ReadVerify/64MiB" [2307,2307,2776,2307,1994,1994,1994,1994,1994,1994]
     line "RebalanceCycle/blobs=100" [0,0,0,0,0,0,0,0,0,0]
     line "RebalanceCycle/blobs=1000" [0,0,0,0,0,0,0,0,0,0]
-    line "S3PutSpool/1MiB" [447,447,447,447,448,447,447,447,447,448]
-    line "S3PutSpool/256MiB" [448,448,448,444,448,448,448,448,448,448]
+    line "S3PutSpool/1MiB" [447,447,447,447,447,447,447,447,447,447]
+    line "S3PutSpool/256MiB" [448,448,448,448,448,448,448,448,448,448]
     line "S3PutSpool/64MiB" [448,448,448,448,448,448,448,448,448,448]
     line "SanitizeLog/Safe" [0,0,0,0,0,0,0,0,0,0]
     line "SanitizeLog/Unsafe" [1,1,1,1,1,1,1,1,1,1]
-    line "TrustedRead/1MiB" [800,800,800,800,800,800,840,800,823,829]
+    line "TrustedRead/1MiB" [800,800,800,800,800,800,800,800,800,800]
     line "TrustedRead/256MiB" [800,800,800,800,800,800,800,800,800,800]
     line "TrustedRead/64MiB" [800,800,800,800,800,800,800,800,800,800]
     line "VolumeGetBlob64KiB" [0,0,0,0,0,0,0,0,0,0]
     line "VolumePutBlob64KiB" [0,0,0,0,0,0,0,0,0,0]
-    line "WriteThrottled/throttled-10Gbps" [0,298,318,498,345,333,227,305,314,333]
+    line "WriteThrottled/throttled-10Gbps" [338,301,320,286,506,518,578,587,616,654]
     line "WriteThrottled/unlimited" [0,0,0,0,0,0,0,0,0,0]
 ```
 <!-- BENCHMARK_RESULTS_END -->
