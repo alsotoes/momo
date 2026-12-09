@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Medium
+High
 
 ## Context
 Current Momo has a **single point of failure for coordination**:
