@@ -9,8 +9,5 @@
         "Authorization": "Bearer {env:CONTEXT7_API_KEY}"
       }
     }
-  },
-  "plugins": [
-    "@dietrichgebert/ponytail@5.1.0"
-  ]
+  }
 }
