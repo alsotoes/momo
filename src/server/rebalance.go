@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -302,6 +304,15 @@ func pickShedTarget(cmap *common.ClusterMap, hash string, self int, rf int) (int
 // shortcut: fixed scan cap; make it configurable if clusters grow large.
 const domainProbeScanCap = 64
 
+// domainProbeConcurrency bounds in-flight presence probes per blob, and
+// domainCycleBudget caps a whole domain pass. Without both, a large or slow
+// cluster would serialize `nodes × probeTimeout` per blob while holding the
+// rebalance lock — minutes of stalled shedding and join migration (#1386).
+// A var so tests can shrink the budget.
+var domainCycleBudget = 10 * time.Second
+
+const domainProbeConcurrency = 8
+
 // domainSpreadCycle migrates local replicas that share a failure domain with
 // another live replica of the same blob (#1260). It only moves this node's own
 // copy onto an empty peer in a different domain, so the replica count never
@@ -316,6 +327,10 @@ func (r *rebalanceRunner) domainSpreadCycle(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	sort.Slice(blobs, func(i, j int) bool { return blobs[i].Hash < blobs[j].Hash })
+	// One deadline for the whole pass: when it expires the remaining probes
+	// fail fast and the pass stops instead of stalling the rebalance lock.
+	ctx, cancel := context.WithTimeout(ctx, domainCycleBudget)
+	defer cancel()
 	moved, scanned := 0, 0
 	for _, blob := range blobs {
 		if moved >= r.cfg.MaxShedPerCycle || scanned >= domainProbeScanCap || ctx.Err() != nil {
@@ -379,21 +394,46 @@ func (r *rebalanceRunner) migrateDuplicateDomain(ctx context.Context, hash strin
 func (r *rebalanceRunner) liveHolders(ctx context.Context, hash string) (map[int]bool, error) {
 	probe := blobProbe()
 	holders := make(map[int]bool, len(r.cmap.Nodes))
+	holders[r.self] = true
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var failed atomic.Bool
+	sem := make(chan struct{}, domainProbeConcurrency)
+
 	for _, n := range r.cmap.Nodes {
-		if n == nil || n.Weight <= 0 {
+		if n == nil || n.Weight <= 0 || n.ID == r.self {
 			continue
 		}
-		if n.ID == r.self {
-			holders[n.ID] = true
-			continue
-		}
-		present, err := probe(ctx, int32(n.ID), hash)
-		if err != nil {
-			return nil, err
-		}
-		if present {
-			holders[n.ID] = true
-		}
+		id := n.ID
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("AUDIT: blob presence probe panic: %v", rec)
+					failed.Store(true)
+				}
+			}()
+			present, err := probe(ctx, int32(id), hash)
+			if err != nil {
+				failed.Store(true)
+				return
+			}
+			if present {
+				mu.Lock()
+				holders[id] = true
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if failed.Load() {
+		// Unknown live set: acting could reduce the replica count.
+		return nil, fmt.Errorf("blob presence probe incomplete: %w", syscall.ETIMEDOUT)
 	}
 	return holders, nil
 }
