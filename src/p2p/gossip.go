@@ -139,6 +139,7 @@ type Gossiper struct {
 	leaseManager   *LeaseManager
 	oprfProvider   *OPRFProvider
 	metadataRPC    *MetadataRPCProvider
+	blobPresence   *BlobPresenceProvider
 
 	// loadProvider samples local load for MsgLoad broadcasts (R11, #1261).
 	// Nil disables publishing; receivers then keep no load view.
@@ -283,6 +284,14 @@ func (g *Gossiper) SetOPRFProvider(op *OPRFProvider) {
 func (g *Gossiper) SetMetadataRPCProvider(m *MetadataRPCProvider) {
 	g.cbMu.Lock()
 	g.metadataRPC = m
+	g.cbMu.Unlock()
+}
+
+// SetBlobPresenceProvider attaches a BlobPresenceProvider whose HasBlob probes
+// will be routed by the gossiper's consumer loop (R11, #1260).
+func (g *Gossiper) SetBlobPresenceProvider(p *BlobPresenceProvider) {
+	g.cbMu.Lock()
+	g.blobPresence = p
 	g.cbMu.Unlock()
 }
 
@@ -791,6 +800,13 @@ func (g *Gossiper) HandleRPC(rpc *RPC) {
 		g.cbMu.RUnlock()
 		if mr != nil {
 			mr.HandleRPC(rpc)
+		}
+	case MsgHasBlob, MsgHasBlobResponse:
+		g.cbMu.RLock()
+		bp := g.blobPresence
+		g.cbMu.RUnlock()
+		if bp != nil {
+			bp.HandleRPC(rpc)
 		}
 	}
 }

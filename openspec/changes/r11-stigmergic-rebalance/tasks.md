@@ -13,9 +13,10 @@
   - `OnPeerLeave(departedID)` — scan metadata, trigger re-replication
   - `reReplicateObject(obj)` — find survivor, select new target, stream
   - `selectSurvivor/replica` — from MetadataReplicas excluding departed
-- [ ] Failure-domain migration — blocked: needs per-blob replica location records. Tracked in #1260. R1 spreads new writes and R2 `Restore` prefers another domain on repair meanwhile.
-  - `checkFailureDomainSpread()` — detect >1 replica in same domain
-  - `migrateToDifferentDomain(obj)` — CRUSH target selection
+- [x] Failure-domain migration (#1260) — live presence probe, not persisted location records: `BlobPresenceProvider.HasBlob` (p2p `MsgHasBlob`) reports live holders, `domainSpreadCycle` flags holders sharing a domain, and `migrateDuplicateDomain` pushes to an empty node in another domain before dropping the local copy. R1 still spreads new writes; this handles drift from repair/shed.
+  - `liveHolders` — probe every eligible node, not just current placement
+  - `pickDifferentDomainTarget` — any empty node in a different domain
+  - Shed count guard: `rebalanceCycle` drops only after a peer that did not already hold the blob acked
 - [x] Config parsing: `[rebalance]` section (`enabled`, `interval`, `disk_high_water`, `disk_low_water`, `max_shed_per_cycle`) with validation and defaults
   - `enabled`, `interval`, `max_concurrent`, `max_bandwidth_mbps`
   - `disk_high_water`, `disk_low_water`, `request_rate_ratio`
@@ -42,9 +43,9 @@
 - [x] Replication factor maintenance — covered by the R2 rebuild loop
   - `checkReplicationFactor()` — scan metadata for under-replicated
   - Trigger re-replication with new CRUSH target
-- [ ] Failure domain spread — see the note above (needs replica tracking; new writes already spread by R1). Tracked in #1260.
-  - `checkFailureDomainSpread()` — analyze MetadataReplicas domains
-  - Migrate one replica if concentrated
+- [x] Failure domain spread (#1260) — runs every rebalance tick regardless of disk pressure; see Phase 1 note (live probe, no persisted records).
+  - Detect ≥2 live holders in one domain from `HasBlob` probes
+  - Migrate one duplicate-domain replica if an empty different-domain node exists; no-op otherwise
 - [x] Load-aware placement (instead of client redirection): gossip now publishes a
   bounded load summary, and shedding ranks the blob's placement peers by
   reported pressure — healthy < unknown < saturated (disk ≥ 95% or ≥ 1000

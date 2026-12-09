@@ -1,7 +1,7 @@
 # 0072-r11-stigmergic-rebalance
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
 High
@@ -28,14 +28,14 @@ When a node joins or leaves the cluster, the CRUSH placement changes — some ob
 None documented.
 
 ## Implementation Status
-- **Code**: Partial
+- **Code**: Done
 - **Tests**: Done
 - **Docs**: Done
-- **Blog post**: docs/blog/posts/062-stigmergic-disk-shedding.md
+- **Blog post**: docs/blog/posts/077-failure-domain-migration.md
 
 ## References
 - Issue: #1143
 - PR: 
 - Spec: `openspec/changes/r11-stigmergic-rebalance/`
-- Blog: docs/blog/posts/062-stigmergic-disk-shedding.md
+- Blog: docs/blog/posts/077-failure-domain-migration.md
 

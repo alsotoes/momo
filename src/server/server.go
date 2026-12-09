@@ -1114,6 +1114,14 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 
 	gossip := p2p.NewGossiper(gossipCfg, transport)
 
+	// R11 (#1260): answer and issue live blob-presence probes so a rebalance
+	// pass can detect failure-domain concentration without moving bytes.
+	if cs, ok := store.(*storage.CASStore); ok {
+		presence := p2p.NewBlobPresenceProvider(int32(serverId), transport, cs)
+		gossip.SetBlobPresenceProvider(presence)
+		setBlobProbe(presence.HasBlob)
+	}
+
 	// R11: a joining peer now owns blobs this node holds — migrate them.
 	rbRunner := newJoinMigrator(ctx, cfg, serverId, store, rebuildSrc)
 

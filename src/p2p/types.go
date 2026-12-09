@@ -130,6 +130,10 @@ const (
 	// R6 v2 (#1142): propagate a metadata tombstone to the replica set.
 	MsgDeleteMetadata         MessageType = 25
 	MsgDeleteMetadataResponse MessageType = 26
+	// R11 (#1260): ask a peer whether it physically holds a blob, for live
+	// failure-domain replica detection. No payload bytes transfer.
+	MsgHasBlob         MessageType = 27
+	MsgHasBlobResponse MessageType = 28
 )
 
 // RPC is a remote procedure call exchanged between peers.

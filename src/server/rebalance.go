@@ -19,6 +19,29 @@ type rebalancePusher interface {
 	Push(ctx context.Context, hash string, targetID int) error
 }
 
+// blobProbe reports whether a peer physically holds a blob (R11, #1260). It is
+// a package-level seam like peerLoadSource: the P2P transport is bootstrapped
+// after the rebalance loop starts, so the probe is installed later. Nil leaves
+// failure-domain migration and the shed count guard inert.
+var (
+	blobProbeMu sync.RWMutex
+	blobProbeFn func(context.Context, int32, string) (bool, error)
+)
+
+// setBlobProbe installs the live blob-presence probe (nil clears it).
+func setBlobProbe(fn func(context.Context, int32, string) (bool, error)) {
+	blobProbeMu.Lock()
+	blobProbeFn = fn
+	blobProbeMu.Unlock()
+}
+
+// blobProbe returns the installed probe, or nil when none is wired.
+func blobProbe() func(context.Context, int32, string) (bool, error) {
+	blobProbeMu.RLock()
+	defer blobProbeMu.RUnlock()
+	return blobProbeFn
+}
+
 // startRebalanceLoop runs the stigmergic shedding loop (R11, #1143): each tick
 // it compares local disk pressure against the configured water marks and, when
 // above the high mark, moves the coldest blobs to peers that already hold a
@@ -68,6 +91,16 @@ func (r *rebalanceRunner) run(ctx context.Context, interval time.Duration) {
 			} else if moved > 0 {
 				log.Printf("REBALANCE: shed %d blob(s) to peers", moved)
 			}
+			// Failure-domain spread runs every tick regardless of disk pressure
+			// (#1260); it only relocates this node's own duplicate-domain copy.
+			r.runMu.Lock()
+			dmoved, derr := r.domainSpreadCycle(ctx)
+			r.runMu.Unlock()
+			if derr != nil {
+				log.Printf("AUDIT: failure-domain spread cycle failed: %v", derr)
+			} else if dmoved > 0 {
+				log.Printf("REBALANCE: migrated %d blob(s) across failure domains", dmoved)
+			}
 		}
 	}
 }
@@ -97,6 +130,15 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 		target, ok := pickShedTarget(cmap, blob.Hash, self, rf)
 		if !ok {
 			continue
+		}
+		// Count guard (#1260): Push is a no-op when the target already holds the
+		// blob, so dropping the local copy would reduce the replica count. Only
+		// shed to a peer that does not already have it. Without a probe the
+		// legacy behavior is preserved.
+		if probe := blobProbe(); probe != nil {
+			if present, perr := probe(ctx, int32(target), blob.Hash); perr != nil || present {
+				continue
+			}
 		}
 		if err := pusher.Push(ctx, blob.Hash, target); err != nil {
 			log.Printf("AUDIT: rebalance push of %s to node %d failed: %v", common.SanitizeLog(blob.Hash), target, err)
@@ -253,6 +295,153 @@ func pickShedTarget(cmap *common.ClusterMap, hash string, self int, rf int) (int
 		}
 	}
 	return bestID, found
+}
+
+// domainProbeScanCap bounds how many blobs one domain pass probes. Probing is
+// O(placement) round trips per blob and the pass runs every rebalance interval.
+// shortcut: fixed scan cap; make it configurable if clusters grow large.
+const domainProbeScanCap = 64
+
+// domainSpreadCycle migrates local replicas that share a failure domain with
+// another live replica of the same blob (#1260). It only moves this node's own
+// copy onto an empty peer in a different domain, so the replica count never
+// drops. No-op when the cluster declares no domains, rf <= 1, or no probe is
+// wired.
+func (r *rebalanceRunner) domainSpreadCycle(ctx context.Context) (int, error) {
+	if r.rf <= 1 || !domainsConfigured(r.cmap) || blobProbe() == nil {
+		return 0, nil
+	}
+	blobs, err := r.store.ListBlobs()
+	if err != nil {
+		return 0, err
+	}
+	sort.Slice(blobs, func(i, j int) bool { return blobs[i].Hash < blobs[j].Hash })
+	moved, scanned := 0, 0
+	for _, blob := range blobs {
+		if moved >= r.cfg.MaxShedPerCycle || scanned >= domainProbeScanCap || ctx.Err() != nil {
+			break
+		}
+		scanned++
+		if r.migrateDuplicateDomain(ctx, blob.Hash) {
+			moved++
+		}
+	}
+	return moved, nil
+}
+
+// migrateDuplicateDomain moves hash off this node when this copy shares a
+// domain with another live replica. It probes the live replica set, pushes to
+// an empty peer in a different domain, then drops local bytes; a failed probe
+// or push leaves the blob in place so the replica count never decreases.
+func (r *rebalanceRunner) migrateDuplicateDomain(ctx context.Context, hash string) bool {
+	selfDomain, ok := nodeDomain(r.cmap, r.self)
+	if !ok || selfDomain == "" {
+		return false
+	}
+	holders, err := r.liveHolders(ctx, hash)
+	if err != nil {
+		// Unknown live set: acting could reduce the replica count.
+		return false
+	}
+	if !holders[r.self] {
+		return false
+	}
+	sameDomain := 0
+	for _, n := range r.cmap.Nodes {
+		if n != nil && holders[n.ID] && n.Domain == selfDomain {
+			sameDomain++
+		}
+	}
+	if sameDomain < 2 {
+		return false
+	}
+	target, targetDomain, ok := pickDifferentDomainTarget(r.cmap, holders, selfDomain)
+	if !ok {
+		return false
+	}
+	if perr := r.pusher.Push(ctx, hash, target); perr != nil {
+		log.Printf("AUDIT: rebalance domain migration of %s to node %d failed: %v", common.SanitizeLog(hash), target, perr)
+		return false
+	}
+	if derr := r.store.DropBlob(hash); derr != nil {
+		log.Printf("AUDIT: rebalance domain migration drop of %s failed: %v", common.SanitizeLog(hash), derr)
+		return false
+	}
+	log.Printf("REBALANCE: migrated %s from domain %q to node %d (domain %q)", common.SanitizeLog(hash), selfDomain, target, targetDomain)
+	return true
+}
+
+// liveHolders probes every eligible peer and returns the live replica set,
+// including this node. It probes all nodes (not just the current placement set)
+// because repairs and sheds can put a replica on a node the current CRUSH
+// placement no longer names. A probe error means the live set is unknown, so it
+// returns an error instead of guessing.
+func (r *rebalanceRunner) liveHolders(ctx context.Context, hash string) (map[int]bool, error) {
+	probe := blobProbe()
+	holders := make(map[int]bool, len(r.cmap.Nodes))
+	for _, n := range r.cmap.Nodes {
+		if n == nil || n.Weight <= 0 {
+			continue
+		}
+		if n.ID == r.self {
+			holders[n.ID] = true
+			continue
+		}
+		present, err := probe(ctx, int32(n.ID), hash)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			holders[n.ID] = true
+		}
+	}
+	return holders, nil
+}
+
+// pickDifferentDomainTarget returns a node in a domain other than concentrated
+// that does not already hold the blob, preferring a healthy peer.
+func pickDifferentDomainTarget(cmap *common.ClusterMap, holders map[int]bool, concentrated string) (int, string, bool) {
+	bestID, bestDomain := 0, ""
+	bestTier, bestDisk, bestInflight := loadTierSaturated+1, uint8(255), ^uint32(0)
+	found := false
+	for _, n := range cmap.Nodes {
+		if n == nil || n.Weight <= 0 || n.Domain == concentrated || holders[n.ID] {
+			continue
+		}
+		tier, disk, inflight := peerLoadTier(int32(n.ID))
+		if !found || tier < bestTier ||
+			(tier == bestTier && disk < bestDisk) ||
+			(tier == bestTier && disk == bestDisk && inflight < bestInflight) {
+			bestID, bestDomain, bestTier, bestDisk, bestInflight = n.ID, n.Domain, tier, disk, inflight
+			found = true
+		}
+	}
+	return bestID, bestDomain, found
+}
+
+// nodeDomain returns the failure domain of node id in cmap.
+func nodeDomain(cmap *common.ClusterMap, id int) (string, bool) {
+	for _, n := range cmap.Nodes {
+		if n != nil && n.ID == id {
+			return n.Domain, true
+		}
+	}
+	return "", false
+}
+
+// domainsConfigured reports whether any node declares a failure domain. When
+// none do, every node shares the default (empty) domain and concentration is
+// meaningless, so the spread pass is a no-op.
+func domainsConfigured(cmap *common.ClusterMap) bool {
+	if cmap == nil {
+		return false
+	}
+	for _, n := range cmap.Nodes {
+		if n != nil && n.Domain != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // diskUsedPercent reports the local filesystem's used percentage.

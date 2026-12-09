@@ -42,6 +42,26 @@ func (s *CASStore) ListBlobs() (blobs []BlobInfo, err error) {
 	return blobs, err
 }
 
+// BlobExists reports whether the blob's bytes are physically present locally.
+// It prefers the backend's cheap presence seam and falls back to opening the
+// blob. Used by the R11 failure-domain probe to learn live replica locations
+// (#1260) without transferring bytes.
+func (s *CASStore) BlobExists(hash string) (exists bool, err error) {
+	defer common.RecoverErr("CASStore.BlobExists", &err)
+	if hash == "" {
+		return false, fmt.Errorf("empty blob hash: %w", syscall.EINVAL)
+	}
+	if p, ok := s.blobs.(blobPresence); ok {
+		return p.BlobExists(hash)
+	}
+	rc, gerr := s.blobs.GetBlob(hash)
+	if gerr != nil {
+		return false, nil
+	}
+	_ = rc.Close()
+	return true, nil
+}
+
 // GetBlobByHash opens the local copy of a blob by content hash. It bypasses
 // namespace metadata: the rebalance loop works on physical bytes.
 func (s *CASStore) GetBlobByHash(hash string) (rc io.ReadCloser, err error) {
