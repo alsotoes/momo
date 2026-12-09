@@ -10,8 +10,9 @@ set -euo pipefail
 #   3. killing the lease holder makes a different node take over within
 #      4x the lease TTL.
 #
-# Uses loopback only (no docker) and ephemeral-free fixed ports matching the
-# other E2E scripts. Fails loudly with the daemon logs on any missed deadline.
+# Uses loopback only (no docker) and OS-assigned ephemeral ports (three
+# consecutive for gossip), so it can run beside other E2E suites. Fails loudly
+# with the daemon logs on any missed deadline.
 
 E2E_DIR="/tmp/momo-e2e-failover"
 TTL=2                 # seconds; short so failover is observable quickly
@@ -21,6 +22,52 @@ FAILOVER_SECS=$((TTL * 4))
 
 echo "Building Momo for failover E2E..."
 make build
+
+echo "Allocating ephemeral ports..."
+read -r H0 H1 H2 C0 C1 C2 GOSSIP_PORT <<< "$(python3 - <<'PY'
+import socket
+
+def bind_free():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    return s
+
+# Hold the six single ports open so the kernel cannot hand out a duplicate.
+singles = [bind_free() for _ in range(6)]
+hosts = [s.getsockname()[1] for s in singles[:3]]
+changes = [s.getsockname()[1] for s in singles[3:]]
+
+# Gossip needs base..base+2 (bootstrap adds the node id).
+gossip = None
+for _ in range(200):
+    probe = bind_free()
+    base = probe.getsockname()[1]
+    probe.close()
+    if base + 2 > 65535:
+        continue
+    held = []
+    ok = True
+    for off in range(3):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(("127.0.0.1", base + off))
+        except OSError:
+            ok = False
+            s.close()
+            break
+        held.append(s)
+    for s in held:
+        s.close()
+    if ok:
+        gossip = base
+        break
+for s in singles:
+    s.close()
+if gossip is None:
+    raise SystemExit("could not allocate three consecutive gossip ports")
+print(*hosts, *changes, gossip)
+PY
+)"
 
 echo "Setting up local directories..."
 rm -rf "$E2E_DIR"
@@ -42,7 +89,7 @@ fallback_interval=30
 
 [p2p]
 enabled=true
-gossip_port=4450
+gossip_port=$GOSSIP_PORT
 gossip_interval=1
 suspicion_timeout=5
 fanout=3
@@ -53,20 +100,20 @@ metrics_controller_lease_ttl=$TTL
 propagation_timeout=3
 
 [daemon.0]
-host=127.0.0.1:4440
-change_replication=127.0.0.1:5550
+host=127.0.0.1:$H0
+change_replication=127.0.0.1:$C0
 data=$E2E_DIR/0/
 drive=/dev/sda1
 
 [daemon.1]
-host=127.0.0.1:4441
-change_replication=127.0.0.1:5551
+host=127.0.0.1:$H1
+change_replication=127.0.0.1:$C1
 data=$E2E_DIR/1/
 drive=/dev/sdb1
 
 [daemon.2]
-host=127.0.0.1:4442
-change_replication=127.0.0.1:5552
+host=127.0.0.1:$H2
+change_replication=127.0.0.1:$C2
 data=$E2E_DIR/2/
 drive=/dev/sdc1
 EOF
