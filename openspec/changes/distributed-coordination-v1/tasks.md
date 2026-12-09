@@ -76,9 +76,15 @@
   `[p2p] enabled=true` (`src/common/config.go`).
 
 ## Phase 6 — Testing + Chaos
-- [ ] Integration test: 3-node cluster, kill node 0 → verify metrics controller failover
-- [ ] Integration test: any node receives mode change → all nodes update within 5s
-- [ ] Chaos test: repeated kill of lease holder → cluster self-heals
+- [x] Integration test: 3-node cluster, kill the holder → failover —
+  `make test-e2e-failover` (`.github/scripts/test-e2e-failover.sh`) boots three
+  real daemons with `[p2p]`/`[coordination]` and asserts a different node takes
+  over within 4× the lease TTL after the holder is killed.
+- [x] Integration test: any node receives mode change → all nodes update within
+  5s — same script triggers `-imp repl -mode 1` and waits for every node's
+  persisted mode file.
+- [ ] Chaos test: repeated kill of lease holder → cluster self-heals (needs a
+  restart step; killing two of three intentionally leaves no quorum)
 - [ ] Benchstat: replication mode switch latency (target <100ms)
 - [ ] Chaos test: network partition → verify no split-brain (lease quorum)
 - [ ] Update `docs/GUIDES/CONFIGURATION.md` with `[coordination]` section
