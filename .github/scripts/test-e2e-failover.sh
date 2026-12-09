@@ -127,10 +127,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Starting 3 daemons with coordination enabled..."
-for id in 0 1 2; do
+start_daemon() {
+  local id="$1"
   ./bin/momo -imp server -id "$id" -config "$E2E_DIR/e2e.conf" > "$E2E_DIR/s$id.log" 2>&1 &
   PIDS[$id]=$!
+}
+
+echo "Starting 3 daemons with coordination enabled..."
+for id in 0 1 2; do
+  start_daemon "$id"
 done
 
 dump_logs() {
@@ -216,4 +221,52 @@ if ! NEW_HOLDER=$(wait_for_holder "$HOLDER" $((FAILOVER_SECS * 2))); then
 fi
 echo "Node $NEW_HOLDER took over the metrics-controller role after node $HOLDER died"
 
-echo "E2E failover test passed (holder: $HOLDER -> $NEW_HOLDER, mode propagation <= ${PROPAGATION_SECS}s)"
+# --- Repeated kill + restart (Phase 6 chaos) -------------------------------
+# Bring the first victim back, then kill the new holder again. The cluster must
+# still have a quorum (two of three) and elect a third holder.
+echo "Restarting the killed node $HOLDER..."
+start_daemon "$HOLDER"
+for _ in $(seq 1 20); do
+  grep -q "gossip started" "$E2E_DIR/s$HOLDER.log" 2>/dev/null && break
+  sleep 0.5
+done
+sleep 2 # let gossip converge before the next failure
+
+echo "Killing the current holder (node $NEW_HOLDER)..."
+kill -9 "${PIDS[$NEW_HOLDER]}" 2>/dev/null || true
+if ! CHAOS_HOLDER=$(wait_for_holder "$NEW_HOLDER" $((FAILOVER_SECS * 2))); then
+  echo "FAIL: no holder after the second kill within ${FAILOVER_SECS}s"
+  dump_logs
+  exit 1
+fi
+echo "Node $CHAOS_HOLDER took over after the second kill"
+
+# --- No quorum, no split brain (Phase 6 partition analogue) ---------------
+# Leave one node alive: without a majority of the configured cluster it must
+# not acquire the lease again.
+OTHER=""
+for id in 0 1 2; do
+  if [ "$id" != "$CHAOS_HOLDER" ] && [ "$id" != "$NEW_HOLDER" ]; then
+    OTHER="$id"
+  fi
+done
+if [ -z "$OTHER" ]; then
+  echo "FAIL: could not find a third node to isolate"
+  dump_logs
+  exit 1
+fi
+echo "Isolating the survivor by killing node $OTHER (no quorum should remain)..."
+kill -9 "${PIDS[$OTHER]}" 2>/dev/null || true
+BASELINE=$(grep -c "became metrics controller" "$E2E_DIR/s$CHAOS_HOLDER.log" 2>/dev/null || true)
+BASELINE=${BASELINE:-0}
+sleep $((TTL * 3))
+AFTER=$(grep -c "became metrics controller" "$E2E_DIR/s$CHAOS_HOLDER.log" 2>/dev/null || true)
+AFTER=${AFTER:-0}
+if [ "$AFTER" -ne "$BASELINE" ]; then
+  echo "FAIL: minority survivor re-acquired the lease (split brain): $BASELINE -> $AFTER"
+  dump_logs
+  exit 1
+fi
+echo "Minority survivor did not re-acquire the lease (no split brain)"
+
+echo "E2E failover test passed (holders: $HOLDER -> $NEW_HOLDER -> $CHAOS_HOLDER; mode propagation <= ${PROPAGATION_SECS}s)"

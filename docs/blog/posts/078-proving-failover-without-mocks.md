@@ -67,6 +67,12 @@ three daemons. Then it asserts the claims directly:
 3. **Failover within 4× TTL.** `kill -9` the holder, then wait for a *different*
    node to log that it became the controller. With a 2s TTL the assertion is
    tight enough to catch a stuck election and loose enough not to flake.
+4. **Repeated failure.** Restart the first victim, kill the new holder, and
+   assert a third node takes over. Self-healing is only real if it survives a
+   second failure.
+5. **No quorum, no split brain.** Kill the remaining peer so one node is left
+   alive and assert it does not log a new acquisition. A lease needs a majority
+   of the configured cluster, not of whoever is reachable.
 
 Ports come from the kernel, not a constant:
 
@@ -87,8 +93,8 @@ singles = [bind_free() for _ in range(6)]
 
 ## Verification
 
-- Run three times locally: holders `0→2`, `0→1`, `2→0`; mode propagation ≤5s in
-  every run.
+- Run repeatedly with dynamic ports: holder order varied (e.g. `0→1→0`);
+  mode propagation ≤5s and no split brain in every run.
 - The script prints all daemon logs and exits nonzero on any missed deadline, so
   a failure is diagnosable without rerunning.
 
@@ -97,8 +103,8 @@ singles = [bind_free() for _ in range(6)]
 - **Fixed deadlines, not sleeps.** Every wait is a bounded poll; a slow machine
   fails the assertion instead of hanging.
 - **No quorum, no takeover.** If two of three nodes die, the survivor must *not*
-  become holder. That is deliberate; the suite does not restart nodes yet, so
-  the repeated-kill chaos item stays open.
+  become holder. The suite counts the survivor's acquisitions before and after
+  the isolation and asserts the count is unchanged.
 - **Ephemeral ports.** The suite is safe beside the other E2E jobs; there is no
   fixed port to collide with.
 

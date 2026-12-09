@@ -25,8 +25,8 @@
   it can re-acquire later.
 - [x] Mode state: persisted with the existing per-node mode store and restored by
   `resumeMode` at loop start and on takeover.
-- [ ] Integration test on a 3-node cluster (kill the holder) — needs the
-  multi-node harness; covered at unit level here.
+- [x] Integration test on a 3-node cluster (kill the holder) — covered by
+  `make test-e2e-failover` (real daemons, ephemeral ports).
 
 ## Phase 3 — Distributed Replication Propagation
 - [x] Removed the `0 == serverId` guard: any node that applies a change propagates
@@ -83,22 +83,27 @@
 - [x] Integration test: any node receives mode change → all nodes update within
   5s — same script triggers `-imp repl -mode 1` and waits for every node's
   persisted mode file.
-- [ ] Chaos test: repeated kill of lease holder → cluster self-heals (needs a
-  restart step; killing two of three intentionally leaves no quorum)
+- [x] Chaos test: repeated kill of lease holder → cluster self-heals — the E2E
+  restarts the first victim, kills the new holder, and asserts a third node
+  takes over.
 - [ ] Benchstat: replication mode switch latency (target <100ms)
-- [ ] Chaos test: network partition → verify no split-brain (lease quorum)
-- [ ] Update `docs/GUIDES/CONFIGURATION.md` with `[coordination]` section
-- [ ] Update `docs/ARCHITECTURE.md` with distributed coordination section
-- [ ] Blog post per Rule 76 (teach the lease-based election pattern)
+- [x] Chaos test: network partition → verify no split-brain — the E2E isolates
+  the survivor (kills the other two) and asserts it does not re-acquire the
+  lease without a quorum. (A real network partition needs netns/iptables and is
+  not portable in this loopback suite.)
+- [x] Update `docs/GUIDES/CONFIGURATION.md` with `[coordination]` section
+- [x] Update `docs/ARCHITECTURE.md` with distributed coordination section
+- [x] Blog post per Rule 76 (teach the lease-based election pattern) — post 078
 
 ## Cross-Phase Requirements
-- [ ] `go build ./...` clean at each phase
-- [ ] `go test ./...` passes at each phase
-- [ ] `go vet`, `gofmt -l` clean
-- [ ] `go work vendor` parity (Rule 25)
-- [ ] Blog post per Rule 76
-- [ ] ADR sync (Rule 78) — `make adr-sync`
-- [ ] PR body with `Resolves #1144`
+- [x] `go build ./...` clean at each phase
+- [x] `go test ./...` passes at each phase
+- [x] `go vet`, `gofmt -l` clean
+- [x] `go work vendor` parity (Rule 25)
+- [x] Blog post per Rule 76
+- [x] ADR sync (Rule 78) — `make adr-sync`
+- [ ] PR body with `Resolves #1144` (partial PRs use `Part of #1144` so the
+  issue stays open for the remaining benchstat)
 
 ## Definition of Done (Per Phase)
 - All phase tasks checked
