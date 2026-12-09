@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/alsotoes/momo/src/common"
 )
@@ -244,6 +246,70 @@ func TestNodeDomainAndDomainsConfiguredEdges(t *testing.T) {
 	cmap := &common.ClusterMap{Nodes: []*common.Node{nil, {ID: 0, Weight: 1}}}
 	if domainsConfigured(cmap) {
 		t.Fatal("domainsConfigured said true with no domains declared")
+	}
+}
+
+func TestDomainSpread_ProbesConcurrently(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	setBlobProbe(func(ctx context.Context, _ int32, _ string) (bool, error) {
+		n := inFlight.Add(1)
+		for {
+			m := maxInFlight.Load()
+			if n <= m || maxInFlight.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		inFlight.Add(-1)
+		return false, nil
+	})
+	t.Cleanup(func() { setBlobProbe(nil) })
+
+	cmap := &common.ClusterMap{Nodes: []*common.Node{
+		{ID: 0, Weight: 1, Domain: "a"},
+		{ID: 1, Weight: 1, Domain: "b"},
+		{ID: 2, Weight: 1, Domain: "c"},
+		{ID: 3, Weight: 1, Domain: "d"},
+		{ID: 4, Weight: 1, Domain: "e"},
+	}}
+	r, _, hash := domainRunner(t, cmap, 8)
+	if _, err := r.domainSpreadCycle(t.Context()); err != nil {
+		t.Fatalf("domainSpreadCycle: %v", err)
+	}
+	if got := maxInFlight.Load(); got < 2 {
+		t.Fatalf("probes ran serially (max in flight %d, want >1)", got)
+	}
+	if exists, _ := r.store.BlobExists(*hash); !exists {
+		t.Fatal("blob dropped although no duplicate-domain set was found")
+	}
+}
+
+func TestDomainSpread_CycleBudgetBoundsProbe(t *testing.T) {
+	old := domainCycleBudget
+	domainCycleBudget = 150 * time.Millisecond
+	t.Cleanup(func() { domainCycleBudget = old })
+
+	setBlobProbe(func(ctx context.Context, _ int32, _ string) (bool, error) {
+		<-ctx.Done() // block until the pass deadline fires
+		return false, ctx.Err()
+	})
+	t.Cleanup(func() { setBlobProbe(nil) })
+
+	r, p, hash := domainRunner(t, spreadCmap("a", "a", "b", "c"), 8)
+	start := time.Now()
+	moved, err := r.domainSpreadCycle(t.Context())
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("domainSpreadCycle: %v", err)
+	}
+	if moved != 0 || len(p.targets) != 0 {
+		t.Fatalf("acted on an unknown live set: moved=%d targets=%v", moved, p.targets)
+	}
+	if exists, _ := r.store.BlobExists(*hash); !exists {
+		t.Fatal("blob dropped when the probe budget expired")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("domain pass took %s, want bounded by ~%s", elapsed, domainCycleBudget)
 	}
 }
 
