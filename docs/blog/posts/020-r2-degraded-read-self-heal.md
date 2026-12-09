@@ -17,6 +17,7 @@ related:
   - 019-r1-failure-domain-placement
   - 021-r3-write-durability-quorum
   - 044-plugin-seam-architecture
+  - 077-failure-domain-migration
 ---
 
 A user reported that a video file played fine one minute and then, without any

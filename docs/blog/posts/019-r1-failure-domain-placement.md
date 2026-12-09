@@ -14,6 +14,7 @@ related:
   - 005-crush-placement
   - 020-r2-degraded-read-self-heal
   - 021-r3-write-durability-quorum
+  - 077-failure-domain-migration
 ---
 
 We had three copies of every object, and we thought that meant we were safe.
