@@ -48,27 +48,32 @@
   skewed or hostile clock cannot stamp a timestamp no honest update can beat.
 
 ## Phase 4 — State Persistence + Handoff
-- [ ] Implement BoltDB `replication_state` bucket in `storage.go`
-  - Add `bucketReplicationState = []byte("replication_state")`
-  - `PutReplicationState`, `GetReplicationState` methods on `CASStore`
-- [ ] State persistence interval:
-  - Background goroutine in `Coordinator` runs every `StatePersistenceInterval`
-  - Persists all role states atomically
-- [ ] Graceful handoff on lease release:
-  - `Resign(role)` calls `PersistState` before releasing lease
-  - New lease holder calls `LoadState` on acquisition
-- [ ] Unit tests: `coordination_state_test.go` (persist/load, concurrent access)
+- [x] Persist the observed replication mode — implemented as the file-backed
+  `common.CoordinationModeStore` (`<data>/coordination/replication_mode`,
+  atomic write+fsync+rename), not a BoltDB `replication_state` bucket. Every
+  node already receives the mode broadcast, so a local record per node is
+  enough for continuity.
+- [x] Write-through instead of an interval — no background `Coordinator`
+  goroutine: mode changes are rare and are persisted immediately when applied
+  (`src/server/replication.go`) and on controller announce/takeover
+  (`src/metrics/metrics.go`). An interval would only add staleness.
+- [x] Graceful handoff — the controller resumes its own last observed mode at
+  start (`resumeMode`), re-persists and re-announces it on takeover, and the
+  elector releases the lease on resign (`coordination_elector.go`).
+- [x] Unit tests: `coordination_state_test.go` (round-trip, garbage, disabled)
+  plus concurrent save/load; resume/persist covered by
+  `src/metrics/mode_resume_test.go` and `elector_gate_test.go`.
 
 ## Phase 5 — Integration + Backward Compatibility
-- [ ] Wire `Coordinator` in `momo.go` / `Daemon`:
-  - Create `Coordinator` in `Daemon` if `coordination.enabled`
-  - Pass to `GetMetrics`, `ChangeReplicationModeServer`
-- [ ] Backward compatibility:
-  - If `coordination.enabled=false`: legacy behavior (node 0 only)
-  - Preserve `serverId != 0` early returns behind feature flag
-- [ ] Update `momo.go` to start `Coordinator` background loops
-- [ ] Update `bootstrapP2P` to register coordination gossip handlers
-- [ ] Config validation: require P2P enabled if coordination enabled
+- [x] Wire the elector and mode store — `installMetricsControllerElection` in
+  `bootstrapP2P`; `ModeStore` passed to `GetMetrics` (`momo.go`); observed modes
+  persisted in `ChangeReplicationModeServer`.
+- [x] Backward compatibility — `coordination.enabled=false` keeps the legacy
+  node-0 controller (`metrics.IsControllerNode`).
+- [x] Start the election loop — `elector.Run(ctx)` from `bootstrapP2P`.
+- [x] Register coordination handlers — lease RPCs are routed by the gossiper.
+- [x] Config validation — `[coordination] enabled=true` requires
+  `[p2p] enabled=true` (`src/common/config.go`).
 
 ## Phase 6 — Testing + Chaos
 - [ ] Integration test: 3-node cluster, kill node 0 → verify metrics controller failover
