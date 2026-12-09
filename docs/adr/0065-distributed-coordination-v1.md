@@ -35,11 +35,11 @@ None documented.
 - **Code**: Partial
 - **Tests**: Partial
 - **Docs**: Planned
-- **Blog post**: docs/blog/posts/068-mode-changes-from-any-node.md
+- **Blog post**: docs/blog/posts/078-proving-failover-without-mocks.md
 
 ## References
 - Issue: #1144
-- PR: 
+- PR: #1384
 - Spec: `openspec/changes/distributed-coordination-v1/`
-- Blog: docs/blog/posts/068-mode-changes-from-any-node.md
+- Blog: docs/blog/posts/078-proving-failover-without-mocks.md
 

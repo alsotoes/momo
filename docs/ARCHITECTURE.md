@@ -69,6 +69,8 @@ The metrics controller (`metrics.GetMetrics`, `src/metrics/metrics.go`) runs on 
 
 **Any node that applies a change propagates it** (#1144 Phase 3): node 0 is not the only origin. Loop-freedom comes from timestamp ordering — a node ignores a mode update whose timestamp is not newer than the one it already applied, so it never re-broadcasts a duplicate. A zero timestamp keeps the legacy unconditional behaviour for manual/administrative overrides. (Per-node Prometheus `/metrics`/`/health` export is independent and runs on every node; see Observability §7.)
 
+**Failover is verified end to end** (#1144 Phase 6): `make test-e2e-failover` boots three real daemons, proves a mode change reaches every node within 5s, and kills the lease holder to prove another node takes over within 4× the lease TTL.
+
 ### 4. Distributed Object Engine (CAS 2.0)
 Momo utilizes a **Shared-Nothing Partitioned Architecture** for its object storage layer, encapsulated in the `src/storage` package:
 
