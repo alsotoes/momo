@@ -3,7 +3,9 @@ package p2p
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -12,6 +14,15 @@ import (
 	"github.com/alsotoes/momo/src/storage"
 	"go.uber.org/goleak"
 )
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return b
+}
 
 // presenceBus routes RPCs between in-process providers.
 type presenceBus struct {
@@ -121,6 +132,34 @@ func TestBlobPresenceProvider_Timeout(t *testing.T) {
 	if _, err := self.HasBlob(t.Context(), 9, "deadbeef"); !errors.Is(err, syscall.ETIMEDOUT) {
 		t.Fatalf("timeout: got %v, want ETIMEDOUT", err)
 	}
+}
+
+func TestBlobPresenceProvider_NilAndInvalidHash(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	var nilProvider *BlobPresenceProvider
+	if _, err := nilProvider.HasBlob(t.Context(), 1, "x"); !errors.Is(err, syscall.ENOTSUP) {
+		t.Fatalf("nil provider: got %v, want ENOTSUP", err)
+	}
+	self, _, _ := newPresencePair(t)
+	if _, err := self.HasBlob(t.Context(), 2, strings.Repeat("a", maxHasBlobHashLen+1)); !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("oversized hash: got %v, want EINVAL", err)
+	}
+	if _, err := self.HasBlob(t.Context(), 42, "deadbeef"); err == nil {
+		t.Fatal("send to unknown peer: want error")
+	}
+}
+
+func TestBlobPresenceProvider_HandlerRejectsMalformed(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	self, _, _ := newPresencePair(t)
+	tooLong := strings.Repeat("a", maxHasBlobHashLen+1)
+
+	self.HandleRPC(&RPC{From: 2, Type: MsgHasBlob, Payload: []byte("not-json")})
+	self.HandleRPC(&RPC{From: 2, Type: MsgHasBlob, Payload: mustJSON(t, hasBlobRequest{Hash: ""})})
+	self.HandleRPC(&RPC{From: 2, Type: MsgHasBlob, Payload: mustJSON(t, hasBlobRequest{Hash: tooLong})})
+	self.HandleRPC(&RPC{From: 2, Type: MsgHasBlobResponse, Payload: []byte("not-json")})
+	// A response for a request this node never issued must be ignored.
+	self.HandleRPC(&RPC{From: 2, Type: MsgHasBlobResponse, Payload: mustJSON(t, hasBlobResponse{RequestID: 999, Has: true})})
 }
 
 func TestBlobPresenceProvider_ContextCanceled(t *testing.T) {

@@ -162,6 +162,91 @@ func TestShed_DoesNotReduceReplicaCount(t *testing.T) {
 	}
 }
 
+type errTargetPusher struct{}
+
+func (errTargetPusher) Push(context.Context, string, int) error { return errors.New("push failed") }
+
+func TestDomainSpread_EmptySelfDomainNoOp(t *testing.T) {
+	installProbe(t, map[int]bool{1: true, 2: false}, nil)
+	r, p, hash := domainRunner(t, spreadCmap("", "a", "b"), 8)
+
+	if _, err := r.domainSpreadCycle(t.Context()); err != nil {
+		t.Fatalf("domainSpreadCycle: %v", err)
+	}
+	if len(p.targets) != 0 {
+		t.Fatalf("migrated with an unclassified self domain: %v", p.targets)
+	}
+	if exists, _ := r.store.BlobExists(*hash); !exists {
+		t.Fatal("blob dropped with an unclassified self domain")
+	}
+}
+
+func TestDomainSpread_PushFailureKeepsReplica(t *testing.T) {
+	installProbe(t, map[int]bool{1: true, 2: false, 3: false}, nil)
+	store, hashes := rebalanceTestStore(t, 1)
+	r := &rebalanceRunner{
+		store:  store,
+		pusher: errTargetPusher{},
+		cmap:   spreadCmap("a", "a", "b", "c"),
+		self:   0,
+		rf:     2,
+		cfg:    common.ConfigurationRebalance{MaxShedPerCycle: 8},
+	}
+	if _, err := r.domainSpreadCycle(t.Context()); err != nil {
+		t.Fatalf("domainSpreadCycle: %v", err)
+	}
+	if exists, _ := store.BlobExists(hashes[0]); !exists {
+		t.Fatal("blob dropped although the replacement push failed")
+	}
+}
+
+func TestDomainSpread_ContextCanceledNoOp(t *testing.T) {
+	installProbe(t, map[int]bool{1: true, 2: false}, nil)
+	r, p, _ := domainRunner(t, spreadCmap("a", "a", "b"), 8)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if moved, err := r.domainSpreadCycle(ctx); err != nil || moved != 0 {
+		t.Fatalf("canceled domain pass: moved=%d err=%v", moved, err)
+	}
+	if len(p.targets) != 0 {
+		t.Fatalf("pushed after cancellation: %v", p.targets)
+	}
+}
+
+func TestDomainSpread_LiveHoldersSkipsIneligible(t *testing.T) {
+	installProbe(t, map[int]bool{2: false}, nil)
+	cmap := &common.ClusterMap{Nodes: []*common.Node{
+		nil,
+		{ID: 1, Weight: 0, Domain: "a"},
+		{ID: 0, Weight: 1, Domain: "a"},
+		{ID: 2, Weight: 1, Domain: "b"},
+	}}
+	r, p, hash := domainRunner(t, cmap, 8)
+	if _, err := r.domainSpreadCycle(t.Context()); err != nil {
+		t.Fatalf("domainSpreadCycle: %v", err)
+	}
+	if len(p.targets) != 0 {
+		t.Fatalf("pushed using ineligible nodes: %v", p.targets)
+	}
+	if exists, _ := r.store.BlobExists(*hash); !exists {
+		t.Fatal("blob dropped although no eligible duplicate existed")
+	}
+}
+
+func TestNodeDomainAndDomainsConfiguredEdges(t *testing.T) {
+	if _, ok := nodeDomain(spreadCmap("a"), 99); ok {
+		t.Fatal("nodeDomain reported a missing node as present")
+	}
+	if domainsConfigured(nil) {
+		t.Fatal("domainsConfigured(nil) = true, want false")
+	}
+	cmap := &common.ClusterMap{Nodes: []*common.Node{nil, {ID: 0, Weight: 1}}}
+	if domainsConfigured(cmap) {
+		t.Fatal("domainsConfigured said true with no domains declared")
+	}
+}
+
 func TestBlobExists_UsesBackendPresence(t *testing.T) {
 	store, hashes := rebalanceTestStore(t, 1)
 	if exists, err := store.BlobExists(hashes[0]); err != nil || !exists {
