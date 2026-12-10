@@ -230,6 +230,7 @@ func TestForwardTrackerWait(t *testing.T) {
 	if !pending.failedNow() {
 		t.Fatal("deadline must mark the tracker failed")
 	}
+	pending.done() // release the tracker's wait goroutine
 }
 
 func TestReplicationJobStoreChainSplay(t *testing.T) {
