@@ -11,7 +11,7 @@ categories:
   - p2p
 summary: "Only node 0 used to tell the cluster that the replication mode had changed. That is one more single point of failure than the design allows — and the fix hinges on a detail that is easy to get wrong: which timestamp decides whether an update is new."
 artifacts: [{type: spec, path: openspec/changes/distributed-coordination-v1}, {type: adr, path: docs/adr/0065-distributed-coordination-v1.md}]
-related: ["067-the-controller-that-left-node-zero", "065-metadata-writes-that-need-a-majority", "078-proving-failover-without-mocks"]
+related: ["067-the-controller-that-left-node-zero", "065-metadata-writes-that-need-a-majority", "078-proving-failover-without-mocks", "079-daemon-runtime-decomposition"]
 difficulty: "advanced"
 pattern: "logical-clock-guard"
 teaches:
