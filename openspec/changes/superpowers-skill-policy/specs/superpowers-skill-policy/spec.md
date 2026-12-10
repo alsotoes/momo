@@ -5,7 +5,8 @@
 ## Purpose
 
 Make skill use consistent across agents without letting plugin instructions
-override the repository's own process.
+from [`obra/superpowers`](https://github.com/obra/superpowers) override the
+repository's own process.
 
 ## Requirements
 

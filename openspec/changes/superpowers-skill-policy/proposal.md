@@ -5,7 +5,7 @@
 
 ## Why
 
-The `superpowers` opencode plugin is installed globally and injects its
+The [`superpowers`](https://github.com/obra/superpowers) opencode plugin is installed globally and injects its
 `using-superpowers` instruction into every session, but the repository has no
 policy for when its skills apply. Agents either skip them or run ceremony that
 duplicates the project's OpenSpec, TDD, review, and branch flow.
