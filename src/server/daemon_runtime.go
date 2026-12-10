@@ -1,0 +1,915 @@
+package server
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"log"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/alsotoes/momo/src/common"
+	momocrypto "github.com/alsotoes/momo/src/crypto"
+	"github.com/alsotoes/momo/src/metrics"
+	"github.com/alsotoes/momo/src/p2p"
+	"github.com/alsotoes/momo/src/storage"
+	"github.com/alsotoes/momo/src/transport"
+)
+
+// daemonRuntime holds everything one server daemon builds at boot and shares
+// between its accept loop and per-connection handlers (#1395).
+type daemonRuntime struct {
+	ctx      context.Context
+	cfg      common.Configuration
+	serverId int
+	daemons  []*common.Daemon
+	factory  *transport.ProtocolFactory
+
+	server     transport.MomoListener
+	store      storage.Store
+	rebuildSrc *DaemonRebuildSource
+
+	metrics     *MetricsCollector
+	rotationMgr *common.RotationManager
+	keyDB       io.Closer
+
+	scatterGather *p2p.ScatterGather
+	leaseManager  *p2p.LeaseManager
+	oprfProvider  *p2p.OPRFProvider
+	oprfService   transport.OPRFService
+
+	concurrency AdaptiveConcurrencyController
+	cmap        *common.ClusterMap
+
+	handlersWG sync.WaitGroup
+	closeOnce  sync.Once
+}
+
+// newDaemonRuntime validates the node, opens storage and the listener, then
+// returns a runtime ready to Run. On error it releases whatever was opened.
+func newDaemonRuntime(ctx context.Context, cfg common.Configuration, serverId int) (*daemonRuntime, error) {
+	daemons := cfg.Daemons
+	if serverId < 0 || serverId >= len(daemons) {
+		return nil, fmt.Errorf("server id out of range")
+	}
+	rt := &daemonRuntime{
+		ctx:      ctx,
+		cfg:      cfg,
+		serverId: serverId,
+		daemons:  daemons,
+		factory:  transport.NewProtocolFactory(cfg),
+	}
+	if err := rt.openStorage(); err != nil {
+		rt.Close()
+		return nil, err
+	}
+	if err := rt.listen(); err != nil {
+		rt.Close()
+		return nil, err
+	}
+	return rt, nil
+}
+
+// openStorage derives the at-rest key, builds the rebuild source, opens the
+// store, starts rebalancing, and seeds tenancy.
+func (rt *daemonRuntime) openStorage() error {
+	encKeyHex := ""
+	if rt.cfg.Global.EncryptionEnabled {
+		masterKey, decErr := hex.DecodeString(rt.cfg.Global.EncryptionKey)
+		if decErr != nil {
+			return fmt.Errorf("failed to decode encryption key: %v: %w", decErr, syscall.EINVAL)
+		}
+		atRestKey, kErr := momocrypto.DeriveKey(masterKey, rt.cfg.Global.EncryptionTenant, momocrypto.DomainAtRest)
+		if kErr != nil {
+			return fmt.Errorf("failed to derive at-rest key: %w", kErr)
+		}
+		encKeyHex = hex.EncodeToString(atRestKey)
+	}
+
+	// Initialize R2 self-heal rebuild source (Rule 74, #930).
+	// A nil source leaves degraded read and the rebuild loop inert (single-node / legacy behavior).
+	if rt.cfg.Storage.RebuildInterval > 0 && rt.cfg.Global.ReplicationFactor > 1 {
+		rt.rebuildSrc = NewDaemonRebuildSource(rt.serverId, rt.daemons, rt.cfg, rt.cfg.Global.ReplicationFactor)
+		log.Printf("R2: Self-heal rebuild enabled (interval=%ds, workers=%d, degraded_read=%v)",
+			rt.cfg.Storage.RebuildInterval, rt.cfg.Storage.RebuildWorkers, rt.cfg.Storage.DegradedRead)
+	}
+
+	store, err := storage.NewStoreWithRebuild(rt.cfg.Storage, rt.daemons[rt.serverId], encKeyHex, rt.rebuildSrc, rt.cfg.Global.ReplicationFactor)
+	if err != nil {
+		return fmt.Errorf("failed to initialize storage: %w", err)
+	}
+	rt.store = store
+
+	rt.startRebalance(store)
+	return rt.seedTenancy(store)
+}
+
+// startRebalance enables R11 shedding only when degraded read is available.
+func (rt *daemonRuntime) startRebalance(store storage.Store) {
+	// R11: shedding removes local bytes while metadata stays, so reads depend
+	// on the survivor fallback — never enable it without degraded read.
+	cs, ok := store.(*storage.CASStore)
+	if !ok || rt.rebuildSrc == nil || !rt.cfg.Rebalance.Enabled {
+		return
+	}
+	if !rt.cfg.Storage.DegradedRead {
+		log.Printf("AUDIT: [rebalance] enabled requires storage degraded_read=true; rebalance disabled")
+		return
+	}
+	rt.rebuildSrc.SetStore(cs)
+	rt.rebuildSrc.SetBandwidthLimit(rt.cfg.Rebalance.MaxBandwidthMbps)
+	startRebalanceLoop(rt.ctx, cs, rt.rebuildSrc, rt.rebuildSrc.cmap, rt.serverId, rt.cfg.Global.ReplicationFactor, rt.cfg.Rebalance)
+}
+
+// seedTenancy declares configured tenants and ACLs before the listener opens.
+func (rt *daemonRuntime) seedTenancy(store storage.Store) error {
+	// R8 (#1325): the tenancy layers read state nothing used to write, so the
+	// declared tenants and bucket ACLs are seeded before the listener opens. A
+	// failure here is fatal: running with unusable tenancy would deny every
+	// tenant while looking healthy.
+	cs, ok := store.(*storage.CASStore)
+	if !ok {
+		return nil
+	}
+	if err := bootstrapTenancy(cs, rt.cfg); err != nil {
+		return fmt.Errorf("tenancy bootstrap failed: %w", err)
+	}
+	return nil
+}
+
+// listen opens the client-facing listener.
+func (rt *daemonRuntime) listen() error {
+	server, err := rt.factory.Listen(rt.daemons[rt.serverId].Host)
+	if err != nil {
+		return fmt.Errorf("Error listening: %v", err)
+	}
+	rt.server = server
+	return nil
+}
+
+// Close releases resources in the original defer order: key registry, then
+// in-flight handlers, then the listener, then the store.
+func (rt *daemonRuntime) Close() {
+	if rt.keyDB != nil {
+		if cerr := rt.keyDB.Close(); cerr != nil {
+			log.Printf("⚠️ Failed to close key registry DB: %v", cerr)
+		}
+	}
+	rt.handlersWG.Wait()
+	rt.closeServer()
+	if rt.store != nil {
+		_ = rt.store.Close()
+	}
+}
+
+// closeServer closes the listener at most once.
+func (rt *daemonRuntime) closeServer() {
+	rt.closeOnce.Do(func() {
+		if rt.server != nil {
+			_ = rt.server.Close()
+		}
+	})
+}
+
+// Run starts the daemon: shutdown watcher, telemetry, cluster services, then
+// the accept loop.
+func (rt *daemonRuntime) Run(ctx context.Context) error {
+	rt.ctx = ctx
+	go rt.awaitShutdown(ctx)
+
+	log.Printf("Server primary Daemon started... at %s using %s", rt.daemons[rt.serverId].Host, rt.cfg.Global.Protocol)
+	log.Printf("...Waiting for connections...")
+
+	rt.startTelemetry(ctx)
+	if !rt.startCluster(ctx) {
+		return nil
+	}
+	return rt.acceptLoop(ctx)
+}
+
+// awaitShutdown closes the listener when the context is canceled.
+func (rt *daemonRuntime) awaitShutdown(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in Daemon shutdown handler: %v", r)
+		}
+	}()
+	<-ctx.Done()
+	rt.closeServer()
+}
+
+// startTelemetry brings up metrics, secrets, housekeeping, and admission
+// telemetry. It never fails the daemon; individual features degrade.
+func (rt *daemonRuntime) startTelemetry(ctx context.Context) {
+	rt.metrics = NewMetricsCollector()
+	if rt.rebuildSrc != nil {
+		rt.rebuildSrc.SetMetrics(rt.metrics)
+	}
+
+	metricsHost := rt.daemons[rt.serverId].MetricsBindHost
+	if metricsHost == "" {
+		metricsHost = rt.cfg.Metrics.PrometheusBindHost
+	}
+	metricsPort := rt.daemons[rt.serverId].MetricsBindPort
+	if metricsPort == 0 {
+		metricsPort = rt.cfg.Metrics.PrometheusPort
+	}
+
+	rotationMgr, keyDB := initSecretsManager(ctx, rt.cfg, rt.daemons[rt.serverId].Data)
+	rt.rotationMgr = rotationMgr
+	if keyDB != nil {
+		rt.keyDB = keyDB
+	}
+	go startSecretsReloadWatcher(ctx, rt.rotationMgr)
+
+	if ssp, ok := rt.store.(storageStatsProvider); ok {
+		rt.metrics.SetStorageStats(ssp)
+	}
+	_ = startBackgroundMaintenance(ctx, rt.cfg, rt.daemons[rt.serverId].Data, rt.store, rt.metrics)
+	rt.metrics.SetLatencyHistogramsEnabled(rt.cfg.Metrics.EnableLatencyHistograms)
+	rt.metrics.SetLearnedState(func() *LearnedState {
+		return buildLearnedState(rt.cfg, rt.serverId)
+	})
+	StartMetricsServer(ctx, metricsHost, metricsPort, rt.metrics, rt.reloadFn(ctx), rt.cfg.Metrics.AdminToken)
+
+	// R10 Phase 2 (#938): lifecycle background worker. Applies expiration and
+	// transition rules to the configured bucket on a fixed interval.
+	if rt.cfg.S3.LifecycleWorkerInterval > 0 && rt.cfg.Storage.S3Bucket != "" {
+		startLifecycleWorker(ctx, rt.store, rt.cfg.Storage.S3Bucket, rt.cfg.S3.LifecycleWorkerInterval)
+	}
+
+	// 🛡️ Zero-Crash: Log a warning if the cluster cannot meet the desired durability goal.
+	if rt.cfg.Global.ReplicationFactor > len(rt.daemons) {
+		log.Printf("⚠️ WARNING: Desired replication factor (%d) exceeds available node count (%d). Data will be stored in DEGRADED mode.", rt.cfg.Global.ReplicationFactor, len(rt.daemons))
+	}
+}
+
+// reloadFn builds the /reload-secrets callback, or nil when R9 is disabled.
+func (rt *daemonRuntime) reloadFn(ctx context.Context) func() error {
+	if rt.rotationMgr == nil {
+		return nil
+	}
+	return func() (err error) {
+		// Reload re-reads the provider chain into the key registry. It does
+		// not rotate anything (#1329), and its error must reach the caller.
+		common.RecoverErr("secrets reload", &err)
+		return rt.rotationMgr.Reload(ctx)
+	}
+}
+
+// startCluster wires the cluster map, P2P handles, OPRF service, and admission
+// controller. It returns false when the daemon must stop silently (OPRF init).
+func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
+	// ⚡ Bolt: Pre-build the ClusterMap during boot to avoid per-request allocations.
+	nodes := make([]*common.Node, len(rt.daemons))
+	for i, d := range rt.daemons {
+		nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
+	}
+	rt.cmap = &common.ClusterMap{Nodes: nodes}
+
+	if rt.cfg.P2P.Enabled {
+		rt.scatterGather, rt.leaseManager, rt.oprfProvider = bootstrapP2P(ctx, rt.cfg, rt.serverId, rt.daemons, rt.store, rt.rebuildSrc, newLoadSampler(rt.store, rt.metrics))
+	}
+	if rt.scatterGather != nil {
+		rt.metrics.SetClusterStats(newP2PClusterStats(rt.scatterGather, rt.leaseManager))
+	}
+
+	if rt.cfg.Global.OPRFEnabled {
+		svc, sErr := newDaemonOPRFService(rt.daemons[rt.serverId], rt.oprfProvider, rt.cfg.Global.OPRFThreshold)
+		if sErr != nil {
+			log.Printf("Failed to initialize OPRF service: %v", sErr)
+			return false
+		}
+		rt.oprfService = svc
+	}
+
+	// 🛡️ Epigenetics & Homeostasis (Principles 6 & 10 in ADAPTIVE_SYSTEMS.md):
+	// Probe host constraints on boot and dynamically control connection admission.
+	rt.concurrency = NewAdaptiveConcurrencyController()
+	log.Printf("Epigenetic Concurrency Initialized: capacity=%d slots", rt.concurrency.Capacity())
+	// Homeostatic admission (#1145): feed CPU/memory pressure so the limit
+	// tracks load instead of staying at the boot-time capacity.
+	hostMetrics := &metrics.RealSystemMetrics{}
+	startConcurrencyHomeostasis(ctx, rt.concurrency, func() (float64, float64) {
+		return metrics.HostPressure(hostMetrics)
+	}, 10*time.Second)
+	return true
+}
+
+// acceptLoop accepts connections and hands each to a goroutine.
+func (rt *daemonRuntime) acceptLoop(ctx context.Context) error {
+	for {
+		connection, err := rt.server.Accept()
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return nil // Shutting down gracefully
+			default:
+				log.Printf("Error accepting connection: %v", err)
+				// 🛡️ Sentinel: Sleep briefly to prevent tight loop on transient errors (like EMFILE)
+				// and avoid DoS via os.Exit(1).
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+		}
+
+		// Acquire slot before spinning up a new goroutine; if the slot
+		// cannot be acquired because the server is shutting down or under heavy pressure,
+		// close the accepted connection before returning (resource-leak prevention).
+		if !rt.concurrency.AcquireSlot(ctx) {
+			_ = connection.Close()
+			return syscall.ECANCELED
+		}
+		rt.handlersWG.Add(1)
+		go func(comm transport.Communicator) {
+			defer rt.handlersWG.Done()
+			defer rt.concurrency.ReleaseSlot()
+			defer rt.recoverConnection(comm)
+			rt.serveConnection(ctx, comm)
+		}(connection)
+	}
+}
+
+// recoverConnection is the per-connection panic guard (Rule 37/43).
+func (rt *daemonRuntime) recoverConnection(comm transport.Communicator) {
+	if r := recover(); r != nil {
+		log.Printf("CRITICAL: Panic recovered in Daemon for %s: %v", comm.RemoteAddr(), r)
+		_ = comm.Close()
+		rt.metrics.IncErrors()
+	}
+}
+
+// serveConnection runs one accepted connection. Admission failures return
+// before the ACK/close defer, matching the original control flow.
+func (rt *daemonRuntime) serveConnection(ctx context.Context, comm transport.Communicator) {
+	mc := rt.metrics
+	mc.IncConnections()
+	defer mc.DecConnections()
+
+	// R5 phase 4: capture upload-start time only when latency histograms
+	// are armed (zero cost otherwise).
+	var uploadStart time.Time
+	if mc.HistogramsEnabled() {
+		uploadStart = time.Now()
+	}
+
+	remoteAddr := common.SanitizeLog(comm.RemoteAddr().String())
+	authLimiter := common.NewAuthLimiter(time.Duration(rt.cfg.Global.AuthBackoffDelay) * time.Millisecond)
+
+	// 🛡️ Zero-Crash: Log a warning if the cluster cannot meet the desired durability goal.
+	if rt.cfg.Global.ReplicationFactor > len(rt.daemons) {
+		log.Printf("⚠️ WARNING: Desired replication factor (%d) exceeds available node count (%d). Data will be stored in DEGRADED mode.", rt.cfg.Global.ReplicationFactor, len(rt.daemons))
+	}
+
+	// ⚡ Bolt: Hoist constant AuthToken padding and conversion out of the loop.
+	expectedAuthToken := []byte(common.PadString(rt.cfg.Global.AuthToken, common.AuthTokenLength))
+
+	// 🛡️ Sentinel: Adaptive failed-auth backoff & temporary lockout (issue #821).
+	// When enabled, reject a source that is under backoff/lockout BEFORE any
+	// crypto/network work to meter online brute-force attempts.
+	if authLimiter.Enabled() && !authLimiter.Allow(remoteAddr) {
+		log.Printf("AUTH: rejected connection from rate-limited source %s", remoteAddr)
+		mc.IncErrors()
+		return
+	}
+
+	rt.configureCommunicator(comm)
+
+	// 🛡️ Sentinel: Apply a strict absolute deadline for the handshake phase to prevent Slowloris trickle attacks.
+	if !beginPhase(comm, remoteAddr, "handshake", handshakeTimeout(rt.cfg)) {
+		mc.IncErrors()
+		return
+	}
+
+	success := false
+	defer func() { rt.finishConnection(comm, remoteAddr, success) }()
+
+	mode, finalTs, ok := rt.authenticate(comm, remoteAddr, authLimiter, expectedAuthToken)
+	if !ok {
+		return
+	}
+
+	meta, storageKey, remotePath, fileName, ok := rt.readMetadata(comm, remoteAddr)
+	if !ok {
+		return
+	}
+
+	success = rt.ingest(comm, remoteAddr, fileName, storageKey, remotePath, meta, mode, finalTs, uploadStart)
+}
+
+// finishConnection sends the success ACK (when the handler succeeded) and
+// always closes the connection.
+func (rt *daemonRuntime) finishConnection(comm transport.Communicator, remoteAddr string, success bool) {
+	if success {
+		log.Printf("AUDIT: Server ACK to Client %s => ACK%d", remoteAddr, rt.serverId)
+		if err := comm.SendACK(rt.serverId); err != nil {
+			log.Printf("ERROR: Failed to send ACK to client %s: %v", remoteAddr, err)
+		}
+	}
+	_ = comm.Close()
+}
+
+// configureCommunicator injects the optional capabilities a protocol
+// implementation may support (S3, P2P, OPRF).
+func (rt *daemonRuntime) configureCommunicator(comm transport.Communicator) {
+	// Inject storage store if the communicator supports it (e.g. S3 for list/delete)
+	if s3Comm, ok := comm.(interface{ SetStore(storage.Store) }); ok {
+		s3Comm.SetStore(rt.store)
+	}
+	// Inject the configured S3 bucket name for bucket-management operations
+	if bcComm, ok := comm.(interface{ SetConfiguredBucket(string) }); ok {
+		bcComm.SetConfiguredBucket(rt.cfg.Storage.S3Bucket)
+	}
+	// R10 Phase 3 (#938): propagate the webhook retry budget so gateway-
+	// dispatched events (multipart completion, delete) use the configured bound.
+	if nrComm, ok := comm.(interface{ SetNotificationRetryMax(int) }); ok {
+		nrComm.SetNotificationRetryMax(rt.cfg.S3.NotificationRetryMax)
+	}
+	// Inject dedicated S3 gateway SigV4 credentials (issue #656). When
+	// configured, inbound SigV4 requests must present these access/secret
+	// keys instead of the momo auth token.
+	if scComm, ok := comm.(interface{ SetSigV4GatewayCredentials(string, string) }); ok {
+		scComm.SetSigV4GatewayCredentials(rt.cfg.Storage.S3ServerAccessKey, rt.cfg.Storage.S3ServerSecretKey)
+	}
+	// Inject metrics hook for download/delete/error instrumentation
+	if mhComm, ok := comm.(interface{ SetMetricsHook(transport.MetricsHook) }); ok {
+		mhComm.SetMetricsHook(rt.metrics)
+	}
+	rt.configureCluster(comm)
+}
+
+// configureCluster injects scatter-gather, lease, and OPRF capabilities when
+// those cluster services are enabled.
+func (rt *daemonRuntime) configureCluster(comm transport.Communicator) {
+	// Inject scatter-gather and lease capabilities if P2P is enabled
+	if rt.scatterGather != nil {
+		if glComm, ok := comm.(interface{ SetGlobalLister(transport.GlobalLister) }); ok {
+			glComm.SetGlobalLister(NewScatterGatherLister(rt.scatterGather, rt.store,
+				time.Duration(rt.cfg.P2P.ScatterGatherTimeout)*time.Second))
+		}
+		if dpComm, ok := comm.(interface {
+			SetDeletePropagator(transport.DeletePropagator)
+		}); ok {
+			dpComm.SetDeletePropagator(NewScatterGatherDeleter(rt.scatterGather,
+				time.Duration(rt.cfg.P2P.ScatterGatherTimeout)*time.Second))
+		}
+	}
+	if rt.leaseManager != nil {
+		if laComm, ok := comm.(interface{ SetLeaseAcquirer(transport.LeaseAcquirer) }); ok {
+			laComm.SetLeaseAcquirer(NewLeaseAcquirerAdapter(rt.leaseManager))
+		}
+	}
+	if rt.oprfService != nil {
+		if opComm, ok := comm.(interface{ SetOPRFService(transport.OPRFService) }); ok {
+			opComm.SetOPRFService(rt.oprfService)
+		}
+	}
+}
+
+// authenticate performs the handshake, resolves the transaction mode, echoes
+// it, and extends the deadline for metadata.
+func (rt *daemonRuntime) authenticate(comm transport.Communicator, remoteAddr string, authLimiter *common.AuthLimiter, expectedAuthToken []byte) (mode int, finalTs int64, ok bool) {
+	mode, ts, err := comm.HandshakeServer(expectedAuthToken)
+	if err != nil {
+		if err == transport.ErrRequestHandled {
+			// The request was completely handled by the gateway layer (e.g., list, get, delete)
+			return 0, 0, false
+		}
+		log.Printf("AUDIT: Handshake failed from %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+		rt.metrics.IncErrors()
+		// 🛡️ Sentinel: record the failure for adaptive backoff (issue #821).
+		if authLimiter.Enabled() {
+			authLimiter.RecordFailure(remoteAddr)
+		}
+		return 0, 0, false
+	}
+
+	// 🛡️ Sentinel: Add audit logging for successful authentication
+	log.Printf("AUDIT: Successful authentication from %s", remoteAddr)
+	// 🛡️ Sentinel: successful auth releases any backoff/lockout (issue #821).
+	if authLimiter.Enabled() {
+		authLimiter.RecordSuccess(remoteAddr)
+	}
+
+	mode, finalTs = rt.resolveMode(comm, mode, ts)
+	log.Printf("Cluster object global timestamp: %d", finalTs)
+	log.Printf("Server Daemon replicationMode: %d", mode)
+
+	// Send the selected replication mode back to the client
+	if err := comm.SendReplicationMode(mode); err != nil {
+		log.Printf("AUDIT: Error sending replication mode to %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+		rt.metrics.IncErrors()
+		return 0, 0, false
+	}
+
+	// 🛡️ Sentinel: Extend the absolute deadline to allow the client time to establish
+	// splay connections and pre-compute file hashes before sending metadata.
+	if !beginPhase(comm, remoteAddr, "metadata", metadataDeadline(rt.cfg)) {
+		rt.metrics.IncErrors()
+		return 0, 0, false
+	}
+	return mode, finalTs, true
+}
+
+// resolveMode picks the transaction's replication mode from the peer/client
+// role, bounds it, and downgrades client-side modes for external clients.
+func (rt *daemonRuntime) resolveMode(comm transport.Communicator, replicationMode int, ts int64) (int, int64) {
+	// 🛡️ CVE-007: Use cryptographic peer authentication (IsPeer) instead of the
+	// insecure DummyEpoch timestamp check.
+	repState := GetReplicationState()
+	var finalTs int64
+	if !comm.IsPeer() {
+		// We are the Primary for this transaction (direct client connection).
+		finalTs = time.Now().UnixNano()
+		replicationMode = repState.New
+		log.Printf("AUDIT: Node %d acting as Primary (Client connected)", rt.serverId)
+	} else {
+		// We are a Secondary (this is a forwarded connection from another node).
+		finalTs = ts
+		log.Printf("AUDIT: Node %d acting as Secondary (Primary requested mode %d)", rt.serverId, replicationMode)
+	}
+
+	// 🛡️ Sentinel: Ensure the replicationMode is within valid bounds.
+	if replicationMode == 0 {
+		replicationMode = common.ReplicationNone
+	}
+
+	// Downgrade client-side replication modes for external S3 clients.
+	if comm.IsExternalClient() {
+		replicationMode = rt.downgradeExternalMode(replicationMode)
+	}
+	return replicationMode, finalTs
+}
+
+// downgradeExternalMode walks the configured order to the next server-side
+// mode when an external client cannot drive client-side replication.
+func (rt *daemonRuntime) downgradeExternalMode(replicationMode int) int {
+	for _, csm := range rt.cfg.Global.ClientSideReplicationModes {
+		if replicationMode != csm {
+			continue
+		}
+		originalMode := replicationMode
+		replicationMode = downgradeToServerSideMode(replicationMode, rt.cfg.Global.ReplicationOrder, rt.cfg.Global.ClientSideReplicationModes)
+		log.Printf("AUDIT: External client detected — downgraded replication mode %d → %d (per-transaction, global state unchanged)", originalMode, replicationMode)
+		break
+	}
+	return replicationMode
+}
+
+// readMetadata receives and validates the object metadata.
+func (rt *daemonRuntime) readMetadata(comm transport.Communicator, remoteAddr string) (meta common.FileMetadata, storageKey, remotePath, fileName string, ok bool) {
+	meta, err := comm.ReceiveMetadata()
+	if err != nil {
+		log.Printf("AUDIT: Error getting metadata from %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+		rt.metrics.IncErrors()
+		_ = comm.Close()
+		return meta, "", "", "", false
+	}
+
+	// 🛡️ Sentinel: Sanitize Hash immediately to prevent path traversal in all downstream consumers.
+	if meta.Hash == "" || strings.Contains(meta.Hash, ".") || strings.Contains(meta.Hash, "/") || strings.Contains(meta.Hash, "\\") {
+		log.Printf("AUDIT: Invalid hash received from %s: %v", remoteAddr, common.SanitizeLog(meta.Hash))
+		// ⚡ Bolt: Map to syscall.EBADMSG for POSIX compliance.
+		rt.metrics.IncErrors()
+		return meta, "", "", "", false
+	}
+
+	// 🛡️ Sentinel: Sanitize and normalize fileName to prevent path traversal attacks (Rule 4).
+	rawFileName := meta.Name
+	if rawFileName == "" {
+		log.Printf("AUDIT: Invalid filename received from %s: empty", remoteAddr)
+		rt.metrics.IncErrors()
+		return meta, "", "", "", false
+	}
+	if err := common.ValidatePath(rawFileName); err != nil {
+		log.Printf("AUDIT: Invalid filename received from %s: %v", remoteAddr, common.SanitizeLog(rawFileName))
+		rt.metrics.IncErrors()
+		return meta, "", "", "", false
+	}
+	fileName = filepath.Base(rawFileName)
+	if strings.Contains(rawFileName, "/") {
+		remotePath = filepath.Dir(rawFileName)
+	}
+	storageKey = rawFileName
+
+	// 🛡️ Sentinel: Enforce maximum file size to prevent Denial of Service via resource exhaustion
+	if meta.Size < 0 || meta.Size > common.MaxFileSize {
+		log.Printf("AUDIT: Invalid file size received from %s: %d (max: %d)", remoteAddr, meta.Size, common.MaxFileSize)
+		// ⚡ Bolt: Map to syscall.EBADMSG for POSIX compliance.
+		rt.metrics.IncErrors()
+		return meta, "", "", "", false
+	}
+
+	// 🛡️ Zero-Crash: Defensive check for storage initialization.
+	if rt.store == nil {
+		log.Printf("AUDIT: Storage error for %s: store not initialized: %v", remoteAddr, syscall.EIO)
+		rt.metrics.IncErrors()
+		return meta, "", "", "", false
+	}
+	return meta, storageKey, remotePath, fileName, true
+}
+
+// announceMetadataStatus decides whether the payload can be skipped (dedup)
+// and tells the client which status to use.
+func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, remoteAddr string, meta common.FileMetadata, storageKey string) (canDedup bool, ok bool) {
+	// ⚡ Bolt: Content-Addressable Deduplication Check.
+	exists, err := rt.store.Has(meta.Hash)
+	if err != nil {
+		log.Printf("AUDIT: Storage error checking hash %s: %v", meta.Hash, common.SanitizeLog(err.Error()))
+		rt.metrics.IncErrors()
+		return false, false
+	}
+
+	// 🛡️ CVE-005: Prevent deduplication confusion attack.
+	// Only skip payload if the name already maps to the same hash (legitimate re-upload).
+	if exists {
+		existingHash, hashErr := rt.store.GetHashForName(storageKey)
+		if hashErr == nil && existingHash == meta.Hash {
+			canDedup = true
+		}
+	}
+
+	status := transport.MetadataStatusSendPayload
+	if canDedup {
+		// ⚡ Bolt: Deduplication hit. Just update metadata mapping without reading payload.
+		log.Printf("AUDIT: Deduplication hit for %s (hash: %s)", remoteAddr, meta.Hash)
+		rt.metrics.IncDedupHits()
+		status = transport.MetadataStatusSkipPayload
+	}
+	if err := comm.SendMetadataStatus(status); err != nil {
+		log.Printf("AUDIT: Error sending metadata status to %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+		rt.metrics.IncErrors()
+		return false, false
+	}
+	return canDedup, true
+}
+
+// ingest stores the object and drives the configured replication strategy.
+func (rt *daemonRuntime) ingest(comm transport.Communicator, remoteAddr, fileName, storageKey, remotePath string, meta common.FileMetadata, mode int, finalTs int64, uploadStart time.Time) bool {
+	canDedup, ok := rt.announceMetadataStatus(comm, remoteAddr, meta, storageKey)
+	if !ok {
+		return false
+	}
+
+	// Calculate Placement using CRUSH
+	factor := rt.cfg.Global.ReplicationFactor
+	if mode == common.ReplicationNone {
+		factor = 1
+	}
+	placement, err := rt.cmap.Placement(meta.Hash, factor)
+	if err != nil {
+		log.Printf("AUDIT: Placement failed for %s: %v", meta.Hash, err)
+		rt.metrics.IncErrors()
+		return false
+	}
+
+	// 🛡️ Sentinel: Apply an absolute deadline based on file size.
+	absoluteDeadline := time.Now().Add(5*time.Minute + time.Duration(meta.Size/(10*1024*1024))*time.Minute)
+	_ = comm.SetAbsoluteDeadline(absoluteDeadline)
+
+	job := &replicationJob{
+		rt: rt, comm: comm, remoteAddr: remoteAddr, fileName: fileName,
+		storageKey: storageKey, remotePath: remotePath, meta: meta,
+		mode: mode, finalTs: finalTs, factor: factor, canDedup: canDedup,
+		tracker: &forwardTracker{},
+	}
+
+	var handled bool
+	// Handle the file based on the replication mode.
+	// ReplicationPrimarySplay is intentionally grouped with ReplicationNone:
+	// replication is driven by the momo client, so the receiving server stores
+	// locally without forwarding.
+	switch mode {
+	case common.ReplicationNone, common.ReplicationPrimarySplay:
+		handled = job.storeLocally()
+	case common.ReplicationChain:
+		handled = job.chain(placement)
+	case common.ReplicationSplay:
+		handled = job.splay(placement)
+	default:
+		log.Printf("AUDIT: *** ERROR: Unknown replication type from %s", remoteAddr)
+		rt.metrics.IncErrors()
+		handled = false
+	}
+	if !handled {
+		return false
+	}
+	return job.finalize(uploadStart)
+}
+
+// replicationJob carries one accepted object through local storage and the
+// per-mode forwarding path.
+type replicationJob struct {
+	rt         *daemonRuntime
+	comm       transport.Communicator
+	remoteAddr string
+	fileName   string
+	storageKey string
+	remotePath string
+	meta       common.FileMetadata
+	mode       int
+	finalTs    int64
+	factor     int
+	canDedup   bool
+	tracker    *forwardTracker
+}
+
+// storeLocally writes the object (metadata only on a dedup hit) and applies the
+// S3-surface side effects.
+func (j *replicationJob) storeLocally() bool {
+	if j.canDedup {
+		// ⚡ Bolt: Deduplication hit. Just update metadata mapping without reading payload.
+		if err := j.rt.store.Put(j.storageKey, j.meta.Hash, j.meta.Size, j.remotePath, nil); err != nil {
+			log.Printf("AUDIT: Error updating metadata for %s from %s: %v", j.fileName, j.remoteAddr, common.SanitizeLog(err.Error()))
+			j.rt.metrics.IncErrors()
+			return false
+		}
+	} else if err := getFile(j.comm, j.rt.store, j.storageKey, j.meta.Hash, j.meta.Size, j.remotePath); err != nil {
+		log.Printf("AUDIT: Error getting file from %s: %v", j.remoteAddr, common.SanitizeLog(err.Error()))
+		j.rt.metrics.IncErrors()
+		return false
+	}
+	persistS3Meta(j.rt.store, j.storageKey, j.meta)
+	afterS3ObjectWrite(j.comm, j.rt.store, j.storageKey, j.meta.Hash, j.meta.Size, j.rt.cfg.S3.NotificationRetryMax)
+	return true
+}
+
+// chain stores locally, forwards to the next placement member, and waits.
+func (j *replicationJob) chain(placement []*common.Node) bool {
+	myPos := -1
+	for i, n := range placement {
+		if n.ID == j.rt.serverId {
+			myPos = i
+			break
+		}
+	}
+
+	j.tracker.add(1)
+	if !j.storeLocally() {
+		j.tracker.done()
+		return false
+	}
+	if myPos != -1 && myPos < len(placement)-1 {
+		nextHop := placement[myPos+1]
+		log.Printf("AUDIT: Chain forwarding from Node %d to Node %d", j.rt.serverId, nextHop.ID)
+		go (&peerReplicator{job: j}).forwardAsync(nextHop.ID, "Chain")
+	} else {
+		j.tracker.done()
+	}
+	j.tracker.wait(j.rt.metrics, j.fileName)
+	return true
+}
+
+// splay stores locally and forwards to every other placement member when this
+// node drives replication, otherwise stores locally only.
+func (j *replicationJob) splay(placement []*common.Node) bool {
+	if len(placement) == 0 || (placement[0].ID != j.rt.serverId && !j.comm.IsExternalClient()) {
+		// We are a secondary in a splay, just receive the file if needed.
+		return j.storeLocally()
+	}
+
+	// Forward to every placement member except this node. When self is the
+	// primary this is placement[1:]; an external client that landed on a
+	// non-primary member still replicates to the rest of the set (issue #647).
+	targets := make([]int, 0, len(placement)-1)
+	for _, n := range placement {
+		if n.ID != j.rt.serverId {
+			targets = append(targets, n.ID)
+		}
+	}
+	j.tracker.add(len(targets))
+	if !j.storeLocally() {
+		j.tracker.doneN(len(targets))
+		return false
+	}
+	pr := &peerReplicator{job: j}
+	for _, id := range targets {
+		go pr.forwardAsync(id, "Splay")
+	}
+	j.tracker.wait(j.rt.metrics, j.fileName)
+	return true
+}
+
+// finalize applies the forwarding-failure and write-quorum gates, then records
+// success metrics.
+func (j *replicationJob) finalize(uploadStart time.Time) bool {
+	if j.tracker.failedNow() {
+		log.Printf("AUDIT: Upload from %s stored locally but replication forwarding failed", j.remoteAddr)
+		j.rt.metrics.IncErrors()
+		return false
+	}
+
+	// R3-C2 (#1323): enforce write_quorum. The local store is one
+	// acknowledged replica; each successful forwarder waited for its
+	// peer's ACK, so it is another. Suppressing success withholds the
+	// ACK, which surfaces to the client as a failed write instead of a
+	// durability promise we did not keep.
+	acks := 1 + int(j.tracker.acks.Load())
+	if q := j.rt.cfg.Global.WriteQuorum; q > 1 && acks < q {
+		log.Printf("AUDIT: Upload from %s reached %d replica(s) but write_quorum requires %d; withholding ACK", j.remoteAddr, acks, q)
+		j.rt.metrics.IncErrors()
+		j.rt.metrics.IncReplicationFailures()
+		return false
+	}
+
+	j.rt.metrics.IncUploads()
+	if !j.canDedup {
+		j.rt.metrics.AddBytesUploaded(uint64(j.meta.Size))
+	}
+	if !uploadStart.IsZero() {
+		j.rt.metrics.RecordRequestLatency("upload", time.Since(uploadStart))
+	}
+	return true
+}
+
+// forwardTracker coordinates forwarding goroutines, their durable ACKs, and a
+// bounded wait so an unresponsive peer cannot block the handler forever.
+type forwardTracker struct {
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	failed bool
+	acks   atomic.Int32
+}
+
+func (t *forwardTracker) add(n int) { t.wg.Add(n) }
+func (t *forwardTracker) done()     { t.wg.Done() }
+func (t *forwardTracker) doneN(n int) {
+	for i := 0; i < n; i++ {
+		t.wg.Done()
+	}
+}
+func (t *forwardTracker) fail() {
+	t.mu.Lock()
+	t.failed = true
+	t.mu.Unlock()
+}
+func (t *forwardTracker) ack() { t.acks.Add(1) }
+func (t *forwardTracker) failedNow() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.failed
+}
+
+// wait blocks until the forwarders finish or the forwarding deadline fires.
+func (t *forwardTracker) wait(mc *MetricsCollector, fileName string) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t.wg.Wait()
+	}()
+	select {
+	case <-done:
+		// all forwarders completed
+	case <-time.After(forwardTimeout()):
+		log.Printf("AUDIT: Replication forwarding timed out after %v for %s", forwardTimeout(), fileName)
+		mc.IncErrors()
+		t.fail()
+	}
+}
+
+// peerReplicator forwards one stored blob to one peer and counts a durable ACK.
+type peerReplicator struct {
+	job *replicationJob
+}
+
+// replicate streams the local blob to a peer and waits for its ACK.
+func (pr *peerReplicator) replicate(id int) (err error) {
+	defer common.RecoverErr("replicateToPeer", &err)
+	j := pr.job
+	reader, _, getErr := j.rt.store.Get(j.storageKey)
+	if getErr != nil {
+		return fmt.Errorf("read blob for forwarding: %w", getErr)
+	}
+	defer func() { _ = reader.Close() }()
+
+	// R5 phase 4: time replication only when histograms are armed.
+	var replStart time.Time
+	if j.rt.metrics.HistogramsEnabled() {
+		replStart = time.Now()
+	}
+	if fwdErr := forwardStream()(j.rt.cfg, reader, j.storageKey, j.meta.Hash, j.meta.Size, "", getS3Meta(j.rt.store, j.storageKey), id, j.finalTs, j.mode, j.factor); fwdErr != nil {
+		return fwdErr
+	}
+	j.rt.metrics.AddBytesReplicated(uint64(j.meta.Size))
+	j.tracker.ack()
+	if !replStart.IsZero() {
+		j.rt.metrics.RecordReplicationLatency(time.Since(replStart))
+	}
+	return nil
+}
+
+// forwardAsync is the goroutine body: send, then record failure or completion.
+func (pr *peerReplicator) forwardAsync(id int, label string) {
+	defer pr.job.tracker.done()
+	if err := pr.replicate(id); err != nil {
+		log.Printf("AUDIT: %s forwarding to node %d failed: %v", label, id, common.SanitizeLog(err.Error()))
+		pr.job.rt.metrics.IncErrors()
+		pr.job.rt.metrics.IncReplicationFailures()
+		pr.job.tracker.fail()
+	}
+}
