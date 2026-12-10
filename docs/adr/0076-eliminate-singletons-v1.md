@@ -1,10 +1,10 @@
 # 0076-eliminate-singletons-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Current Momo has **singletons and package-level globals** that violate:
@@ -31,9 +31,9 @@ Current Momo has **singletons and package-level globals** that violate:
 None documented.
 
 ## Implementation Status
-- **Code**: Partial
-- **Tests**: Partial
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References

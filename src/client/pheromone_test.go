@@ -229,3 +229,20 @@ func TestPheromone_EdgeCases(t *testing.T) {
 		t.Fatalf("expected valid node selected from mixed, got: %v (err: %v)", selMixed, err)
 	}
 }
+
+// TestPheromoneRoutersAreIsolated pins the Phase 5 guarantee (#1149): each
+// router instance owns its trails, so two clients cannot influence each other.
+func TestPheromoneRoutersAreIsolated(t *testing.T) {
+	a := NewPheromoneRouter()
+	b := NewPheromoneRouter()
+
+	a.RecordFailure(7)
+	a.RecordFailure(7)
+
+	if got := a.GetPheromone(7); got >= InitialPheromone {
+		t.Fatalf("router a did not penalize node 7: %f", got)
+	}
+	if got := b.GetPheromone(7); got != InitialPheromone {
+		t.Fatalf("router b saw router a's penalty: %f", got)
+	}
+}

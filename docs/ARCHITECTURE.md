@@ -771,6 +771,33 @@ In this mode, the client sends the file to all servers in the cluster simultaneo
                             +------>      ...
 ```
 
+## Dependency Injection
+
+Momo has no per-node mutable singletons. Mutable state is created once at the
+process entry point and passed explicitly to the components that need it, and
+cross-cutting capabilities are interfaces that can be swapped in tests.
+
+| Seam | Created in | Injected into | Why |
+|------|------------|---------------|-----|
+| `server.ReplicationState` | `runServer` (`src/momo.go`) | `Daemon` and `ChangeReplicationModeServer` | One node's replication mode is shared by the data listener and the mode-change listener, but never by another node. |
+| `transport.Communicator` | Per accepted connection / dial | `serveConnection`, mode handlers, S3 gateway | Protocol-specific behavior stays behind one interface. |
+| `storage.Store` / `storage.BlobStore` | `daemonRuntime.openStorage` | Server, S3 surface, rebalance | Storage backends are plugins. |
+| `client.PheromoneRouter` | Caller (`NewPheromoneRouter`) | `DownloadWithFallbackRouter` | Download routing is client-local; two clients must not share trails. |
+| `common.SecretProvider` | `initSecretsManager` | Key registry and rotation | Env/file backends compose in a chain. |
+| `AdaptiveConcurrencyController` | `daemonRuntime.startCluster` | Accept loop, homeostasis loop | Admission limits track host pressure without globals. |
+
+Rules that keep this honest:
+
+- Construct at the entry point, pass by parameter, never read a package-level
+  mutable variable in a request path.
+- Dependencies that only exist for tests (peer dialing, quota reservation,
+  forwarding timeout) are declared as narrow function variables at package
+  scope and overridden in tests; they carry no node state.
+- A new configurable value must change behavior or be refused at load; do not
+  add a knob that nothing reads.
+- An adaptive learner is consulted only when enabled; otherwise the configured
+  value is used.
+
 ## Pluggable Storage Backend
 
 Momo's storage layer uses a two-layer architecture:
