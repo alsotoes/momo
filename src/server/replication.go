@@ -214,125 +214,154 @@ func ChangeReplicationModeServer(ctx context.Context, cfg common.Configuration, 
 			// 🛡️ Zero-Crash Hardening (Rule 43): recover from panics and explicitly
 			// release the connection via the shared, tested recovery helper.
 			defer common.RecoverClose("ChangeReplicationMode handler", connection)
-
-			comm := connection
-			defer comm.Close()
-
-			log.Printf("Client connected to changeReplicationMode")
-
-			// 🛡️ Sentinel: Enforce a read/write timeout to prevent slowloris DoS attacks
-			if !beginPhase(comm, connection.RemoteAddr().String(), "handshake", handshakeTimeout(cfg)) {
-				return
-			}
-
-			remoteAddr := common.SanitizeLog(connection.RemoteAddr().String())
-
-			// 🛡️ Sentinel: Adaptive failed-auth backoff & temporary lockout (issue #821).
-			if authLimiter.Enabled() && !authLimiter.Allow(remoteAddr) {
-				log.Printf("AUTH: rejected connection from rate-limited source %s", remoteAddr)
-				return
-			}
-
-			// HandshakeServer performs the server-side handshake: receives AuthToken + Timestamp,
-			// validates the token, and returns the timestamp.
-			_, _, err := comm.HandshakeServer(expectedAuthToken)
-			if err != nil {
-				log.Printf("AUDIT: Handshake failed from %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
-				if authLimiter.Enabled() {
-					authLimiter.RecordFailure(remoteAddr)
-				}
-				return
-			}
-
-			// 🛡️ Sentinel: Add audit logging for successful authentication
-			log.Printf("AUDIT: Successful authentication for changeReplicationMode from %s", remoteAddr)
-			if authLimiter.Enabled() {
-				authLimiter.RecordSuccess(remoteAddr)
-			}
-
-			// Send a dummy replication mode back to complete the handshake
-			if err := comm.SendReplicationMode(0); err != nil {
-				log.Printf("AUDIT: Error sending handshake ACK to %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
-				return
-			}
-
-			// Decode the replication data directly from the connection
-			// 🛡️ Sentinel: Limit the JSON payload size to prevent DoS via memory exhaustion
-			replicationJson := common.ReplicationData{}
-			decoder := json.NewDecoder(io.LimitReader(comm, 1024))
-			if err := decoder.Decode(&replicationJson); err != nil {
-				log.Printf("AUDIT: Failed to decode replication data from %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
-				return
-			}
-
-			// Update the replication state, rejecting a stale or duplicate
-			// timestamp so re-broadcasts cannot loop (#1144 Phase 3). The logical
-			// clock is the timestamp carried in the mode payload, NOT the handshake
-			// timestamp: every hop re-dials with a fresh handshake time, so using
-			// it here would make each hop look newer and propagate forever.
-			ts := replicationJson.TimeStamp
-			newState, applied := applyReplicationState(replicationJson.New, ts)
-			if !applied {
-				log.Printf("AUDIT: Ignored replication update mode=%d ts=%d from %s (current ts=%d; stale, duplicate, or beyond the %s clock skew)",
-					replicationJson.New, ts, remoteAddr, newState.TimeStamp, maxReplicationClockSkew)
-			} else if serverId >= 0 && serverId < len(cfg.Daemons) {
-				// Phase 4: record what this node observed, so a controller restart
-				// or takeover resumes the cluster's mode instead of order[0].
-				store := common.NewCoordinationModeStore(cfg.Daemons[serverId].Data)
-				if saveErr := store.SaveMode(replicationJson.New); saveErr != nil {
-					log.Printf("AUDIT: failed to persist observed replication mode %d: %v", replicationJson.New, common.SanitizeLog(saveErr.Error()))
-				}
-			}
-			newReplicationJson, marshalErr := json.Marshal(newState)
-			if marshalErr != nil {
-				log.Printf("AUDIT: Failed to marshal new replication state: %v", fmt.Errorf("%v: %w", common.SanitizeLog(marshalErr.Error()), syscall.EIO))
-			}
-			if applied {
-				// 🛡️ Sentinel: Audit log the sensitive operation
-				log.Printf("AUDIT: Replication mode changed to %d by %s (ts=%d)", replicationJson.New, remoteAddr, ts)
-			}
-
-			// Send ACK back to client to confirm receipt and prevent premature connection termination
-			if _, err := comm.Write([]byte("OK")); err != nil {
-				log.Printf("AUDIT: Failed to send ACK to %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
-			}
-
-			// Phase 3 (#1144): any node that applied a change propagates it; node 0
-			// is no longer the only origin. The timestamp guard above stops loops.
-			// Skip propagation if json.Marshal failed to avoid sending empty data.
-			if applied && marshalErr == nil {
-				daemons := factory.GetDaemons()
-				var propWg sync.WaitGroup
-				for i := range daemons {
-					if i == serverId {
-						continue
-					}
-					propWg.Add(1)
-					go func(id int) {
-						defer propWg.Done()
-						defer func() {
-							if r := recover(); r != nil {
-								err := fmt.Errorf("panic in propagation to node %d: %v: %w", id, r, syscall.EIO)
-								log.Printf("CRITICAL: %v", err)
-							}
-						}()
-						changeReplicationModeClientWithPool(factory, newReplicationJson, id, pool)
-					}(i)
-				}
-				// Timeout-bounded wait: each peer has a 10s deadline in ChangeReplicationModeClient.
-				// Bound the wait to 11s to avoid blocking the control plane indefinitely on unresponsive peers.
-				propDone := make(chan struct{})
-				go func() {
-					propWg.Wait()
-					close(propDone)
-				}()
-				select {
-				case <-propDone:
-				case <-time.After(propagationTimeout(cfg)):
-					log.Printf("AUDIT: Propagation timed out after 11s, some peers may not have received replication update from %s", remoteAddr)
-				}
-			}
+			serveModeChangeConnection(factory, connection, cfg, serverId, authLimiter, expectedAuthToken, pool)
 		}()
+	}
+}
+
+// serveModeChangeConnection handles one accepted change-replication connection:
+// authenticate, apply the update, acknowledge, then propagate it (#1393).
+func serveModeChangeConnection(factory *transport.ProtocolFactory, conn transport.Communicator, cfg common.Configuration, serverId int, authLimiter *common.AuthLimiter, expectedAuthToken []byte, pool *replicationPool) {
+	defer func() { _ = conn.Close() }()
+	log.Printf("Client connected to changeReplicationMode")
+
+	remoteAddr, ok := authenticateModeChangePeer(conn, cfg, authLimiter, expectedAuthToken)
+	if !ok {
+		return
+	}
+
+	newJSON, applied, ok := applyModeChangeFromPeer(conn, cfg, serverId, remoteAddr)
+	if !ok {
+		return
+	}
+
+	// Send ACK back to client to confirm receipt and prevent premature connection termination
+	if _, err := conn.Write([]byte("OK")); err != nil {
+		log.Printf("AUDIT: Failed to send ACK to %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+	}
+
+	// Phase 3 (#1144): any node that applied a change propagates it; node 0
+	// is no longer the only origin. Skip when marshal failed (nil payload).
+	if applied && newJSON != nil {
+		propagateModeChange(factory, cfg, newJSON, serverId, pool, remoteAddr)
+	}
+}
+
+// authenticateModeChangePeer runs the deadline, rate limit, and handshake, and
+// echoes the server mode. ok=false means the connection is done.
+func authenticateModeChangePeer(conn transport.Communicator, cfg common.Configuration, authLimiter *common.AuthLimiter, expectedAuthToken []byte) (remoteAddr string, ok bool) {
+	// 🛡️ Sentinel: Enforce a read/write timeout to prevent slowloris DoS attacks
+	if !beginPhase(conn, conn.RemoteAddr().String(), "handshake", handshakeTimeout(cfg)) {
+		return "", false
+	}
+
+	remoteAddr = common.SanitizeLog(conn.RemoteAddr().String())
+
+	// 🛡️ Sentinel: Adaptive failed-auth backoff & temporary lockout (issue #821).
+	if authLimiter.Enabled() && !authLimiter.Allow(remoteAddr) {
+		log.Printf("AUTH: rejected connection from rate-limited source %s", remoteAddr)
+		return "", false
+	}
+
+	// HandshakeServer performs the server-side handshake: receives AuthToken + Timestamp,
+	// validates the token, and returns the timestamp.
+	if _, _, err := conn.HandshakeServer(expectedAuthToken); err != nil {
+		log.Printf("AUDIT: Handshake failed from %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+		if authLimiter.Enabled() {
+			authLimiter.RecordFailure(remoteAddr)
+		}
+		return "", false
+	}
+
+	// 🛡️ Sentinel: Add audit logging for successful authentication
+	log.Printf("AUDIT: Successful authentication for changeReplicationMode from %s", remoteAddr)
+	if authLimiter.Enabled() {
+		authLimiter.RecordSuccess(remoteAddr)
+	}
+
+	// Send a dummy replication mode back to complete the handshake
+	if err := conn.SendReplicationMode(0); err != nil {
+		log.Printf("AUDIT: Error sending handshake ACK to %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+		return "", false
+	}
+	return remoteAddr, true
+}
+
+// applyModeChangeFromPeer decodes the bounded payload, applies it under the
+// timestamp guard, persists the observed mode, and marshals the new state.
+// ok=false means the payload could not be decoded (no ACK is sent).
+func applyModeChangeFromPeer(conn transport.Communicator, cfg common.Configuration, serverId int, remoteAddr string) (newJSON []byte, applied bool, ok bool) {
+	// 🛡️ Sentinel: Limit the JSON payload size to prevent DoS via memory exhaustion
+	replicationJson := common.ReplicationData{}
+	decoder := json.NewDecoder(io.LimitReader(conn, 1024))
+	if err := decoder.Decode(&replicationJson); err != nil {
+		log.Printf("AUDIT: Failed to decode replication data from %s: %v", remoteAddr, common.SanitizeLog(err.Error()))
+		return nil, false, false
+	}
+
+	// Update the replication state, rejecting a stale or duplicate timestamp so
+	// re-broadcasts cannot loop (#1144 Phase 3). The logical clock is the
+	// timestamp carried in the mode payload, NOT the handshake timestamp: every
+	// hop re-dials with a fresh handshake time, so using it here would make each
+	// hop look newer and propagate forever.
+	ts := replicationJson.TimeStamp
+	newState, applied := applyReplicationState(replicationJson.New, ts)
+	if !applied {
+		log.Printf("AUDIT: Ignored replication update mode=%d ts=%d from %s (current ts=%d; stale, duplicate, or beyond the %s clock skew)",
+			replicationJson.New, ts, remoteAddr, newState.TimeStamp, maxReplicationClockSkew)
+	} else if serverId >= 0 && serverId < len(cfg.Daemons) {
+		// Phase 4: record what this node observed, so a controller restart
+		// or takeover resumes the cluster's mode instead of order[0].
+		store := common.NewCoordinationModeStore(cfg.Daemons[serverId].Data)
+		if saveErr := store.SaveMode(replicationJson.New); saveErr != nil {
+			log.Printf("AUDIT: failed to persist observed replication mode %d: %v", replicationJson.New, common.SanitizeLog(saveErr.Error()))
+		}
+	}
+
+	newJSON, marshalErr := json.Marshal(newState)
+	if marshalErr != nil {
+		log.Printf("AUDIT: Failed to marshal new replication state: %v", fmt.Errorf("%v: %w", common.SanitizeLog(marshalErr.Error()), syscall.EIO))
+		newJSON = nil
+	}
+	if applied {
+		// 🛡️ Sentinel: Audit log the sensitive operation
+		log.Printf("AUDIT: Replication mode changed to %d by %s (ts=%d)", replicationJson.New, remoteAddr, ts)
+	}
+	return newJSON, applied, true
+}
+
+// propagateModeChange forwards the applied state to every other daemon with a
+// bounded wait, so one unresponsive peer cannot block the control plane.
+func propagateModeChange(factory *transport.ProtocolFactory, cfg common.Configuration, payload []byte, serverId int, pool *replicationPool, remoteAddr string) {
+	daemons := factory.GetDaemons()
+	var propWg sync.WaitGroup
+	for i := range daemons {
+		if i == serverId {
+			continue
+		}
+		propWg.Add(1)
+		go func(id int) {
+			defer propWg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					err := fmt.Errorf("panic in propagation to node %d: %v: %w", id, r, syscall.EIO)
+					log.Printf("CRITICAL: %v", err)
+				}
+			}()
+			changeReplicationModeClientWithPool(factory, payload, id, pool)
+		}(i)
+	}
+	// Timeout-bounded wait: each peer has a 10s deadline in ChangeReplicationModeClient.
+	// Bound the wait to 11s to avoid blocking the control plane indefinitely on unresponsive peers.
+	propDone := make(chan struct{})
+	go func() {
+		propWg.Wait()
+		close(propDone)
+	}()
+	select {
+	case <-propDone:
+	case <-time.After(propagationTimeout(cfg)):
+		log.Printf("AUDIT: Propagation timed out after 11s, some peers may not have received replication update from %s", remoteAddr)
 	}
 }
 
