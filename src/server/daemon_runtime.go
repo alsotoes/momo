@@ -24,7 +24,6 @@ import (
 // daemonRuntime holds everything one server daemon builds at boot and shares
 // between its accept loop and per-connection handlers (#1395).
 type daemonRuntime struct {
-	ctx      context.Context
 	cfg      common.Configuration
 	serverId int
 	daemons  []*common.Daemon
@@ -58,13 +57,12 @@ func newDaemonRuntime(ctx context.Context, cfg common.Configuration, serverId in
 		return nil, fmt.Errorf("server id out of range")
 	}
 	rt := &daemonRuntime{
-		ctx:      ctx,
 		cfg:      cfg,
 		serverId: serverId,
 		daemons:  daemons,
 		factory:  transport.NewProtocolFactory(cfg),
 	}
-	if err := rt.openStorage(); err != nil {
+	if err := rt.openStorage(ctx); err != nil {
 		rt.Close()
 		return nil, err
 	}
@@ -77,7 +75,7 @@ func newDaemonRuntime(ctx context.Context, cfg common.Configuration, serverId in
 
 // openStorage derives the at-rest key, builds the rebuild source, opens the
 // store, starts rebalancing, and seeds tenancy.
-func (rt *daemonRuntime) openStorage() error {
+func (rt *daemonRuntime) openStorage(ctx context.Context) error {
 	encKeyHex := ""
 	if rt.cfg.Global.EncryptionEnabled {
 		masterKey, decErr := hex.DecodeString(rt.cfg.Global.EncryptionKey)
@@ -105,12 +103,12 @@ func (rt *daemonRuntime) openStorage() error {
 	}
 	rt.store = store
 
-	rt.startRebalance(store)
+	rt.startRebalance(ctx, store)
 	return rt.seedTenancy(store)
 }
 
 // startRebalance enables R11 shedding only when degraded read is available.
-func (rt *daemonRuntime) startRebalance(store storage.Store) {
+func (rt *daemonRuntime) startRebalance(ctx context.Context, store storage.Store) {
 	// R11: shedding removes local bytes while metadata stays, so reads depend
 	// on the survivor fallback — never enable it without degraded read.
 	cs, ok := store.(*storage.CASStore)
@@ -123,7 +121,7 @@ func (rt *daemonRuntime) startRebalance(store storage.Store) {
 	}
 	rt.rebuildSrc.SetStore(cs)
 	rt.rebuildSrc.SetBandwidthLimit(rt.cfg.Rebalance.MaxBandwidthMbps)
-	startRebalanceLoop(rt.ctx, cs, rt.rebuildSrc, rt.rebuildSrc.cmap, rt.serverId, rt.cfg.Global.ReplicationFactor, rt.cfg.Rebalance)
+	startRebalanceLoop(ctx, cs, rt.rebuildSrc, rt.rebuildSrc.cmap, rt.serverId, rt.cfg.Global.ReplicationFactor, rt.cfg.Rebalance)
 }
 
 // seedTenancy declares configured tenants and ACLs before the listener opens.
@@ -179,7 +177,6 @@ func (rt *daemonRuntime) closeServer() {
 // Run starts the daemon: shutdown watcher, telemetry, cluster services, then
 // the accept loop.
 func (rt *daemonRuntime) Run(ctx context.Context) error {
-	rt.ctx = ctx
 	go rt.awaitShutdown(ctx)
 
 	log.Printf("Server primary Daemon started... at %s using %s", rt.daemons[rt.serverId].Host, rt.cfg.Global.Protocol)
@@ -330,7 +327,7 @@ func (rt *daemonRuntime) acceptLoop(ctx context.Context) error {
 			defer rt.handlersWG.Done()
 			defer rt.concurrency.ReleaseSlot()
 			defer rt.recoverConnection(comm)
-			rt.serveConnection(ctx, comm)
+			rt.serveConnection(comm)
 		}(connection)
 	}
 }
@@ -346,7 +343,19 @@ func (rt *daemonRuntime) recoverConnection(comm transport.Communicator) {
 
 // serveConnection runs one accepted connection. Admission failures return
 // before the ACK/close defer, matching the original control flow.
-func (rt *daemonRuntime) serveConnection(ctx context.Context, comm transport.Communicator) {
+// ingestRequest carries the validated fields of one object write.
+type ingestRequest struct {
+	remoteAddr  string
+	fileName    string
+	storageKey  string
+	remotePath  string
+	meta        common.FileMetadata
+	mode        int
+	finalTs     int64
+	uploadStart time.Time
+}
+
+func (rt *daemonRuntime) serveConnection(comm transport.Communicator) {
 	mc := rt.metrics
 	mc.IncConnections()
 	defer mc.DecConnections()
@@ -399,7 +408,10 @@ func (rt *daemonRuntime) serveConnection(ctx context.Context, comm transport.Com
 		return
 	}
 
-	success = rt.ingest(comm, remoteAddr, fileName, storageKey, remotePath, meta, mode, finalTs, uploadStart)
+	success = rt.ingest(comm, ingestRequest{
+		remoteAddr: remoteAddr, fileName: fileName, storageKey: storageKey,
+		remotePath: remotePath, meta: meta, mode: mode, finalTs: finalTs, uploadStart: uploadStart,
+	})
 }
 
 // finishConnection sends the success ACK (when the handler succeeded) and
@@ -650,7 +662,9 @@ func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, rem
 }
 
 // ingest stores the object and drives the configured replication strategy.
-func (rt *daemonRuntime) ingest(comm transport.Communicator, remoteAddr, fileName, storageKey, remotePath string, meta common.FileMetadata, mode int, finalTs int64, uploadStart time.Time) bool {
+func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) bool {
+	remoteAddr, fileName, storageKey := req.remoteAddr, req.fileName, req.storageKey
+	meta, mode, finalTs := req.meta, req.mode, req.finalTs
 	canDedup, ok := rt.announceMetadataStatus(comm, remoteAddr, meta, storageKey)
 	if !ok {
 		return false
@@ -674,7 +688,7 @@ func (rt *daemonRuntime) ingest(comm transport.Communicator, remoteAddr, fileNam
 
 	job := &replicationJob{
 		rt: rt, comm: comm, remoteAddr: remoteAddr, fileName: fileName,
-		storageKey: storageKey, remotePath: remotePath, meta: meta,
+		storageKey: storageKey, remotePath: req.remotePath, meta: meta,
 		mode: mode, finalTs: finalTs, factor: factor, canDedup: canDedup,
 		tracker: &forwardTracker{},
 	}
@@ -699,7 +713,7 @@ func (rt *daemonRuntime) ingest(comm transport.Communicator, remoteAddr, fileNam
 	if !handled {
 		return false
 	}
-	return job.finalize(uploadStart)
+	return job.finalize(req.uploadStart)
 }
 
 // replicationJob carries one accepted object through local storage and the

@@ -282,33 +282,87 @@ func newLoadSampler(store storage.Store, metrics *MetricsCollector) func() p2p.P
 	}
 }
 
-func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, daemons []*common.Daemon, store storage.Store, rebuildSrc *DaemonRebuildSource, loadSampler func() p2p.PeerLoad) (*p2p.ScatterGather, *p2p.LeaseManager, *p2p.OPRFProvider) {
-	gossipAddr := daemons[serverId].Host
-	host, _, err := net.SplitHostPort(gossipAddr)
+// resolveGossipAddr derives this node's gossip listen address from its host and
+// the configured base gossip port.
+func resolveGossipAddr(cfg common.Configuration, serverId int, daemons []*common.Daemon) string {
+	host, _, err := net.SplitHostPort(daemons[serverId].Host)
 	if err != nil {
 		host = "0.0.0.0"
 	}
+	return net.JoinHostPort(host, strconv.Itoa(gossipBasePort(cfg)+serverId))
+}
 
+// gossipBasePort returns the configured base gossip port (default 4450).
+func gossipBasePort(cfg common.Configuration) int {
 	basePort, err := strconv.Atoi(cfg.P2P.GossipPort)
 	if err != nil {
-		basePort = 4450
+		return 4450
 	}
-	gossipPort := basePort + serverId
-	gossipAddr = net.JoinHostPort(host, strconv.Itoa(gossipPort))
+	return basePort
+}
 
+// startP2PTransport builds and listens on the gossip transport.
+func startP2PTransport(cfg common.Configuration, serverId int, daemons []*common.Daemon, gossipAddr string) (*p2p.TCPTransport, bool) {
 	tlsConfig := buildP2PTLSConfig(cfg)
 	if tlsConfig == nil {
 		log.Printf("CRITICAL: P2P transport is running without TLS — all P2P traffic is plaintext. Configure tls_cert_file, tls_key_file, and tls_ca_file under [p2p] for production.")
 	}
-
 	transport := p2p.NewTCPTransport(p2p.TCPTransportConfig{
 		LocalID:   int32(serverId),
 		AuthFunc:  func(id int32) bool { return id >= 0 && int(id) < len(daemons) },
 		TLSConfig: tlsConfig,
 	})
-
 	if err := transport.Listen(gossipAddr); err != nil {
 		log.Printf("P2P: failed to listen on %s: %v", gossipAddr, err)
+		return nil, false
+	}
+	return transport, true
+}
+
+// dialBootstrapPeers dials every configured peer's gossip address.
+func dialBootstrapPeers(cfg common.Configuration, serverId int, daemons []*common.Daemon, transport *p2p.TCPTransport) {
+	for i, d := range daemons {
+		if i == serverId {
+			continue
+		}
+		dHost, _, _ := net.SplitHostPort(d.Host)
+		peerAddr := net.JoinHostPort(dHost, strconv.Itoa(gossipBasePort(cfg)+i))
+		if _, err := transport.Dial(int32(i), peerAddr); err != nil {
+			log.Printf("P2P: failed to dial bootstrap peer %d at %s: %v", i, peerAddr, err)
+		}
+	}
+}
+
+// installCoordination wires controller election, the health monitor, and SWIM
+// suspicion-driven lease degradation.
+func installCoordination(ctx context.Context, cfg common.Configuration, leaseManager *p2p.LeaseManager, gossip *p2p.Gossiper) {
+	// #1144: elect the metrics-controller role instead of pinning it to node 0.
+	if cfg.Coordination.Enabled {
+		installMetricsControllerElection(ctx, cfg.Coordination.MetricsControllerLeaseTTL, leaseManager)
+	}
+	// Coordinator failover Phase 2: step down proactively when this node is
+	// running out of CPU, memory, or goroutines.
+	if monitor := newCoordinationHealthMonitor(cfg.CoordinationFailover, leaseManager); monitor != nil {
+		go monitor.Run(ctx)
+		log.Printf("P2P: coordination health monitor enabled (interval=%ds, cpu>%.0f%%, mem>%.0f%%, goroutines>%d)",
+			cfg.CoordinationFailover.Interval, cfg.CoordinationFailover.CPUThreshold,
+			cfg.CoordinationFailover.MemoryThreshold, cfg.CoordinationFailover.GoroutineThreshold)
+	}
+	// Coordinator failover Phase 1: degrade leases as soon as SWIM suspects a
+	// peer, instead of waiting for the lease TTL.
+	gossip.OnPeerStateChange(func(peerID int32, state p2p.PeerState) {
+		if state == p2p.PeerStateSuspect || state == p2p.PeerStateOffline {
+			if ferr := leaseManager.OnPeerFailure(peerID); ferr != nil {
+				log.Printf("P2P: lease failover for peer %d failed: %v", peerID, ferr)
+			}
+		}
+	})
+}
+
+func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, daemons []*common.Daemon, store storage.Store, rebuildSrc *DaemonRebuildSource, loadSampler func() p2p.PeerLoad) (*p2p.ScatterGather, *p2p.LeaseManager, *p2p.OPRFProvider) {
+	gossipAddr := resolveGossipAddr(cfg, serverId, daemons)
+	transport, ok := startP2PTransport(cfg, serverId, daemons, gossipAddr)
+	if !ok {
 		return nil, nil, nil
 	}
 
@@ -370,43 +424,12 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 	gossip.SetScatterGather(scatterGather)
 	leaseManager.SetClusterSize(len(daemons))
 	gossip.SetLeaseManager(leaseManager)
-	// #1144: elect the metrics-controller role instead of pinning it to node 0.
-	if cfg.Coordination.Enabled {
-		installMetricsControllerElection(ctx, cfg.Coordination.MetricsControllerLeaseTTL, leaseManager)
-	}
-	// Coordinator failover Phase 2: step down proactively when this node is
-	// running out of CPU, memory, or goroutines.
-	if monitor := newCoordinationHealthMonitor(cfg.CoordinationFailover, leaseManager); monitor != nil {
-		go monitor.Run(ctx)
-		log.Printf("P2P: coordination health monitor enabled (interval=%ds, cpu>%.0f%%, mem>%.0f%%, goroutines>%d)",
-			cfg.CoordinationFailover.Interval, cfg.CoordinationFailover.CPUThreshold,
-			cfg.CoordinationFailover.MemoryThreshold, cfg.CoordinationFailover.GoroutineThreshold)
-	}
-
-	// Coordinator failover Phase 1: degrade leases as soon as SWIM suspects a
-	// peer, instead of waiting for the lease TTL.
-	gossip.OnPeerStateChange(func(peerID int32, state p2p.PeerState) {
-		if state == p2p.PeerStateSuspect || state == p2p.PeerStateOffline {
-			if ferr := leaseManager.OnPeerFailure(peerID); ferr != nil {
-				log.Printf("P2P: lease failover for peer %d failed: %v", peerID, ferr)
-			}
-		}
-	})
+	installCoordination(ctx, cfg, leaseManager, gossip)
 	if oprfProvider != nil {
 		gossip.SetOPRFProvider(oprfProvider)
 	}
 
-	for i, d := range daemons {
-		if i == serverId {
-			continue
-		}
-		dHost, _, _ := net.SplitHostPort(d.Host)
-		peerPort := basePort + i
-		peerAddr := net.JoinHostPort(dHost, strconv.Itoa(peerPort))
-		if _, err := transport.Dial(int32(i), peerAddr); err != nil {
-			log.Printf("P2P: failed to dial bootstrap peer %d at %s: %v", i, peerAddr, err)
-		}
-	}
+	dialBootstrapPeers(cfg, serverId, daemons, transport)
 
 	leaseManager.Start()
 	gossip.Run()
