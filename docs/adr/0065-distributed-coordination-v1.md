@@ -1,7 +1,7 @@
 # 0065-distributed-coordination-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
 High
@@ -32,8 +32,8 @@ This violates core principles:
 None documented.
 
 ## Implementation Status
-- **Code**: Partial
-- **Tests**: Partial
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: docs/blog/posts/078-proving-failover-without-mocks.md
 
