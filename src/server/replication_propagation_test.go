@@ -66,13 +66,13 @@ func TestNonPrimaryNodePropagatesModeChange(t *testing.T) {
 		},
 	}
 
-	t.Cleanup(func() { SetReplicationState(common.ReplicationNone, 0) })
+	state := NewReplicationState()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	serverDone := make(chan struct{})
 	go func() {
 		defer close(serverDone)
-		_ = ChangeReplicationModeServer(ctx, cfg, 1, time.Now().UnixNano())
+		_ = ChangeReplicationModeServer(ctx, cfg, 1, time.Now().UnixNano(), state)
 	}()
 	defer func() {
 		cancel()
@@ -121,56 +121,54 @@ func TestNonPrimaryNodePropagatesModeChange(t *testing.T) {
 // TestStaleReplicationUpdateIsIgnored pins the loop guard: a duplicate or older
 // timestamp is not applied and therefore not re-propagated.
 func TestStaleReplicationUpdateIsIgnored(t *testing.T) {
-	SetReplicationState(common.ReplicationNone, 0)
-	state, applied := applyReplicationState(common.ReplicationChain, 2_000)
+	st := NewReplicationState()
+	state, applied := st.apply(common.ReplicationChain, 2_000)
 	if !applied || state.New != common.ReplicationChain {
 		t.Fatalf("first update must apply: %+v applied=%v", state, applied)
 	}
-	state, applied = applyReplicationState(common.ReplicationSplay, 1_000)
+	state, applied = st.apply(common.ReplicationSplay, 1_000)
 	if applied || state.New != common.ReplicationChain {
 		t.Fatalf("older update must be ignored: %+v applied=%v", state, applied)
 	}
-	state, applied = applyReplicationState(common.ReplicationSplay, 2_000)
+	state, applied = st.apply(common.ReplicationSplay, 2_000)
 	if applied || state.New != common.ReplicationChain {
 		t.Fatalf("duplicate timestamp must be ignored: %+v applied=%v", state, applied)
 	}
-	state, applied = applyReplicationState(common.ReplicationSplay, 3_000)
+	state, applied = st.apply(common.ReplicationSplay, 3_000)
 	if !applied || state.New != common.ReplicationSplay {
 		t.Fatalf("newer update must apply: %+v applied=%v", state, applied)
 	}
 }
 
 func TestZeroTimestampKeepsLegacyBehaviour(t *testing.T) {
-	SetReplicationState(common.ReplicationNone, 0) // reset the package-global state
-	if _, applied := applyReplicationState(common.ReplicationChain, 5_000); !applied {
+	st := NewReplicationState()
+	if _, applied := st.apply(common.ReplicationChain, 5_000); !applied {
 		t.Fatal("setup failed")
 	}
-	state, applied := applyReplicationState(common.ReplicationNone, 0)
+	state, applied := st.apply(common.ReplicationNone, 0)
 	if !applied || state.New != common.ReplicationNone {
 		t.Fatalf("manual (zero-ts) override must apply: %+v applied=%v", state, applied)
 	}
 }
 
 func TestFutureTimestampBeyondSkewIsRejected(t *testing.T) {
-	t.Cleanup(func() { SetReplicationState(common.ReplicationNone, 0) })
-	SetReplicationState(common.ReplicationNone, 0)
+	st := NewReplicationState()
 	now := time.Now()
 	future := now.Add(maxReplicationClockSkew + time.Minute).UnixNano()
-	if _, applied := applyReplicationStateAt(common.ReplicationChain, future, now); applied {
+	if _, applied := st.applyAt(common.ReplicationChain, future, now); applied {
 		t.Fatal("a timestamp beyond the allowed skew must not be applied")
 	}
-	if got := GetCurrentReplicationMode(); got != common.ReplicationNone {
+	if got := st.current(); got != common.ReplicationNone {
 		t.Fatalf("mode changed to %d despite a rejected timestamp", got)
 	}
 }
 
 func TestTimestampWithinSkewIsAccepted(t *testing.T) {
-	t.Cleanup(func() { SetReplicationState(common.ReplicationNone, 0) })
-	SetReplicationState(common.ReplicationNone, 0)
+	st := NewReplicationState()
 	now := time.Now()
 	// Slight clock drift between nodes is normal and must not block updates.
 	skewed := now.Add(maxReplicationClockSkew - time.Second).UnixNano()
-	if _, applied := applyReplicationStateAt(common.ReplicationChain, skewed, now); !applied {
+	if _, applied := st.applyAt(common.ReplicationChain, skewed, now); !applied {
 		t.Fatal("a timestamp within the allowed skew must apply")
 	}
 }

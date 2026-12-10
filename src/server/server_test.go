@@ -37,7 +37,7 @@ func mockGetFile(comm transport.Communicator, store storage.Store, fileName stri
 }
 
 // handleConnection is a testable version of the connection handling logic inside Daemon.
-func handleConnection(t *testing.T, connection net.Conn, cfg common.Configuration, serverId int) {
+func handleConnection(t *testing.T, connection net.Conn, cfg common.Configuration, serverId int, state *ReplicationState) {
 	daemons := cfg.Daemons
 	var replicationMode int
 	var success bool
@@ -59,7 +59,7 @@ func handleConnection(t *testing.T, connection net.Conn, cfg common.Configuratio
 	}
 
 	// The rest of the logic from the original Daemon function
-	repState := GetReplicationState()
+	repState := state.snapshot()
 	// Direct (non-peer) client connections use local state, mirroring the real
 	// Daemon's IsPeer() decision (CVE-007). The timestamp-freshness check now
 	// rejects the fixed DummyEpoch sentinel (issue #657), so this simplified
@@ -167,12 +167,13 @@ func TestDaemonLogic(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Setup
-			SetReplicationState(tc.ReplicationMode, 0)
+			state := NewReplicationState()
+			state.set(tc.ReplicationMode, 0)
 			client, server := net.Pipe()
 
 			serverDone := make(chan struct{})
 			go func() {
-				handleConnection(t, server, cfg, tc.serverId)
+				handleConnection(t, server, cfg, tc.serverId, state)
 				close(serverDone)
 			}()
 
@@ -245,7 +246,7 @@ func TestUnauthenticatedConnection(t *testing.T) {
 	client, server := net.Pipe()
 	serverDone := make(chan struct{})
 	go func() {
-		handleConnection(t, server, cfg, 0)
+		handleConnection(t, server, cfg, 0, NewReplicationState())
 		close(serverDone)
 	}()
 
@@ -267,18 +268,19 @@ func TestUnauthenticatedConnection(t *testing.T) {
 func TestServer_ExtraEdgeCases(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
-	// 1. Test GetReplicationState, GetCurrentReplicationMode, and SetReplicationState (Rule 4)
-	SetReplicationState(common.ReplicationSplay, 987654321)
-	if GetCurrentReplicationMode() != common.ReplicationSplay {
-		t.Errorf("Expected replication mode ReplicationSplay, got %d", GetCurrentReplicationMode())
+	// 1. Replication state is per-instance and isolated (Rule 4, #1149 Phase 3).
+	st := NewReplicationState()
+	st.set(common.ReplicationSplay, 987654321)
+	if st.current() != common.ReplicationSplay {
+		t.Errorf("Expected replication mode ReplicationSplay, got %d", st.current())
 	}
-	state := GetReplicationState()
+	state := st.snapshot()
 	if state.New != common.ReplicationSplay || state.TimeStamp != 987654321 {
-		t.Errorf("GetReplicationState returned incorrect state: %+v", state)
+		t.Errorf("snapshot returned incorrect state: %+v", state)
 	}
-
-	// Reset state
-	SetReplicationState(common.ReplicationNone, 0)
+	if other := NewReplicationState(); other.current() != common.ReplicationNone {
+		t.Errorf("state leaked across instances: %d", other.current())
+	}
 
 	// 2. Test Daemon with out of range server ID
 	ctx, cancel := context.WithCancel(context.Background())
@@ -288,11 +290,11 @@ func TestServer_ExtraEdgeCases(t *testing.T) {
 			{Host: "127.0.0.1:0", Data: ""},
 		},
 	}
-	err := Daemon(ctx, cfg, -1)
+	err := Daemon(ctx, cfg, -1, NewReplicationState())
 	if err == nil {
 		t.Errorf("Expected error for out of range server ID, got nil")
 	}
-	err = Daemon(ctx, cfg, 5)
+	err = Daemon(ctx, cfg, 5, NewReplicationState())
 	if err == nil {
 		t.Errorf("Expected error for out of range server ID, got nil")
 	}
@@ -313,7 +315,7 @@ func TestServer_ExtraEdgeCases(t *testing.T) {
 		},
 	}
 
-	err = ChangeReplicationModeServer(ctx, cfgConflict, 0, 12345)
+	err = ChangeReplicationModeServer(ctx, cfgConflict, 0, 12345, NewReplicationState())
 	if err == nil {
 		t.Errorf("Expected listening error on port contention, got nil")
 	}

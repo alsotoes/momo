@@ -447,15 +447,15 @@ func runMetricsLoop(ctx context.Context, cfg common.Configuration, serverId int)
 }
 
 // runReplicationServer runs the replication server with panic recovery.
-func runReplicationServer(ctx context.Context, cfg common.Configuration, serverId int, timestamp int64) (err error) {
+func runReplicationServer(ctx context.Context, cfg common.Configuration, serverId int, timestamp int64, state *server.ReplicationState) (err error) {
 	defer common.RecoverErrWith("Replication Server", syscall.ENETDOWN, &err)
-	return server.ChangeReplicationModeServer(ctx, cfg, serverId, timestamp)
+	return server.ChangeReplicationModeServer(ctx, cfg, serverId, timestamp, state)
 }
 
 // runMainDaemon runs the main server daemon with panic recovery.
-func runMainDaemon(ctx context.Context, cfg common.Configuration, serverId int) (err error) {
+func runMainDaemon(ctx context.Context, cfg common.Configuration, serverId int, state *server.ReplicationState) (err error) {
 	defer common.RecoverErr("Main Daemon", &err)
-	return server.Daemon(ctx, cfg, serverId)
+	return server.Daemon(ctx, cfg, serverId, state)
 }
 
 // runServer starts the momo server.
@@ -471,6 +471,7 @@ func runServer(ctx context.Context, cfg common.Configuration, serverId int) (err
 
 	defer common.RecoverErr("runServer", &err)
 
+	state := server.NewReplicationState()
 	errChan := make(chan error, 3)
 	var wg sync.WaitGroup
 	wg.Add(3)
@@ -484,12 +485,12 @@ func runServer(ctx context.Context, cfg common.Configuration, serverId int) (err
 
 	go func() {
 		defer wg.Done()
-		errChan <- runReplicationServer(ctx, cfg, serverId, timestamp)
+		errChan <- runReplicationServer(ctx, cfg, serverId, timestamp, state)
 	}()
 
 	go func() {
 		defer wg.Done()
-		errChan <- runMainDaemon(ctx, cfg, serverId)
+		errChan <- runMainDaemon(ctx, cfg, serverId, state)
 	}()
 
 	go func() {

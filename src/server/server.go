@@ -79,10 +79,10 @@ func forwardStream() forwardStreamFunc {
 //     (client_side_replication_modes) per connection.
 //
 // The replication mode is determined by the client, and for secondary servers, it's influenced by the timestamp of the operation.
-func Daemon(ctx context.Context, cfg common.Configuration, serverId int) (err error) {
+func Daemon(ctx context.Context, cfg common.Configuration, serverId int, state *ReplicationState) (err error) {
 	defer common.RecoverErr("Daemon", &err)
 
-	rt, err := newDaemonRuntime(ctx, cfg, serverId)
+	rt, err := newDaemonRuntime(ctx, cfg, serverId, state)
 	if err != nil {
 		return err
 	}

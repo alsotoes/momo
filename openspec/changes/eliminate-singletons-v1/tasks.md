@@ -30,17 +30,24 @@
 - [ ] Unit tests: verify pool isolation between nodes
 
 ## Phase 3 — Encapsulate Replication State
-- [ ] Create `src/server/state.go` (or add to `server.go`):
-  - Move `replicationStateMutex`, `currentReplicationMode`, `replicationState` to `Daemon` struct
-  - `GetReplicationState()` / `SetReplicationState()` / `GetCurrentReplicationMode()` as methods
-- [ ] Update `src/server/replication.go`:
-  - Remove package-level globals
-  - Access state via `Daemon` methods
-- [ ] Update `src/server/server.go`:
-  - `Daemon` passes its state methods to `ChangeReplicationModeServer`
-- [ ] Update `src/server/replication.go:243` (propagation check):
-  - Replace `if 0 == serverId` with coordinator role check (from #1144)
-- [ ] Unit tests: verify state isolation, concurrent access safety
+- [x] Add `src/server/replication_state.go`: `ReplicationState` owns the mutex,
+  mode, and last-change data, with `snapshot`/`current`/`set`/`apply`/`applyAt`.
+  (Deviation: it is a standalone injected value rather than a field on `Daemon`,
+  so both the data listener and the mode-change listener can share one instance
+  without another `Daemon` signature refactor.)
+- [x] Remove the package-level globals (`replicationStateMutex`,
+  `currentReplicationMode`, `replicationState`) and the free accessor functions
+  from `src/server/replication.go`.
+- [x] `src/momo.go` `runServer` creates one `ReplicationState` and passes it to
+  `runMainDaemon` (`Daemon`) and `runReplicationServer`
+  (`ChangeReplicationModeServer`).
+- [x] Group the mode-change listener's dependencies into `modeChangeHandler`
+  (factory, config, state, limiter, token, pool), so the state is injected, not
+  read from a package global.
+- [x] Propagation is no longer keyed to node 0 (completed with #1144): any node
+  that applies a change propagates it under the timestamp guard.
+- [x] Unit tests: state isolation between instances, concurrent access under
+  `-race`, timestamp ordering (stale/duplicate/zero), and clock-skew bounds.
 
 ## Phase 4 — Externalize Hardcoded Constants
 - [x] `[server]` section: `handshake_timeout` (default 10 s),
