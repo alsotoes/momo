@@ -13,25 +13,16 @@ import (
 // by the failover E2E, not here.
 func BenchmarkReplicationModeSwitch(b *testing.B) {
 	// Start from a zero state so the timestamp-ordering guard always accepts.
-	replicationStateMutex.Lock()
-	replicationState = common.ReplicationData{}
-	currentReplicationMode = common.ReplicationNone
-	replicationStateMutex.Unlock()
-	b.Cleanup(func() {
-		replicationStateMutex.Lock()
-		replicationState = common.ReplicationData{}
-		currentReplicationMode = common.ReplicationNone
-		replicationStateMutex.Unlock()
-	})
+	state := NewReplicationState()
 
 	base := time.Now().UnixNano()
 	now := time.Now()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		state, ok := applyReplicationStateAt(common.ReplicationChain, base+int64(i)+1, now)
+		data, ok := state.applyAt(common.ReplicationChain, base+int64(i)+1, now)
 		if !ok {
-			b.Fatalf("switch rejected at iteration %d (state ts=%d)", i, state.TimeStamp)
+			b.Fatalf("switch rejected at iteration %d (state ts=%d)", i, data.TimeStamp)
 		}
 	}
 }

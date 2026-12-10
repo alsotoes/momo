@@ -45,100 +45,98 @@ func fakeConn(payload string) *fakeModeConn {
 	}
 }
 
-func resetModeState(t *testing.T) {
-	t.Helper()
-	replicationStateMutex.Lock()
-	replicationState = common.ReplicationData{}
-	currentReplicationMode = common.ReplicationNone
-	replicationStateMutex.Unlock()
-	t.Cleanup(func() {
-		replicationStateMutex.Lock()
-		replicationState = common.ReplicationData{}
-		currentReplicationMode = common.ReplicationNone
-		replicationStateMutex.Unlock()
-	})
+func newTestModeChangeHandler(cfg common.Configuration, serverId int) *modeChangeHandler {
+	return &modeChangeHandler{
+		factory:           transport.NewProtocolFactory(cfg),
+		cfg:               cfg,
+		serverId:          serverId,
+		state:             NewReplicationState(),
+		authLimiter:       common.NewAuthLimiter(0),
+		expectedAuthToken: []byte("token"),
+		pool:              newReplicationPool(),
+	}
 }
 
 func TestAuthenticateModeChangePeer(t *testing.T) {
-	cfg := common.Configuration{}
-	limiter := common.NewAuthLimiter(0) // disabled
+	h := newTestModeChangeHandler(common.Configuration{}, 0)
 
-	conn := fakeConn("")
-	if addr, ok := authenticateModeChangePeer(conn, cfg, limiter, []byte("token")); !ok || addr == "" {
+	if addr, ok := h.authenticate(fakeConn("")); !ok || addr == "" {
 		t.Fatalf("success path: ok=%v addr=%q", ok, addr)
 	}
 
 	bad := fakeConn("")
 	bad.handshakeErr = errors.New("bad token")
-	if _, ok := authenticateModeChangePeer(bad, cfg, limiter, []byte("token")); ok {
+	if _, ok := h.authenticate(bad); ok {
 		t.Fatal("handshake failure must reject")
 	}
 
 	noEcho := fakeConn("")
 	noEcho.sendModeErr = errors.New("write failed")
-	if _, ok := authenticateModeChangePeer(noEcho, cfg, limiter, []byte("token")); ok {
+	if _, ok := h.authenticate(noEcho); ok {
 		t.Fatal("failed mode echo must reject")
 	}
 
 	// Rate-limited source is rejected before the handshake.
-	limited := common.NewAuthLimiter(time.Second)
+	h.authLimiter = common.NewAuthLimiter(time.Second)
 	src := common.SanitizeLog(fakeConn("").remote.String())
-	limited.RecordFailure(src)
-	if _, ok := authenticateModeChangePeer(fakeConn(""), cfg, limited, []byte("token")); ok {
+	h.authLimiter.RecordFailure(src)
+	if _, ok := h.authenticate(fakeConn("")); ok {
 		t.Fatal("rate-limited source must be rejected")
 	}
 }
 
 func TestApplyModeChangeFromPeer(t *testing.T) {
-	resetModeState(t)
 	dir := t.TempDir()
 	cfg := common.Configuration{Daemons: []*common.Daemon{{Data: dir}}}
+	h := newTestModeChangeHandler(cfg, 0)
 
 	// Decode failure: no ACK, not ok.
-	if _, _, ok := applyModeChangeFromPeer(fakeConn("not-json"), cfg, 0, "peer"); ok {
+	if _, _, ok := h.apply(fakeConn("not-json"), "peer"); ok {
 		t.Fatal("invalid payload must not be accepted")
 	}
 
 	// Applied + persisted.
-	conn := fakeConn(`{"new":1,"timestamp":100}`)
-	newJSON, applied, ok := applyModeChangeFromPeer(conn, cfg, 0, "peer")
+	newJSON, applied, ok := h.apply(fakeConn(`{"new":1,"timestamp":100}`), "peer")
 	if !ok || !applied || newJSON == nil {
 		t.Fatalf("apply: ok=%v applied=%v json=%v", ok, applied, newJSON)
+	}
+	if h.state.current() != 1 {
+		t.Fatalf("state mode: %d", h.state.current())
 	}
 	if mode, found, err := common.NewCoordinationModeStore(dir).LoadMode(); err != nil || !found || mode != 1 {
 		t.Fatalf("persisted mode: mode=%d found=%v err=%v", mode, found, err)
 	}
 
 	// Stale update is acknowledged but not applied.
-	stale := fakeConn(`{"new":2,"timestamp":50}`)
-	if _, applied, ok := applyModeChangeFromPeer(stale, cfg, 0, "peer"); !ok || applied {
+	if _, applied, ok := h.apply(fakeConn(`{"new":2,"timestamp":50}`), "peer"); !ok || applied {
 		t.Fatalf("stale: ok=%v applied=%v", ok, applied)
 	}
 }
 
 func TestServeModeChangeConnection(t *testing.T) {
-	resetModeState(t)
 	dir := t.TempDir()
 	cfg := common.Configuration{Daemons: []*common.Daemon{{Data: dir}}}
-	factory := transport.NewProtocolFactory(cfg)
-	limiter := common.NewAuthLimiter(0)
 
 	// Normal path: applied, ACKed, no peers to propagate to.
-	ok := fakeConn(`{"new":1,"timestamp":200}`)
-	serveModeChangeConnection(factory, ok, cfg, 0, limiter, []byte("token"), newReplicationPool())
-	if ok.written.String() != "OK" {
-		t.Fatalf("ACK = %q, want OK", ok.written.String())
+	h := newTestModeChangeHandler(cfg, 0)
+	okConn := fakeConn(`{"new":1,"timestamp":200}`)
+	h.serve(okConn)
+	if okConn.written.String() != "OK" {
+		t.Fatalf("ACK = %q, want OK", okConn.written.String())
+	}
+	if h.state.current() != 1 {
+		t.Fatalf("mode after serve: %d", h.state.current())
 	}
 
 	// ACK failure is logged, not fatal.
 	badACK := fakeConn(`{"new":1,"timestamp":201}`)
 	badACK.writeErr = errors.New("broken pipe")
-	serveModeChangeConnection(factory, badACK, cfg, 0, limiter, []byte("token"), newReplicationPool())
+	h.serve(badACK)
 
 	// Handshake failure exits before apply.
 	badHandshake := fakeConn(`{"new":1,"timestamp":202}`)
 	badHandshake.handshakeErr = errors.New("bad token")
-	serveModeChangeConnection(factory, badHandshake, cfg, 0, limiter, []byte("token"), newReplicationPool())
+	h.serve(badHandshake)
 	if badHandshake.written.Len() != 0 {
 		t.Fatal("handshake failure must not ACK")
 	}
@@ -147,7 +145,8 @@ func TestServeModeChangeConnection(t *testing.T) {
 func TestPropagateModeChangeNoPeersAndDialFailure(t *testing.T) {
 	// Single daemon: nothing to propagate, returns immediately.
 	one := common.Configuration{Daemons: []*common.Daemon{{}}}
-	propagateModeChange(transport.NewProtocolFactory(one), one, []byte(`{}`), 0, newReplicationPool(), "peer")
+	h := newTestModeChangeHandler(one, 0)
+	h.propagate([]byte(`{}`), "peer")
 
 	// Two daemons with an unreachable peer: the goroutine fails fast and the
 	// bounded wait still returns.
@@ -155,9 +154,10 @@ func TestPropagateModeChangeNoPeersAndDialFailure(t *testing.T) {
 		Daemons:      []*common.Daemon{{}, {ChangeReplication: "127.0.0.1:1"}},
 		Coordination: common.ConfigurationCoordination{PropagationTimeout: 1},
 	}
+	h2 := newTestModeChangeHandler(two, 0)
 	done := make(chan struct{})
 	go func() {
-		propagateModeChange(transport.NewProtocolFactory(two), two, []byte(`{}`), 0, newReplicationPool(), "peer")
+		h2.propagate([]byte(`{}`), "peer")
 		close(done)
 	}()
 	select {

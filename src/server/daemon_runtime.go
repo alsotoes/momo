@@ -26,6 +26,7 @@ import (
 type daemonRuntime struct {
 	cfg      common.Configuration
 	serverId int
+	state    *ReplicationState
 	daemons  []*common.Daemon
 	factory  *transport.ProtocolFactory
 
@@ -51,13 +52,14 @@ type daemonRuntime struct {
 
 // newDaemonRuntime validates the node, opens storage and the listener, then
 // returns a runtime ready to Run. On error it releases whatever was opened.
-func newDaemonRuntime(ctx context.Context, cfg common.Configuration, serverId int) (*daemonRuntime, error) {
+func newDaemonRuntime(ctx context.Context, cfg common.Configuration, serverId int, state *ReplicationState) (*daemonRuntime, error) {
 	daemons := cfg.Daemons
 	if serverId < 0 || serverId >= len(daemons) {
 		return nil, fmt.Errorf("server id out of range")
 	}
 	rt := &daemonRuntime{
 		cfg:      cfg,
+		state:    state,
 		serverId: serverId,
 		daemons:  daemons,
 		factory:  transport.NewProtocolFactory(cfg),
@@ -533,7 +535,7 @@ func (rt *daemonRuntime) authenticate(comm transport.Communicator, remoteAddr st
 func (rt *daemonRuntime) resolveMode(comm transport.Communicator, replicationMode int, ts int64) (int, int64) {
 	// 🛡️ CVE-007: Use cryptographic peer authentication (IsPeer) instead of the
 	// insecure DummyEpoch timestamp check.
-	repState := GetReplicationState()
+	repState := rt.state.snapshot()
 	var finalTs int64
 	if !comm.IsPeer() {
 		// We are the Primary for this transaction (direct client connection).

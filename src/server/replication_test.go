@@ -19,7 +19,7 @@ import (
 
 // handleReplicationChange is a testable version of the connection handling logic inside ChangeReplicationModeServer.
 // It reads replication data from a connection and updates the global CurrentReplicationMode.
-func handleReplicationChange(t *testing.T, authToken string, connection net.Conn, wg *sync.WaitGroup) {
+func handleReplicationChange(t *testing.T, authToken string, connection net.Conn, wg *sync.WaitGroup, state *ReplicationState) {
 	defer wg.Done()
 	defer connection.Close()
 
@@ -56,7 +56,7 @@ func handleReplicationChange(t *testing.T, authToken string, connection net.Conn
 		return
 	}
 
-	SetReplicationState(replicationJSON.New, replicationJSON.TimeStamp)
+	state.set(replicationJSON.New, replicationJSON.TimeStamp)
 }
 
 // TestChangeReplicationModeServerLogic verifies that the server correctly
@@ -64,13 +64,13 @@ func handleReplicationChange(t *testing.T, authToken string, connection net.Conn
 func TestChangeReplicationModeServerLogic(t *testing.T) {
 	authToken := "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a1b2c3d4e5f6" // notsecret
 
-	// Arrange: Set initial state and create a network pipe to simulate a client-server connection.
-	SetReplicationState(common.ReplicationNone, 0) // Initial mode
+	// Arrange: Start from a fresh state and create a network pipe to simulate a client-server connection.
+	state := NewReplicationState()
 	client, server := net.Pipe()
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go handleReplicationChange(t, authToken, server, &wg)
+	go handleReplicationChange(t, authToken, server, &wg, state)
 
 	// Act: Marshal and send the new replication data from the client side of the pipe.
 	client.Write([]byte(authToken))
@@ -97,7 +97,7 @@ func TestChangeReplicationModeServerLogic(t *testing.T) {
 	wg.Wait() // Wait for the server-side handler to finish.
 
 	// Assert: Check if the replication mode was updated correctly.
-	currentMode := GetCurrentReplicationMode()
+	currentMode := state.current()
 	if currentMode != expectedMode {
 		t.Errorf("Expected replication mode to be %d, but got %d", expectedMode, currentMode)
 	}
@@ -179,18 +179,19 @@ func TestChangeReplicationModeClient(t *testing.T) {
 	}
 }
 
-// TestGetCurrentReplicationMode verifies that GetCurrentReplicationMode
-// returns the expected current replication mode.
-func TestGetCurrentReplicationMode(t *testing.T) {
+// TestReplicationStateCurrentMode verifies that a state returns the mode it was
+// set to.
+func TestReplicationStateCurrentMode(t *testing.T) {
 	// Arrange
 	expectedMode := common.ReplicationChain
 	timestamp := time.Now().Unix()
 
 	// Set the replication state to a known value
-	SetReplicationState(expectedMode, timestamp)
+	state := NewReplicationState()
+	state.set(expectedMode, timestamp)
 
 	// Act
-	currentMode := GetCurrentReplicationMode()
+	currentMode := state.current()
 
 	// Assert
 	if currentMode != expectedMode {

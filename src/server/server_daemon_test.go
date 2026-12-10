@@ -131,7 +131,7 @@ func TestChangeReplicationModeServerReal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go ChangeReplicationModeServer(ctx, cfg, 0, time.Now().UnixNano())
+	go func() { _ = ChangeReplicationModeServer(ctx, cfg, 0, time.Now().UnixNano(), NewReplicationState()) }()
 
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer dialCancel()
@@ -179,7 +179,7 @@ func TestDaemonReal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go Daemon(ctx, cfg, 0)
+	go func() { _ = Daemon(ctx, cfg, 0, NewReplicationState()) }()
 
 	// 🛡️ Zero-Crash: Use a robust retry loop instead of a fixed sleep to wait for the daemon to bind.
 	var conn net.Conn
@@ -275,10 +275,11 @@ func startReplicationDaemon(t *testing.T, mode int, writeQuorum int) (*transport
 		},
 	}
 
-	SetReplicationState(mode, time.Now().UnixNano())
+	state := NewReplicationState()
+	state.set(mode, time.Now().UnixNano())
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go Daemon(ctx, cfg, 0)
+	go func() { _ = Daemon(ctx, cfg, 0, state) }()
 
 	var conn net.Conn
 	var err error

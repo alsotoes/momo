@@ -62,20 +62,19 @@ func newDaemonComm() *daemonComm {
 }
 
 func testRuntime(cfg common.Configuration) *daemonRuntime {
-	return &daemonRuntime{cfg: cfg, metrics: NewMetricsCollector()}
+	return &daemonRuntime{cfg: cfg, metrics: NewMetricsCollector(), state: NewReplicationState()}
 }
 
 func TestNewDaemonRuntimeRejectsBadID(t *testing.T) {
 	cfg := common.Configuration{Daemons: []*common.Daemon{{}}}
-	if _, err := newDaemonRuntime(context.TODO(), cfg, 3); err == nil {
+	if _, err := newDaemonRuntime(context.TODO(), cfg, 3, NewReplicationState()); err == nil {
 		t.Fatal("out-of-range server id must fail")
 	}
 }
 
 func TestResolveModePrimaryAndSecondary(t *testing.T) {
-	resetModeState(t)
-	SetReplicationState(common.ReplicationChain, 0)
 	rt := testRuntime(common.Configuration{})
+	rt.state.set(common.ReplicationChain, 0)
 
 	// Primary: uses local state.
 	primary := newDaemonComm()
@@ -95,7 +94,6 @@ func TestResolveModePrimaryAndSecondary(t *testing.T) {
 }
 
 func TestResolveModeZeroAndExternalDowngrade(t *testing.T) {
-	resetModeState(t)
 	rt := testRuntime(common.Configuration{Global: common.ConfigurationGlobal{
 		ClientSideReplicationModes: []int{common.ReplicationSplay},
 		ReplicationOrder:           []int{common.ReplicationNone, common.ReplicationChain, common.ReplicationSplay},
@@ -111,7 +109,7 @@ func TestResolveModeZeroAndExternalDowngrade(t *testing.T) {
 	// External client downgrades a client-side mode to a server-side one.
 	ext := newDaemonComm()
 	ext.external = true
-	SetReplicationState(common.ReplicationSplay, 0)
+	rt.state.set(common.ReplicationSplay, 0)
 	if mode, _ := rt.resolveMode(ext, common.ReplicationSplay, 1); mode != common.ReplicationNone {
 		t.Fatalf("external downgrade: %d", mode)
 	}

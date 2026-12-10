@@ -50,7 +50,7 @@ func TestDaemon_AuthBackoffLockout(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go Daemon(ctx, cfg, 0)
+	go func() { _ = Daemon(ctx, cfg, 0, NewReplicationState()) }()
 
 	// Wait for the daemon to bind.
 	waitForBind(t, addr)
