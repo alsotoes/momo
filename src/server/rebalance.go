@@ -322,21 +322,19 @@ func (r *rebalanceRunner) domainSpreadCycle(ctx context.Context) (int, error) {
 	if r.rf <= 1 || !domainsConfigured(r.cmap) || blobProbe() == nil {
 		return 0, nil
 	}
-	blobs, err := r.store.ListBlobs()
+	blobs, err := r.store.ListBlobsLimited(domainProbeScanCap)
 	if err != nil {
 		return 0, err
 	}
-	sort.Slice(blobs, func(i, j int) bool { return blobs[i].Hash < blobs[j].Hash })
 	// One deadline for the whole pass: when it expires the remaining probes
 	// fail fast and the pass stops instead of stalling the rebalance lock.
 	ctx, cancel := context.WithTimeout(ctx, domainCycleBudget)
 	defer cancel()
-	moved, scanned := 0, 0
+	moved := 0
 	for _, blob := range blobs {
-		if moved >= r.cfg.MaxShedPerCycle || scanned >= domainProbeScanCap || ctx.Err() != nil {
+		if moved >= r.cfg.MaxShedPerCycle || ctx.Err() != nil {
 			break
 		}
-		scanned++
 		if r.migrateDuplicateDomain(ctx, blob.Hash) {
 			moved++
 		}
