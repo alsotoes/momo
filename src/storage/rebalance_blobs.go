@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"syscall"
@@ -60,6 +61,36 @@ func (s *CASStore) BlobExists(hash string) (exists bool, err error) {
 	}
 	_ = rc.Close()
 	return true, nil
+}
+
+// errStopBlobWalk aborts a WalkBlobs enumeration once enough entries were
+// collected; ListBlobsLimited swallows it.
+var errStopBlobWalk = errors.New("blob walk limit reached")
+
+// ListBlobsLimited returns at most limit local blobs, stopping the backend walk
+// as soon as that many are collected. Use it for passes that only need a
+// bounded sample (R11 domain spread); it avoids materializing and sorting the
+// node's whole blob set.
+func (s *CASStore) ListBlobsLimited(limit int) (blobs []BlobInfo, err error) {
+	defer common.RecoverErr("CASStore.ListBlobsLimited", &err)
+	if limit <= 0 {
+		return nil, nil
+	}
+	walker, ok := s.blobs.(blobWalker)
+	if !ok {
+		return nil, fmt.Errorf("blob backend cannot enumerate blobs: %w", syscall.ENOTSUP)
+	}
+	walkErr := walker.WalkBlobs(func(hash string, size, modTime int64) error {
+		blobs = append(blobs, BlobInfo{Hash: hash, Size: size, ModTime: modTime})
+		if len(blobs) >= limit {
+			return errStopBlobWalk
+		}
+		return nil
+	})
+	if walkErr != nil && !errors.Is(walkErr, errStopBlobWalk) {
+		return nil, walkErr
+	}
+	return blobs, nil
 }
 
 // GetBlobByHash opens the local copy of a blob by content hash. It bypasses
