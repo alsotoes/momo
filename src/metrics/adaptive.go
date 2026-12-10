@@ -13,63 +13,20 @@ import (
 	"time"
 
 	"github.com/alsotoes/momo/src/common"
+	"github.com/alsotoes/momo/src/common/adaptive"
 	bolt "go.etcd.io/bbolt"
 )
 
 // adaptiveBucket stores the learned threshold state.
 var adaptiveBucket = []byte("adaptive_thresholds")
 
-// EWMALearner tracks a smoothed mean and variance of a stream of samples.
-// It is safe for concurrent use.
-type EWMALearner struct {
-	mu       sync.Mutex
-	alpha    float64
-	samples  int
-	mean     float64
-	variance float64
-}
+// EWMALearner is the shared adaptive learner (src/common/adaptive). It keeps
+// the metrics API stable while removing the duplicate implementation.
+type EWMALearner = adaptive.EWMALearner
 
-// NewEWMALearner builds a learner with the given smoothing factor in (0,1].
+// NewEWMALearner builds a shared learner with the given smoothing factor.
 func NewEWMALearner(alpha float64) *EWMALearner {
-	if alpha <= 0 || alpha > 1 {
-		alpha = 0.2
-	}
-	return &EWMALearner{alpha: alpha}
-}
-
-// Add records one sample.
-func (l *EWMALearner) Add(v float64) {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.samples == 0 {
-		l.mean = v
-		l.variance = 0
-		l.samples = 1
-		return
-	}
-	delta := v - l.mean
-	l.mean += l.alpha * delta
-	l.variance = (1 - l.alpha) * (l.variance + l.alpha*delta*delta)
-	if l.samples < math.MaxInt32 {
-		l.samples++
-	}
-}
-
-// Mean returns the smoothed mean and the number of samples seen.
-func (l *EWMALearner) Mean() (float64, int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.mean, l.samples
-}
-
-// StdDev returns the smoothed standard deviation.
-func (l *EWMALearner) StdDev() float64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return math.Sqrt(l.variance)
+	return adaptive.NewEWMALearner(alpha)
 }
 
 // ThresholdBounds clamp a learned threshold to a safe operating range.
