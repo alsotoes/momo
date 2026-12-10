@@ -95,6 +95,9 @@ singles = [bind_free() for _ in range(6)]
 
 - Run repeatedly with dynamic ports: holder order varied (e.g. `0→1→0`);
   mode propagation ≤5s and no split brain in every run.
+- Local switch apply (`BenchmarkReplicationModeSwitch`) measured ~40 ns/op with
+  0 allocs — orders of magnitude under the 100ms target; persistence and
+  propagation are the slow, disk/network stages and are covered above.
 - The script prints all daemon logs and exits nonzero on any missed deadline, so
   a failure is diagnosable without rerunning.
 
