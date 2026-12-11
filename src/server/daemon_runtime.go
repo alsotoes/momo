@@ -431,6 +431,9 @@ func (rt *daemonRuntime) configureCommunicator(comm transport.Communicator) {
 	if s3Comm, ok := comm.(interface{ SetStore(storage.Store) }); ok {
 		s3Comm.SetStore(rt.store)
 	}
+	if limComm, ok := comm.(interface{ SetMaxObjectSize(int64) }); ok {
+		limComm.SetMaxObjectSize(common.ResolveObjectLimits(rt.cfg.Storage.MaxObjectSize).MaxObject)
+	}
 	// Inject the configured S3 bucket name for bucket-management operations
 	if bcComm, ok := comm.(interface{ SetConfiguredBucket(string) }); ok {
 		bcComm.SetConfiguredBucket(rt.cfg.Storage.S3Bucket)
@@ -459,8 +462,10 @@ func (rt *daemonRuntime) configureCluster(comm transport.Communicator) {
 	// Inject scatter-gather and lease capabilities if P2P is enabled
 	if rt.scatterGather != nil {
 		if glComm, ok := comm.(interface{ SetGlobalLister(transport.GlobalLister) }); ok {
-			glComm.SetGlobalLister(NewScatterGatherLister(rt.scatterGather, rt.store,
-				time.Duration(rt.cfg.P2P.ScatterGatherTimeout)*time.Second))
+			lister := NewScatterGatherLister(rt.scatterGather, rt.store,
+				time.Duration(rt.cfg.P2P.ScatterGatherTimeout)*time.Second)
+			lister.SetMaxObjectSize(common.ResolveObjectLimits(rt.cfg.Storage.MaxObjectSize).MaxObject)
+			glComm.SetGlobalLister(lister)
 		}
 		if dpComm, ok := comm.(interface {
 			SetDeletePropagator(transport.DeletePropagator)
@@ -608,8 +613,9 @@ func (rt *daemonRuntime) readMetadata(comm transport.Communicator, remoteAddr st
 	storageKey = rawFileName
 
 	// 🛡️ Sentinel: Enforce maximum file size to prevent Denial of Service via resource exhaustion
-	if meta.Size < 0 || meta.Size > common.MaxFileSize {
-		log.Printf("AUDIT: Invalid file size received from %s: %d (max: %d)", remoteAddr, meta.Size, common.MaxFileSize)
+	maxObject := common.ResolveObjectLimits(rt.cfg.Storage.MaxObjectSize).MaxObject
+	if meta.Size < 0 || meta.Size > maxObject {
+		log.Printf("AUDIT: Invalid file size received from %s: %d (max: %d)", remoteAddr, meta.Size, maxObject)
 		// ⚡ Bolt: Map to syscall.EBADMSG for POSIX compliance.
 		rt.metrics.IncErrors()
 		return meta, "", "", "", false

@@ -106,6 +106,9 @@ type S3Communicator struct {
 	// denialAudit bounds how many refusal records a client can induce (#1321).
 	denialAudit *denialAuditLimiter
 
+	// maxObjectSize is the configured object limit; 0 uses the default.
+	maxObjectSize int64
+
 	// Server state
 	meta common.FileMetadata
 	// metaParsed records that HandshakeServer already parsed the object metadata
@@ -1850,13 +1853,13 @@ func (m *S3Communicator) handleOPRFEval(req *http.Request) (requestedMode int, t
 // hash/size. On failure it writes the appropriate S3 error response and
 // returns a POSIX-mapped error so the connection is torn down cleanly.
 func (m *S3Communicator) decodeStreamingPayload(req *http.Request) (err error) {
-	return m.decodeStreamingPayloadLimited(req, 0)
+	return m.decodeStreamingPayloadLimited(req, 0, m.maxSinglePut())
 }
 
 // decodeStreamingPayloadLimited de-frames an aws-chunked body, reading at most
 // bodyLimit bytes from the connection (0 = unbounded). Parts pass their request
 // Content-Length so the decoder cannot read past the part into the next request.
-func (m *S3Communicator) decodeStreamingPayloadLimited(req *http.Request, bodyLimit int64) (err error) {
+func (m *S3Communicator) decodeStreamingPayloadLimited(req *http.Request, bodyLimit, maxTotal int64) (err error) {
 	defer common.RecoverErr("S3 decodeStreamingPayload", &err)
 
 	mode := streamingModeOf(req.Header.Get("X-Amz-Content-Sha256"), req.Header.Get("Content-Encoding"))
@@ -1864,7 +1867,7 @@ func (m *S3Communicator) decodeStreamingPayloadLimited(req *http.Request, bodyLi
 		return nil
 	}
 
-	expected, derr := m.declaredDecodedLength(req)
+	expected, derr := m.declaredDecodedLength(req, maxTotal)
 	if derr != nil {
 		return derr
 	}
@@ -1890,7 +1893,7 @@ func (m *S3Communicator) decodeStreamingPayloadLimited(req *http.Request, bodyLi
 	if bodyLimit > 0 {
 		src = io.LimitReader(m.reader, bodyLimit)
 	}
-	dechunker := newAWSChunkedReader(src, ctx, trailers, common.MaxFileSize)
+	dechunker := newAWSChunkedReader(src, ctx, trailers, maxTotal)
 
 	spill, spillErr := os.CreateTemp("", "momo-aws-chunked-*")
 	if spillErr != nil {
@@ -1945,7 +1948,7 @@ func (m *S3Communicator) decodeStreamingPayloadLimited(req *http.Request, bodyLi
 func (m *S3Communicator) bufferUnsignedPayload(req *http.Request) (err error) {
 	defer common.RecoverErr("S3 bufferUnsignedPayload", &err)
 
-	if req.ContentLength > common.MaxFileSize {
+	if req.ContentLength > m.maxSinglePut() {
 		m.writeStreamingError(http.StatusRequestEntityTooLarge, "EntityTooLarge",
 			s3MsgEntityTooLarge, "")
 		return fmt.Errorf("declared length %d exceeds maximum: %w", req.ContentLength, syscall.EOVERFLOW)
@@ -1986,7 +1989,7 @@ func (m *S3Communicator) bufferUnsignedPayload(req *http.Request) (err error) {
 	defer func() { _ = m.conn.SetReadDeadline(time.Time{}) }()
 
 	hasher := sha256.New()
-	body := http.MaxBytesReader(nil, req.Body, common.MaxFileSize)
+	body := http.MaxBytesReader(nil, req.Body, m.maxSinglePut())
 	written, copyErr := io.Copy(io.MultiWriter(spill, hasher), body)
 	if copyErr != nil {
 		m.writeStreamingError(http.StatusBadRequest, "InvalidArgument", "Failed to read the request body.", "")
@@ -2360,6 +2363,25 @@ func (m *S3Communicator) ReceiveACK() (err error) {
 }
 
 // RemoteAddr returns the remote address of the S3 client.
+// SetMaxObjectSize sets the object limit for this gateway connection. Zero
+// keeps the default.
+func (m *S3Communicator) SetMaxObjectSize(limit int64) { m.maxObjectSize = limit }
+
+// maxObject is the effective object limit.
+func (m *S3Communicator) maxObject() int64 {
+	return common.ResolveObjectLimits(m.maxObjectSize).MaxObject
+}
+
+// maxSinglePut is the effective single-PUT and part ceiling.
+func (m *S3Communicator) maxSinglePut() int64 {
+	return common.ResolveObjectLimits(m.maxObjectSize).MaxSinglePut
+}
+
+// maxPart is the effective multipart part ceiling.
+func (m *S3Communicator) maxPart() int64 {
+	return common.ResolveObjectLimits(m.maxObjectSize).MaxPart
+}
+
 func (m *S3Communicator) RemoteAddr() net.Addr {
 	return m.remoteAddr
 }
@@ -4062,7 +4084,7 @@ func (m *S3Communicator) streamingContext(mode streamingMode, req *http.Request)
 
 // declaredDecodedLength parses and bounds X-Amz-Decoded-Content-Length,
 // returning -1 when the client did not declare one.
-func (m *S3Communicator) declaredDecodedLength(req *http.Request) (int64, error) {
+func (m *S3Communicator) declaredDecodedLength(req *http.Request, maxAllowed int64) (int64, error) {
 	v := req.Header.Get(s3StreamingDecodedContentLength)
 	if v == "" {
 		return -1, nil
@@ -4072,7 +4094,7 @@ func (m *S3Communicator) declaredDecodedLength(req *http.Request) (int64, error)
 		m.writeStreamingError(http.StatusBadRequest, "InvalidArgument", "Invalid X-Amz-Decoded-Content-Length.", "")
 		return -1, fmt.Errorf("invalid decoded content length %q: %w", v, syscall.EBADMSG)
 	}
-	if ev > common.MaxFileSize {
+	if ev > maxAllowed {
 		m.writeStreamingError(http.StatusRequestEntityTooLarge, "EntityTooLarge", s3MsgEntityTooLarge, "")
 		return -1, fmt.Errorf("decoded content length %d exceeds maximum: %w", ev, syscall.EOVERFLOW)
 	}
@@ -4195,7 +4217,7 @@ func (m *S3Communicator) spoolPart(req *http.Request, path string) (etag string,
 		// trailer; storing that framing inflated the object (#1358). The shared
 		// decoder already spills the de-framed bytes, so adopt that spill as the
 		// part file instead of copying it again.
-		if derr := m.decodeStreamingPayloadLimited(req, max(req.ContentLength, 0)); derr != nil {
+		if derr := m.decodeStreamingPayloadLimited(req, max(req.ContentLength, 0), m.maxPart()); derr != nil {
 			return "", 0, derr
 		}
 		spill := m.streamingSpill
@@ -4213,6 +4235,11 @@ func (m *S3Communicator) spoolPart(req *http.Request, path string) (etag string,
 			return "", 0, m.answerPartFailure(http.StatusInternalServerError, "InternalError", "Failed to read part body.", fmt.Errorf("upload part read body: %w", herr))
 		}
 		_ = spill.Close()
+		if written > m.maxPart() {
+			_ = os.Remove(name)
+			m.writeStreamingError(http.StatusRequestEntityTooLarge, "EntityTooLarge", s3MsgEntityTooLarge, "")
+			return "", 0, fmt.Errorf("part size %d exceeds maximum %d: %w", written, m.maxPart(), syscall.EFBIG)
+		}
 		// Adopt by rename when the spill and the part live on one filesystem;
 		// otherwise copy, because the decoder spills into the OS temp dir and
 		// parts live under the daemon's data dir (EXDEV is expected, not a fault).
@@ -4237,9 +4264,18 @@ func (m *S3Communicator) spoolPart(req *http.Request, path string) (etag string,
 	}()
 
 	hasher := sha256.New()
-	written, werr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(req.Body, maxMultipartPartSize))
+	limit := int64(maxMultipartPartSize)
+	if p := m.maxPart(); p < limit {
+		limit = p
+	}
+	written, werr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(req.Body, limit))
 	if werr != nil {
 		return "", 0, m.answerPartFailure(http.StatusInternalServerError, "InternalError", "Failed to read part body.", fmt.Errorf("upload part read body: %w", werr))
+	}
+	if written > m.maxPart() {
+		_ = os.Remove(path)
+		m.writeStreamingError(http.StatusRequestEntityTooLarge, "EntityTooLarge", s3MsgEntityTooLarge, "")
+		return "", 0, fmt.Errorf("part size %d exceeds maximum %d: %w", written, m.maxPart(), syscall.EFBIG)
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), written, nil
 }
@@ -4287,6 +4323,12 @@ func (m *S3Communicator) handleCompleteMultipartUpload(req *http.Request, bucket
 	var finalSize int64
 	for _, p := range parts {
 		finalSize += p.size
+	}
+	if finalSize > m.maxObject() {
+		defer removeSpill(up.spillDir)
+		_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, _ = writeS3Error(m.conn, http.StatusRequestEntityTooLarge, "EntityTooLarge", s3MsgEntityTooLarge, "")
+		return 0, 0, fmt.Errorf("assembled object size %d exceeds maximum %d: %w", finalSize, m.maxObject(), syscall.EFBIG)
 	}
 
 	// Hash over the part files (no assembled buffer), then stream them into the

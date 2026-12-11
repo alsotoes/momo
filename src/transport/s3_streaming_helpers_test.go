@@ -15,7 +15,7 @@ func TestDeclaredDecodedLength(t *testing.T) {
 
 	t.Run("absent", func(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPut, "http://x/b/k", nil)
-		got, err := comm.declaredDecodedLength(req)
+		got, err := comm.declaredDecodedLength(req, comm.maxSinglePut())
 		if err != nil || got != -1 {
 			t.Fatalf("got (%d, %v), want (-1, nil)", got, err)
 		}
@@ -25,7 +25,7 @@ func TestDeclaredDecodedLength(t *testing.T) {
 		comm, _ := newPipeComm(t)
 		req, _ := http.NewRequest(http.MethodPut, "http://x/b/k", nil)
 		req.Header.Set(s3StreamingDecodedContentLength, "not-a-number")
-		if _, err := comm.declaredDecodedLength(req); err == nil || !errors.Is(err, syscall.EBADMSG) {
+		if _, err := comm.declaredDecodedLength(req, comm.maxSinglePut()); err == nil || !errors.Is(err, syscall.EBADMSG) {
 			t.Fatalf("expected EBADMSG, got %v", err)
 		}
 	})
@@ -34,7 +34,7 @@ func TestDeclaredDecodedLength(t *testing.T) {
 		comm, _ := newPipeComm(t)
 		req, _ := http.NewRequest(http.MethodPut, "http://x/b/k", nil)
 		req.Header.Set(s3StreamingDecodedContentLength, "-5")
-		if _, err := comm.declaredDecodedLength(req); err == nil || !errors.Is(err, syscall.EBADMSG) {
+		if _, err := comm.declaredDecodedLength(req, comm.maxSinglePut()); err == nil || !errors.Is(err, syscall.EBADMSG) {
 			t.Fatalf("expected EBADMSG, got %v", err)
 		}
 	})
@@ -43,7 +43,7 @@ func TestDeclaredDecodedLength(t *testing.T) {
 		comm, _ := newPipeComm(t)
 		req, _ := http.NewRequest(http.MethodPut, "http://x/b/k", nil)
 		req.Header.Set(s3StreamingDecodedContentLength, "999999999999999")
-		if _, err := comm.declaredDecodedLength(req); err == nil || !errors.Is(err, syscall.EOVERFLOW) {
+		if _, err := comm.declaredDecodedLength(req, comm.maxSinglePut()); err == nil || !errors.Is(err, syscall.EOVERFLOW) {
 			t.Fatalf("expected EOVERFLOW, got %v", err)
 		}
 	})
