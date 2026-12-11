@@ -480,6 +480,19 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
     -   **Type:** Integer (bytes)
     -   **Default:** `1073741824` (1 GiB)
     -   **Valid range:** `1` to `5497558138880` (5 TiB)
+    -   **Per-surface effective maximum:**
+
+        | Surface | Effective maximum | Notes |
+        | --- | --- | --- |
+        | Native TCP/QUIC upload | `max_object_size` | Streamed; server metadata check rejects above the limit. |
+        | Server metadata/list validation | `max_object_size` | Peer lists are decoded against the same limit. |
+        | S3 single PUT | `min(max_object_size, 5 GiB)` | Above the ceiling returns `EntityTooLarge`; use multipart. |
+        | S3 multipart part | `min(max_object_size, 5 GiB)` | Oversized parts are refused, never truncated. |
+        | S3 assembled object | `max_object_size` | Checked before hashing or storing. |
+        | Raw / S3 blob store | `max_object_size` | Backend rejects above the limit; raw also guards its int64 offset. |
+        | Volume / adaptive packaging | `max_object_size` | `volume_size`/`adaptive_threshold` choose layout, not the object cap. |
+        | Client pre-check | `max_object_size` | Only for clients running this version; older clients still cap at 1 GiB. |
+        | FUSE (`momofs`) | 1 GiB default | Separate `momofs.WithMaxObjectSize`; memory-bound until #1414. |
 
 -   **`gc_interval`**
     -   **Description:** The interval in seconds between CAS garbage collection sweeps. The GC removes orphaned blobs (refcount=0) and expired tombstones.
