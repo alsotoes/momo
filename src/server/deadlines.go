@@ -16,6 +16,7 @@ const (
 	defaultMetadataDeadline         = 60 * time.Second
 	defaultPropagationTimeout       = 11 * time.Second
 	defaultMaxConcurrentConnections = 1000
+	defaultHomeostasisInterval      = 10 * time.Second
 )
 
 // handshakeTimeout returns the configured handshake deadline or the default.
@@ -40,6 +41,14 @@ func propagationTimeout(cfg common.Configuration) time.Duration {
 		return time.Duration(cfg.Coordination.PropagationTimeout) * time.Second
 	}
 	return defaultPropagationTimeout
+}
+
+// homeostasisInterval returns how often admission samples host pressure.
+func homeostasisInterval(cfg common.Configuration) time.Duration {
+	if cfg.Server.HomeostasisIntervalSeconds > 0 {
+		return time.Duration(cfg.Server.HomeostasisIntervalSeconds) * time.Second
+	}
+	return defaultHomeostasisInterval
 }
 
 // maxConcurrentConnections bounds simultaneous replication connections.

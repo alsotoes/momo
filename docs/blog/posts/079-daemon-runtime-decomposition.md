@@ -15,7 +15,7 @@ artifacts:
   - {type: spec, path: openspec/changes/daemon-runtime-decomposition}
   - {type: adr, path: docs/adr/0095-daemon-runtime-decomposition.md}
   - {type: issue, id: "1395"}
-related: ["067-the-controller-that-left-node-zero", "068-mode-changes-from-any-node"]
+related: ["067-the-controller-that-left-node-zero", "068-mode-changes-from-any-node", "080-the-knobs-you-cannot-turn"]
 difficulty: "advanced"
 pattern: "complexity-gate-unblock"
 teaches:

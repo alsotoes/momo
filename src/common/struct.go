@@ -499,6 +499,9 @@ type ConfigurationServer struct {
 	// MaxConcurrentConnections bounds simultaneous replication connections
 	// accepted by the propagation server. Default 1000.
 	MaxConcurrentConnections int
+	// HomeostasisIntervalSeconds is how often the admission controller samples
+	// host CPU/memory pressure, in seconds. Default 10.
+	HomeostasisIntervalSeconds int
 }
 
 // ConfigurationCoordination controls lease-based election of coordination roles
@@ -553,6 +556,20 @@ type ConfigurationRebalance struct {
 	MaxShedPerCycle int
 	// MaxBandwidthMbps caps rebalance traffic; 0 means unlimited.
 	MaxBandwidthMbps float64
+	// PeerDiskSaturatedPercent marks a destination peer as saturated for target
+	// selection. Default 95.
+	PeerDiskSaturatedPercent float64
+	// PeerInflightSaturated marks a destination peer as saturated above this
+	// in-flight request count. Default 1000.
+	PeerInflightSaturated int
+	// DomainProbeScanCap bounds how many blobs one failure-domain pass probes.
+	// Default 64.
+	DomainProbeScanCap int
+	// DomainProbeConcurrency bounds in-flight blob-presence probes per blob.
+	// Default 8.
+	DomainProbeConcurrency int
+	// DomainCycleBudgetSeconds caps one failure-domain pass. Default 10.
+	DomainCycleBudgetSeconds int
 }
 
 // Permission represents a S3/bucket operation permission.

@@ -55,7 +55,7 @@ func startRebalanceLoop(ctx context.Context, cs *storage.CASStore, pusher rebala
 	if rc.MaxBandwidthMbps <= 0 {
 		log.Printf("AUDIT: rebalance is enabled with unlimited bandwidth (max_bandwidth_mbps=0); set a cap so shedding cannot starve foreground traffic")
 	}
-	runner := &rebalanceRunner{store: cs, pusher: pusher, cmap: cmap, self: self, rf: rf, cfg: rc}
+	runner := newRebalanceRunner(cs, pusher, cmap, self, rf, rc)
 	go runner.run(ctx, time.Duration(rc.Interval)*time.Second)
 	log.Printf("R11: stigmergic rebalance enabled (interval=%ds, high=%.0f%%, low=%.0f%%)", rc.Interval, rc.DiskHighWater, rc.DiskLowWater)
 }
@@ -71,6 +71,22 @@ type rebalanceRunner struct {
 	self   int
 	rf     int
 	cfg    common.ConfigurationRebalance
+
+	// Domain-pass tuning, copied from config at construction so tests can
+	// shrink bounds without touching package state.
+	domainScanCap int
+	domainProbe   int
+	domainBudget  time.Duration
+}
+
+// newRebalanceRunner copies the configured domain-pass bounds into the runner.
+func newRebalanceRunner(store *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self, rf int, rc common.ConfigurationRebalance) *rebalanceRunner {
+	return &rebalanceRunner{
+		store: store, pusher: pusher, cmap: cmap, self: self, rf: rf, cfg: rc,
+		domainScanCap: rc.DomainProbeScanCap,
+		domainProbe:   rc.DomainProbeConcurrency,
+		domainBudget:  time.Duration(rc.DomainCycleBudgetSeconds) * time.Second,
+	}
 }
 
 // run is the ticker loop, separated so tests can use a short period.
@@ -129,7 +145,7 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 		if moved >= rc.MaxShedPerCycle || usedPct <= rc.DiskLowWater {
 			break
 		}
-		target, ok := pickShedTarget(cmap, blob.Hash, self, rf)
+		target, ok := pickShedTarget(cmap, blob.Hash, self, rf, rc)
 		if !ok {
 			continue
 		}
@@ -262,12 +278,12 @@ const (
 )
 
 // peerLoadTier classifies a peer for target selection.
-func peerLoadTier(id int32) (tier int, disk uint8, inflight uint32) {
+func peerLoadTier(id int32, rc common.ConfigurationRebalance) (tier int, disk uint8, inflight uint32) {
 	load, ok := currentPeerLoad(id)
 	if !ok {
 		return loadTierUnknown, 255, 0
 	}
-	if load.DiskUsedPercent >= 95 || load.InflightRequests >= 1000 {
+	if float64(load.DiskUsedPercent) >= rc.PeerDiskSaturatedPercent || int(load.InflightRequests) >= rc.PeerInflightSaturated {
 		return loadTierSaturated, load.DiskUsedPercent, load.InflightRequests
 	}
 	return loadTierHealthy, load.DiskUsedPercent, load.InflightRequests
@@ -276,7 +292,7 @@ func peerLoadTier(id int32) (tier int, disk uint8, inflight uint32) {
 // pickShedTarget returns the least-loaded peer in the blob's placement that is
 // not this node. Load awareness is best-effort: with no reports, the first
 // eligible peer is used as before.
-func pickShedTarget(cmap *common.ClusterMap, hash string, self int, rf int) (int, bool) {
+func pickShedTarget(cmap *common.ClusterMap, hash string, self int, rf int, rc common.ConfigurationRebalance) (int, bool) {
 	placement, err := cmap.Placement(hash, rf)
 	if err != nil {
 		return 0, false
@@ -288,7 +304,7 @@ func pickShedTarget(cmap *common.ClusterMap, hash string, self int, rf int) (int
 		if node.ID == self {
 			continue
 		}
-		tier, disk, inflight := peerLoadTier(int32(node.ID))
+		tier, disk, inflight := peerLoadTier(int32(node.ID), rc)
 		if !found || tier < bestTier ||
 			(tier == bestTier && disk < bestDisk) ||
 			(tier == bestTier && disk == bestDisk && inflight < bestInflight) {
@@ -299,20 +315,6 @@ func pickShedTarget(cmap *common.ClusterMap, hash string, self int, rf int) (int
 	return bestID, found
 }
 
-// domainProbeScanCap bounds how many blobs one domain pass probes. Probing is
-// O(placement) round trips per blob and the pass runs every rebalance interval.
-// shortcut: fixed scan cap; make it configurable if clusters grow large.
-const domainProbeScanCap = 64
-
-// domainProbeConcurrency bounds in-flight presence probes per blob, and
-// domainCycleBudget caps a whole domain pass. Without both, a large or slow
-// cluster would serialize `nodes × probeTimeout` per blob while holding the
-// rebalance lock — minutes of stalled shedding and join migration (#1386).
-// A var so tests can shrink the budget.
-var domainCycleBudget = 10 * time.Second
-
-const domainProbeConcurrency = 8
-
 // domainSpreadCycle migrates local replicas that share a failure domain with
 // another live replica of the same blob (#1260). It only moves this node's own
 // copy onto an empty peer in a different domain, so the replica count never
@@ -322,13 +324,13 @@ func (r *rebalanceRunner) domainSpreadCycle(ctx context.Context) (int, error) {
 	if r.rf <= 1 || !domainsConfigured(r.cmap) || blobProbe() == nil {
 		return 0, nil
 	}
-	blobs, err := r.store.ListBlobsLimited(domainProbeScanCap)
+	blobs, err := r.store.ListBlobsLimited(r.domainScanCap)
 	if err != nil {
 		return 0, err
 	}
 	// One deadline for the whole pass: when it expires the remaining probes
 	// fail fast and the pass stops instead of stalling the rebalance lock.
-	ctx, cancel := context.WithTimeout(ctx, domainCycleBudget)
+	ctx, cancel := context.WithTimeout(ctx, r.domainBudget)
 	defer cancel()
 	moved := 0
 	for _, blob := range blobs {
@@ -368,7 +370,7 @@ func (r *rebalanceRunner) migrateDuplicateDomain(ctx context.Context, hash strin
 	if sameDomain < 2 {
 		return false
 	}
-	target, targetDomain, ok := pickDifferentDomainTarget(r.cmap, holders, selfDomain)
+	target, targetDomain, ok := pickDifferentDomainTarget(r.cmap, holders, selfDomain, r.cfg)
 	if !ok {
 		return false
 	}
@@ -397,7 +399,7 @@ func (r *rebalanceRunner) liveHolders(ctx context.Context, hash string) (map[int
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var failed atomic.Bool
-	sem := make(chan struct{}, domainProbeConcurrency)
+	sem := make(chan struct{}, r.domainProbe)
 
 	for _, n := range r.cmap.Nodes {
 		if n == nil || n.Weight <= 0 || n.ID == r.self {
@@ -438,7 +440,7 @@ func (r *rebalanceRunner) liveHolders(ctx context.Context, hash string) (map[int
 
 // pickDifferentDomainTarget returns a node in a domain other than concentrated
 // that does not already hold the blob, preferring a healthy peer.
-func pickDifferentDomainTarget(cmap *common.ClusterMap, holders map[int]bool, concentrated string) (int, string, bool) {
+func pickDifferentDomainTarget(cmap *common.ClusterMap, holders map[int]bool, concentrated string, rc common.ConfigurationRebalance) (int, string, bool) {
 	bestID, bestDomain := 0, ""
 	bestTier, bestDisk, bestInflight := loadTierSaturated+1, uint8(255), ^uint32(0)
 	found := false
@@ -446,7 +448,7 @@ func pickDifferentDomainTarget(cmap *common.ClusterMap, holders map[int]bool, co
 		if n == nil || n.Weight <= 0 || n.Domain == concentrated || holders[n.ID] {
 			continue
 		}
-		tier, disk, inflight := peerLoadTier(int32(n.ID))
+		tier, disk, inflight := peerLoadTier(int32(n.ID), rc)
 		if !found || tier < bestTier ||
 			(tier == bestTier && disk < bestDisk) ||
 			(tier == bestTier && disk == bestDisk && inflight < bestInflight) {

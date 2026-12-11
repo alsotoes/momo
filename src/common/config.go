@@ -359,15 +359,25 @@ const (
 	defaultRebalanceHigh     = 85.0
 	defaultRebalanceLow      = 70.0
 	defaultRebalanceMaxShed  = 64
+	defaultPeerDiskSaturated = 95.0
+	defaultPeerInflightSat   = 1000
+	defaultDomainScanCap     = 64
+	defaultDomainConcurrency = 8
+	defaultDomainBudgetSecs  = 10
 )
 
 func defaultRebalanceConfig() ConfigurationRebalance {
 	return ConfigurationRebalance{
-		Enabled:         false,
-		Interval:        defaultRebalanceInterval,
-		DiskHighWater:   defaultRebalanceHigh,
-		DiskLowWater:    defaultRebalanceLow,
-		MaxShedPerCycle: defaultRebalanceMaxShed,
+		Enabled:                  false,
+		Interval:                 defaultRebalanceInterval,
+		DiskHighWater:            defaultRebalanceHigh,
+		DiskLowWater:             defaultRebalanceLow,
+		MaxShedPerCycle:          defaultRebalanceMaxShed,
+		PeerDiskSaturatedPercent: defaultPeerDiskSaturated,
+		PeerInflightSaturated:    defaultPeerInflightSat,
+		DomainProbeScanCap:       defaultDomainScanCap,
+		DomainProbeConcurrency:   defaultDomainConcurrency,
+		DomainCycleBudgetSeconds: defaultDomainBudgetSecs,
 	}
 }
 
@@ -399,6 +409,11 @@ func loadRebalanceConfig(section *ini.Section) (ConfigurationRebalance, error) {
 	rc.DiskLowWater = section.Key("disk_low_water").MustFloat64(defaultRebalanceLow)
 	rc.MaxShedPerCycle = section.Key("max_shed_per_cycle").MustInt(defaultRebalanceMaxShed)
 	rc.MaxBandwidthMbps = section.Key("max_bandwidth_mbps").MustFloat64(0)
+	rc.PeerDiskSaturatedPercent = section.Key("peer_disk_saturated").MustFloat64(defaultPeerDiskSaturated)
+	rc.PeerInflightSaturated = section.Key("peer_inflight_saturated").MustInt(defaultPeerInflightSat)
+	rc.DomainProbeScanCap = section.Key("domain_probe_scan_cap").MustInt(defaultDomainScanCap)
+	rc.DomainProbeConcurrency = section.Key("domain_probe_concurrency").MustInt(defaultDomainConcurrency)
+	rc.DomainCycleBudgetSeconds = section.Key("domain_cycle_budget_seconds").MustInt(defaultDomainBudgetSecs)
 
 	if rc.Interval <= 0 {
 		return ConfigurationRebalance{}, fmt.Errorf("'interval' must be > 0: %w", syscall.EINVAL)
@@ -414,6 +429,12 @@ func loadRebalanceConfig(section *ini.Section) (ConfigurationRebalance, error) {
 	}
 	if rc.MaxBandwidthMbps < 0 {
 		return ConfigurationRebalance{}, fmt.Errorf("'max_bandwidth_mbps' must be >= 0: %w", syscall.EINVAL)
+	}
+	if rc.PeerDiskSaturatedPercent <= 0 || rc.PeerDiskSaturatedPercent > 100 {
+		return ConfigurationRebalance{}, fmt.Errorf("'peer_disk_saturated' must be in (0, 100]: %w", syscall.EINVAL)
+	}
+	if rc.PeerInflightSaturated <= 0 || rc.DomainProbeScanCap <= 0 || rc.DomainProbeConcurrency <= 0 || rc.DomainCycleBudgetSeconds <= 0 {
+		return ConfigurationRebalance{}, fmt.Errorf("'peer_inflight_saturated', 'domain_probe_scan_cap', 'domain_probe_concurrency' and 'domain_cycle_budget_seconds' must be positive: %w", syscall.EINVAL)
 	}
 	return rc, nil
 }
@@ -439,9 +460,10 @@ func loadCoordinationConfig(section *ini.Section) (ConfigurationCoordination, er
 // defaultServerConfig returns the historical hardcoded values (#1149).
 func defaultServerConfig() ConfigurationServer {
 	return ConfigurationServer{
-		HandshakeTimeout:         10,
-		MetadataDeadline:         60,
-		MaxConcurrentConnections: 1000,
+		HandshakeTimeout:           10,
+		MetadataDeadline:           60,
+		MaxConcurrentConnections:   1000,
+		HomeostasisIntervalSeconds: 10,
 	}
 }
 
@@ -457,8 +479,11 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	if v, err := section.Key("max_concurrent_connections").Int(); err == nil {
 		cfg.MaxConcurrentConnections = v
 	}
-	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 {
-		return ConfigurationServer{}, fmt.Errorf("handshake_timeout, metadata_deadline and max_concurrent_connections must be positive: %w", syscall.EINVAL)
+	if v, err := section.Key("homeostasis_interval").Int(); err == nil {
+		cfg.HomeostasisIntervalSeconds = v
+	}
+	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 || cfg.HomeostasisIntervalSeconds <= 0 {
+		return ConfigurationServer{}, fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections and homeostasis_interval must be positive: %w", syscall.EINVAL)
 	}
 	return cfg, nil
 }

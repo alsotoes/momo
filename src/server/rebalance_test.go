@@ -156,11 +156,11 @@ func TestStartRebalanceLoop_Disabled(t *testing.T) {
 
 func TestPickShedTarget(t *testing.T) {
 	cmap := testCmap(t)
-	target, ok := pickShedTarget(cmap, "some-hash", 0, 2)
+	target, ok := pickShedTarget(cmap, "some-hash", 0, 2, defaultTestRebalanceCfg())
 	if !ok || target != 1 {
 		t.Fatalf("expected peer 1, got %d ok=%v", target, ok)
 	}
-	if _, ok := pickShedTarget(cmap, "some-hash", 0, 1); ok {
+	if _, ok := pickShedTarget(cmap, "some-hash", 0, 1, defaultTestRebalanceCfg()); ok {
 		t.Fatal("rf=1 has no peer to shed to")
 	}
 }
@@ -198,7 +198,7 @@ func TestStartRebalanceLoop_EnabledLogsAndRuns(t *testing.T) {
 }
 
 func TestPickShedTargetInvalidMap(t *testing.T) {
-	if _, ok := pickShedTarget(&common.ClusterMap{}, "hash", 0, 2); ok {
+	if _, ok := pickShedTarget(&common.ClusterMap{}, "hash", 0, 2, defaultTestRebalanceCfg()); ok {
 		t.Fatal("empty cluster map must yield no target")
 	}
 }
@@ -691,5 +691,18 @@ func TestLoadSamplerWithoutDiskStats(t *testing.T) {
 	load := sampler()
 	if load.DiskUsedPercent != 0 {
 		t.Fatalf("no disk stats must report 0, got %d", load.DiskUsedPercent)
+	}
+}
+
+// defaultTestRebalanceCfg mirrors the production defaults for unit tests that
+// exercise pickShedTarget without a full configuration.
+func defaultTestRebalanceCfg() common.ConfigurationRebalance {
+	return common.ConfigurationRebalance{
+		MaxShedPerCycle:          64,
+		PeerDiskSaturatedPercent: 95,
+		PeerInflightSaturated:    1000,
+		DomainProbeScanCap:       64,
+		DomainProbeConcurrency:   8,
+		DomainCycleBudgetSeconds: 10,
 	}
 }

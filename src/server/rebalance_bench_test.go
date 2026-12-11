@@ -66,7 +66,7 @@ func BenchmarkPickShedTarget(b *testing.B) {
 	_, cmap := benchRebalanceStore(b, 1)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, ok := pickShedTarget(cmap, fmt.Sprintf("hash-%d", i), 0, 2); !ok {
+		if _, ok := pickShedTarget(cmap, fmt.Sprintf("hash-%d", i), 0, 2, defaultTestRebalanceCfg()); !ok {
 			b.Fatal("no target")
 		}
 	}
