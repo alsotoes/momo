@@ -14,7 +14,7 @@ artifacts:
   - {type: spec, path: openspec/changes/homeostasis-thresholds-v1}
   - {type: adr, path: docs/adr/0119-homeostasis-thresholds-v1.md}
   - {type: issue, id: "1417"}
-related: ["083-one-limit-everywhere"]
+related: ["083-one-limit-everywhere", "085-a-deadline-that-scales-with-the-object"]
 difficulty: "intermediate"
 pattern: "config-with-defaults"
 teaches:

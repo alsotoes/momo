@@ -256,13 +256,18 @@ This section controls the behavior of the decentralized polymorphic system and t
 | `homeostasis_critical_water` | `90` (%) | CPU or memory percentage above which the admission limit drops to `homeostasis_critical_limit`. Must be greater than the moderate water mark and at most 100. |
 | `homeostasis_moderate_limit` | `50` (%) | Admission limit as a percentage of the probed connection capacity while above the moderate water mark. |
 | `homeostasis_critical_limit` | `25` (%) | Admission limit as a percentage of capacity while above the critical water mark. Must be at most the moderate limit. |
+| `replication_forward_timeout` | `30` (s) | Base deadline for replication forwarders to finish and ACK before the upload is reported failed. Raise for slow peers or large objects; absent keeps the historical 30 s. |
+| `replication_forward_min_rate` | `10` (MiB/s) | Sizes the forwarding deadline by object size: `timeout + size / rate`, capped by `replication_forward_max_timeout`. `0` disables size scaling. |
+| `replication_forward_max_timeout` | `600` (s) | Upper bound on the size-scaled forwarding deadline. Must be at least the base timeout. |
 | `dial_timeout` | `10` (s) | Outbound TCP dial timeout for peer and replication connections. Raise for high-latency WAN links; lower to fail over faster. |
 | `idle_timeout` | `30` (s) | Rolling idle timeout on outbound connections. Lower detects dead peers sooner; raise for long quiet streams. |
 
 Zero or absent values keep the historical defaults, so an existing config is
 unchanged. The watermarks are ordered (`0 < moderate < critical <= 100`) and
 the limits must satisfy `0 < critical_limit <= moderate_limit <= 100`; an
-invalid combination fails at load.
+invalid combination fails at load. The replication forwarding deadline is
+`max(base, base + size/min_rate)` capped by `max_timeout`; defaults keep small
+objects at 30 s and let a 1 GiB object wait about 132 s.
 
 ### [coordination] — Metrics-Controller Election (optional, #1144)
 
