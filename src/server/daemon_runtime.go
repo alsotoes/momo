@@ -265,11 +265,7 @@ func (rt *daemonRuntime) reloadFn(ctx context.Context) func() error {
 // controller. It returns false when the daemon must stop silently (OPRF init).
 func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	// ⚡ Bolt: Pre-build the ClusterMap during boot to avoid per-request allocations.
-	nodes := make([]*common.Node, len(rt.daemons))
-	for i, d := range rt.daemons {
-		nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
-	}
-	rt.cmap = &common.ClusterMap{Nodes: nodes}
+	rt.cmap = common.NewClusterMap(rt.daemons)
 
 	if rt.cfg.P2P.Enabled {
 		rt.scatterGather, rt.leaseManager, rt.oprfProvider = bootstrapP2P(ctx, rt.cfg, rt.serverId, rt.daemons, rt.store, rt.rebuildSrc, newLoadSampler(rt.store, rt.metrics))

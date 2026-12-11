@@ -124,11 +124,7 @@ func (d *DaemonRebuildSource) Push(ctx context.Context, hash string, targetID in
 // NewDaemonRebuildSource creates a RebuildSource backed by the daemon's
 // CRUSH placement and peer transport.
 func NewDaemonRebuildSource(serverID int, daemons []*common.Daemon, cfg common.Configuration, replicationFactor int) *DaemonRebuildSource {
-	nodes := make([]*common.Node, len(daemons))
-	for i, d := range daemons {
-		nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
-	}
-	cmap := &common.ClusterMap{Nodes: nodes}
+	cmap := common.NewClusterMap(daemons)
 
 	// Pre-derive peer tokens for each daemon (used for P2P handshake)
 	peerTokens := make(map[int]string)

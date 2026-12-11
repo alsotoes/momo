@@ -37,10 +37,8 @@ func wireVersionReplication(ctx context.Context, cfg common.Configuration, daemo
 		return nil
 	}
 	ids := make([]int32, len(daemons))
-	nodes := make([]*common.Node, len(daemons))
-	for i, d := range daemons {
+	for i := range daemons {
 		ids[i] = int32(i)
-		nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
 	}
 	mFactor := cfg.Momofs.MetadataReplication
 	if mFactor <= 0 {
@@ -51,7 +49,7 @@ func wireVersionReplication(ctx context.Context, cfg common.Configuration, daemo
 	// write or delete; 0 keeps the strict-majority default (#1323).
 	provider.SetWriteQuorum(cfg.Momofs.MetadataQuorum)
 	gossip.SetMetadataRPCProvider(provider)
-	installVersionReplication(ctx, cs, &common.ClusterMap{Nodes: nodes}, provider, self, cfg.Global.ReplicationFactor)
+	installVersionReplication(ctx, cs, common.NewClusterMap(daemons), provider, self, cfg.Global.ReplicationFactor)
 	installQuorumMetadataPublish(cfg, provider, mFactor)
 	installMetadataDeletePropagation(cs, provider, cfg.Momofs.Enabled && mFactor > 1)
 	installMetadataResolver(cs, provider, cfg.Momofs.Enabled && mFactor > 1)

@@ -364,6 +364,7 @@ const (
 	defaultDomainScanCap     = 64
 	defaultDomainConcurrency = 8
 	defaultDomainBudgetSecs  = 10
+	defaultPlacementScanCap  = 64
 )
 
 func defaultRebalanceConfig() ConfigurationRebalance {
@@ -378,6 +379,7 @@ func defaultRebalanceConfig() ConfigurationRebalance {
 		DomainProbeScanCap:       defaultDomainScanCap,
 		DomainProbeConcurrency:   defaultDomainConcurrency,
 		DomainCycleBudgetSeconds: defaultDomainBudgetSecs,
+		PlacementScanCap:         defaultPlacementScanCap,
 	}
 }
 
@@ -414,6 +416,8 @@ func loadRebalanceConfig(section *ini.Section) (ConfigurationRebalance, error) {
 	rc.DomainProbeScanCap = section.Key("domain_probe_scan_cap").MustInt(defaultDomainScanCap)
 	rc.DomainProbeConcurrency = section.Key("domain_probe_concurrency").MustInt(defaultDomainConcurrency)
 	rc.DomainCycleBudgetSeconds = section.Key("domain_cycle_budget_seconds").MustInt(defaultDomainBudgetSecs)
+	rc.PlacementScanCap = section.Key("placement_scan_cap").MustInt(defaultPlacementScanCap)
+	rc.DryRun = section.Key("dry_run").MustBool(false)
 
 	if rc.Interval <= 0 {
 		return ConfigurationRebalance{}, fmt.Errorf("'interval' must be > 0: %w", syscall.EINVAL)
@@ -433,8 +437,8 @@ func loadRebalanceConfig(section *ini.Section) (ConfigurationRebalance, error) {
 	if rc.PeerDiskSaturatedPercent <= 0 || rc.PeerDiskSaturatedPercent > 100 {
 		return ConfigurationRebalance{}, fmt.Errorf("'peer_disk_saturated' must be in (0, 100]: %w", syscall.EINVAL)
 	}
-	if rc.PeerInflightSaturated <= 0 || rc.DomainProbeScanCap <= 0 || rc.DomainProbeConcurrency <= 0 || rc.DomainCycleBudgetSeconds <= 0 {
-		return ConfigurationRebalance{}, fmt.Errorf("'peer_inflight_saturated', 'domain_probe_scan_cap', 'domain_probe_concurrency' and 'domain_cycle_budget_seconds' must be positive: %w", syscall.EINVAL)
+	if rc.PeerInflightSaturated <= 0 || rc.DomainProbeScanCap <= 0 || rc.DomainProbeConcurrency <= 0 || rc.DomainCycleBudgetSeconds <= 0 || rc.PlacementScanCap <= 0 {
+		return ConfigurationRebalance{}, fmt.Errorf("'peer_inflight_saturated', 'domain_probe_scan_cap', 'domain_probe_concurrency', 'domain_cycle_budget_seconds' and 'placement_scan_cap' must be positive: %w", syscall.EINVAL)
 	}
 	return rc, nil
 }
@@ -1554,6 +1558,13 @@ func loadDaemons(cfg *ini.File) ([]*Daemon, error) {
 		// unclassified and shares the default failure domain with every other
 		// unclassified node.
 		d.FailureDomain = section.Key("failure_domain").String()
+
+		// weight is optional (R11): heavier nodes own proportionally more data.
+		d.Weight = section.Key("weight").MustInt(1)
+		if d.Weight < 1 {
+			return nil, fmt.Errorf("invalid 'weight' %d in section [%s]: must be >= 1: %w", d.Weight, sectionName, syscall.EINVAL)
+		}
+		d.Drain = section.Key("drain").MustBool(false)
 
 		if key, err := section.GetKey("metrics_port"); err == nil {
 			v, e := key.Int()

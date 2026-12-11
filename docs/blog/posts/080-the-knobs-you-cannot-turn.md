@@ -16,7 +16,7 @@ artifacts:
   - {type: spec, path: openspec/changes/unfreeze-config-v1}
   - {type: adr, path: docs/adr/0118-unfreeze-config-v1.md}
   - {type: issue, id: "1406"}
-related: ["079-daemon-runtime-decomposition"]
+related: ["079-daemon-runtime-decomposition", "081-capacity-is-not-a-constant"]
 difficulty: "intermediate"
 pattern: "config-with-defaults"
 teaches:
