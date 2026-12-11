@@ -4268,7 +4268,7 @@ func (m *S3Communicator) spoolPart(req *http.Request, path string) (etag string,
 	if p := m.maxPart(); p < limit {
 		limit = p
 	}
-	written, werr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(req.Body, limit))
+	written, werr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(req.Body, limit+1))
 	if werr != nil {
 		return "", 0, m.answerPartFailure(http.StatusInternalServerError, "InternalError", "Failed to read part body.", fmt.Errorf("upload part read body: %w", werr))
 	}
