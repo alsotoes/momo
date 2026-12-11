@@ -79,3 +79,14 @@ The micro-benchmarks demonstrate the performance of the WRH + SHA-256 design:
 > **Note:** The micro-benchmarks above (`BenchmarkCrushOriginal`/`BenchmarkCrushOptimized` in `src/common/bench_crush_test.go`) measure the pre-#647 scoring path (full-uint64 `/MaxUint64` normalization); the shipping `Placement` uses the 52-bit mantissa fold in `hashToScoreValue` (`src/common/crush.go`), so benchmark figures are indicative of the allocation profile rather than an exact measurement of the shipping placement path.
 
 By stripping out Ceph's heavy hierarchical backtrack recursion, Momo's `CRUSH-lite` executes in sub-microsecond time with minimal GC pressure, guaranteeing predictable latencies during intensive S3 gateway streams.
+
+---
+
+## 5. Convergence path beyond CRUSH-lite
+
+A hierarchical, Ceph-style CRUSH mode is analyzed separately in
+[`CRUSH_CONVERGENCE.md`](CRUSH_CONVERGENCE.md). Summary: keep this flat WRH as
+the default; add hierarchical failure-domain paths and a placement
+fingerprint/epoch first; make a full CRUSH tree an opt-in, fingerprint-pinned
+mode only for deployments that need rule-driven multi-level placement.
+Do not import the RADOS placement-group model.

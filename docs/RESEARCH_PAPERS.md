@@ -8,7 +8,7 @@ Momo is a Go distributed object storage system. The current code and docs point 
 
 | Momo area | Code and docs | Research themes |
 |---|---|---|
-| Algorithmic object placement | `src/common/crush.go`, `docs/REFERENCE/CRUSH.md` | CRUSH, rendezvous hashing, consistent hashing, decentralized placement |
+| Algorithmic object placement | `src/common/crush.go`, `docs/REFERENCE/CRUSH.md`, `docs/REFERENCE/CRUSH_CONVERGENCE.md` | CRUSH, rendezvous hashing, consistent hashing, decentralized placement |
 | Object storage engine | `src/storage/`, `docs/ARCHITECTURE.md`, `docs/momofs/CURRENT_ARCHITECTURE.md` | Content-addressable storage, deduplication, local storage backend design |
 | Replication modes | `src/server/replication.go`, `src/client/client.go`, `docs/REFERENCE/REPLICATION_STRATEGIES.md` | Chain replication, fan-out replication, quorum and consistency trade-offs |
 | Adaptive replication | `src/metrics/`, `docs/REFERENCE/POLYMORPHIC_SYSTEM.md` | Self-adaptive systems, autonomic control loops, runtime reconfiguration |
