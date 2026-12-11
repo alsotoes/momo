@@ -16,7 +16,7 @@ artifacts:
   - {type: spec, path: openspec/changes/capacity-aware-placement}
   - {type: adr, path: docs/adr/0099-capacity-aware-placement.md}
   - {type: issue, id: "1409"}
-related: ["080-the-knobs-you-cannot-turn"]
+related: ["080-the-knobs-you-cannot-turn", "082-timeouts-are-not-universal"]
 difficulty: "advanced"
 pattern: "weighted-placement-and-drain"
 teaches:

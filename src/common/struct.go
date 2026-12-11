@@ -509,6 +509,12 @@ type ConfigurationServer struct {
 	// HomeostasisIntervalSeconds is how often the admission controller samples
 	// host CPU/memory pressure, in seconds. Default 10.
 	HomeostasisIntervalSeconds int
+	// DialTimeoutSeconds is the outbound TCP dial timeout, in seconds.
+	// Default 10.
+	DialTimeoutSeconds int
+	// IdleTimeoutSeconds is the rolling idle timeout applied to outbound
+	// connections, in seconds. Default 30.
+	IdleTimeoutSeconds int
 }
 
 // ConfigurationCoordination controls lease-based election of coordination roles

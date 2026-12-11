@@ -81,7 +81,7 @@ func (f *ProtocolFactory) NewCommunicator(conn net.Conn) (Communicator, error) {
 func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 	switch f.cfg.Global.Protocol {
 	case "momo-tcp", "s3-tcp":
-		conn, err := common.DialSocket(address)
+		conn, err := common.DialSocketWithContextAndTimeouts(context.Background(), address, f.cfg.DialTimeout(), f.cfg.IdleTimeout())
 		if err != nil {
 			return nil, err
 		}
