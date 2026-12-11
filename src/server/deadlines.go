@@ -77,8 +77,8 @@ func replicationForwardDeadline(cfg common.Configuration, size int64) time.Durat
 	}
 	per := time.Duration(float64(size) / (float64(rateMiB) * float64(common.MiB)) * float64(time.Second))
 	deadline := base + per
-	if max := time.Duration(cfg.Server.ReplicationForwardMaxTimeoutSeconds) * time.Second; max > 0 && deadline > max {
-		deadline = max
+	if capDeadline := time.Duration(cfg.Server.ReplicationForwardMaxTimeoutSeconds) * time.Second; capDeadline > 0 && deadline > capDeadline {
+		deadline = capDeadline
 	}
 	return deadline
 }
