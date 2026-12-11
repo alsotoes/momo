@@ -14,7 +14,7 @@ artifacts:
   - {type: spec, path: openspec/changes/p2p-timeouts-v1}
   - {type: adr, path: docs/adr/0124-p2p-timeouts-v1.md}
   - {type: issue, id: "1421"}
-related: ["085-a-deadline-that-scales-with-the-object"]
+related: ["085-a-deadline-that-scales-with-the-object", "087-cleanup-should-follow-its-own-policy"]
 difficulty: "intermediate"
 pattern: "config-with-defaults"
 teaches:
