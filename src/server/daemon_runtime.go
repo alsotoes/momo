@@ -296,7 +296,7 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	hostMetrics := &metrics.RealSystemMetrics{}
 	startConcurrencyHomeostasis(ctx, rt.concurrency, func() (float64, float64) {
 		return metrics.HostPressure(hostMetrics)
-	}, 10*time.Second)
+	}, homeostasisInterval(rt.cfg))
 	return true
 }
 

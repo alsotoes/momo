@@ -46,14 +46,9 @@ func domainRunner(t *testing.T, cmap *common.ClusterMap, max int) (*rebalanceRun
 	t.Helper()
 	store, hashes := rebalanceTestStore(t, 1)
 	p := &targetPusher{}
-	r := &rebalanceRunner{
-		store:  store,
-		pusher: p,
-		cmap:   cmap,
-		self:   0,
-		rf:     2,
-		cfg:    common.ConfigurationRebalance{MaxShedPerCycle: max},
-	}
+	cfg := defaultTestRebalanceCfg()
+	cfg.MaxShedPerCycle = max
+	r := newRebalanceRunner(store, p, cmap, 0, 2, cfg)
 	return r, p, &hashes[0]
 }
 
@@ -285,10 +280,6 @@ func TestDomainSpread_ProbesConcurrently(t *testing.T) {
 }
 
 func TestDomainSpread_CycleBudgetBoundsProbe(t *testing.T) {
-	old := domainCycleBudget
-	domainCycleBudget = 150 * time.Millisecond
-	t.Cleanup(func() { domainCycleBudget = old })
-
 	setBlobProbe(func(ctx context.Context, _ int32, _ string) (bool, error) {
 		<-ctx.Done() // block until the pass deadline fires
 		return false, ctx.Err()
@@ -296,6 +287,7 @@ func TestDomainSpread_CycleBudgetBoundsProbe(t *testing.T) {
 	t.Cleanup(func() { setBlobProbe(nil) })
 
 	r, p, hash := domainRunner(t, spreadCmap("a", "a", "b", "c"), 8)
+	r.domainBudget = 150 * time.Millisecond
 	start := time.Now()
 	moved, err := r.domainSpreadCycle(t.Context())
 	elapsed := time.Since(start)
@@ -309,7 +301,7 @@ func TestDomainSpread_CycleBudgetBoundsProbe(t *testing.T) {
 		t.Fatal("blob dropped when the probe budget expired")
 	}
 	if elapsed > 2*time.Second {
-		t.Fatalf("domain pass took %s, want bounded by ~%s", elapsed, domainCycleBudget)
+		t.Fatalf("domain pass took %s, want bounded by ~150ms", elapsed)
 	}
 }
 

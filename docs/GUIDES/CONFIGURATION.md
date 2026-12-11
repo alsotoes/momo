@@ -251,6 +251,7 @@ This section controls the behavior of the decentralized polymorphic system and t
 | `handshake_timeout` | `10` (s) | Deadline for the protocol handshake. Raise for very slow links or heavily loaded nodes. |
 | `metadata_deadline` | `60` (s) | Deadline for receiving object metadata after the handshake. Raise for very large metadata batches. |
 | `max_concurrent_connections` | `1000` | Simultaneous replication connections accepted by the propagation server. |
+| `homeostasis_interval` | `10` (s) | How often admission samples host CPU/memory to adjust the connection limit. Shorten for fast-moving load, lengthen to reduce sampling overhead. |
 
 Zero or absent values keep the historical defaults, so an existing config is
 unchanged.
@@ -568,6 +569,11 @@ back to a verified survivor. Single-node deployments never shed.
 -   **`max_shed_per_cycle`** — Upper bound on blobs moved per evaluation. Default: `64`.
 -   **Preconditions:** `enabled=true` is rejected at load time unless `[p2p] enabled=true`, `storage.degraded_read=true`, `replication_factor >= 2`, and at least two daemons are configured — a shed blob must stay readable through a survivor, and a single node has nowhere to shed.
 -   **`max_bandwidth_mbps`** — Cap on rebalance traffic in megabits per second, so shedding cannot starve foreground requests. `0` means unlimited; production deployments should set an explicit cap. Default: `0`.
+-   **`peer_disk_saturated`** — Used-disk percentage at which a destination peer is treated as saturated and avoided when a healthier replica exists. Default: `95`.
+-   **`peer_inflight_saturated`** — In-flight request count at which a destination peer is treated as saturated. Default: `1000`.
+-   **`domain_probe_scan_cap`** — Maximum blobs one failure-domain pass probes. Raise on very large nodes; each probe is a network round trip. Default: `64`.
+-   **`domain_probe_concurrency`** — In-flight presence probes per blob during a domain pass. Default: `8`.
+-   **`domain_cycle_budget_seconds`** — Wall-clock budget for one failure-domain pass; expiry makes the pass stop without acting on an unknown live set. Default: `10`.
 
 ### [coordination_failover] — Proactive Handoff (optional, #1148)
 

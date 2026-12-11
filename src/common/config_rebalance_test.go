@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/ini.v1"
 )
 
 // rebalanceClusterConfig is validConfig plus the cluster settings a shedding
@@ -47,6 +49,13 @@ func TestGetConfig_RebalanceDefaults(t *testing.T) {
 		cfg.Rebalance.MaxShedPerCycle != defaultRebalanceMaxShed {
 		t.Fatalf("unexpected defaults: %+v", cfg.Rebalance)
 	}
+	if cfg.Rebalance.PeerDiskSaturatedPercent != defaultPeerDiskSaturated ||
+		cfg.Rebalance.PeerInflightSaturated != defaultPeerInflightSat ||
+		cfg.Rebalance.DomainProbeScanCap != defaultDomainScanCap ||
+		cfg.Rebalance.DomainProbeConcurrency != defaultDomainConcurrency ||
+		cfg.Rebalance.DomainCycleBudgetSeconds != defaultDomainBudgetSecs {
+		t.Fatalf("unexpected tuning defaults: %+v", cfg.Rebalance)
+	}
 }
 
 func TestGetConfig_RebalanceExplicit(t *testing.T) {
@@ -54,7 +63,7 @@ func TestGetConfig_RebalanceExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}
-	want := ConfigurationRebalance{Enabled: true, Interval: 120, DiskHighWater: 90, DiskLowWater: 60, MaxShedPerCycle: 8, MaxBandwidthMbps: 50}
+	want := ConfigurationRebalance{Enabled: true, Interval: 120, DiskHighWater: 90, DiskLowWater: 60, MaxShedPerCycle: 8, MaxBandwidthMbps: 50, PeerDiskSaturatedPercent: 95, PeerInflightSaturated: 1000, DomainProbeScanCap: 64, DomainProbeConcurrency: 8, DomainCycleBudgetSeconds: 10}
 	if cfg.Rebalance != want {
 		t.Fatalf("got %+v want %+v", cfg.Rebalance, want)
 	}
@@ -135,5 +144,74 @@ func TestValidateRebalanceConfig(t *testing.T) {
 		if err := validateRebalanceConfig(cfg); err == nil {
 			t.Fatalf("%s must be rejected", name)
 		}
+	}
+}
+
+func rebalanceSection(t *testing.T, body string) *ini.Section {
+	t.Helper()
+	f := iniFile(t, "[rebalance]\n"+body)
+	sec, err := f.GetSection("rebalance")
+	if err != nil {
+		t.Fatalf("GetSection: %v", err)
+	}
+	return sec
+}
+
+func serverSection(t *testing.T, body string) *ini.Section {
+	t.Helper()
+	f := iniFile(t, "[server]\n"+body)
+	sec, err := f.GetSection("server")
+	if err != nil {
+		t.Fatalf("GetSection: %v", err)
+	}
+	return sec
+}
+
+func TestLoadRebalanceConfigTuningOverrides(t *testing.T) {
+	rc, err := loadRebalanceConfig(rebalanceSection(t, `
+enabled=true
+peer_disk_saturated=80
+peer_inflight_saturated=2500
+domain_probe_scan_cap=128
+domain_probe_concurrency=4
+domain_cycle_budget_seconds=30
+`))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if rc.PeerDiskSaturatedPercent != 80 || rc.PeerInflightSaturated != 2500 {
+		t.Fatalf("peer overrides: %+v", rc)
+	}
+	if rc.DomainProbeScanCap != 128 || rc.DomainProbeConcurrency != 4 || rc.DomainCycleBudgetSeconds != 30 {
+		t.Fatalf("domain overrides: %+v", rc)
+	}
+}
+
+func TestLoadRebalanceConfigRejectsInvalidTuning(t *testing.T) {
+	cases := []string{
+		"peer_disk_saturated=0\n",
+		"peer_disk_saturated=101\n",
+		"peer_inflight_saturated=0\n",
+		"domain_probe_scan_cap=0\n",
+		"domain_probe_concurrency=0\n",
+		"domain_cycle_budget_seconds=0\n",
+	}
+	for _, body := range cases {
+		if _, err := loadRebalanceConfig(rebalanceSection(t, body)); err == nil {
+			t.Fatalf("expected rejection for %q", body)
+		}
+	}
+}
+
+func TestLoadServerConfigHomeostasisInterval(t *testing.T) {
+	cfg, err := loadServerConfig(serverSection(t, "homeostasis_interval=3\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.HomeostasisIntervalSeconds != 3 {
+		t.Fatalf("interval = %d, want 3", cfg.HomeostasisIntervalSeconds)
+	}
+	if _, err := loadServerConfig(serverSection(t, "homeostasis_interval=0\n")); err == nil {
+		t.Fatal("zero homeostasis_interval must be rejected")
 	}
 }
