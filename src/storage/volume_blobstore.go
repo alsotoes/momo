@@ -259,11 +259,16 @@ func decodeContentHash(hash string) ([32]byte, error) {
 }
 
 // readVerifiedPayload reads the whole content stream and confirms it hashes to
-// the given content hash — the CAS write path's integrity gate.
-func readVerifiedPayload(hashBytes [32]byte, content io.Reader) ([]byte, error) {
-	payload, err := io.ReadAll(content)
+// the given content hash — the CAS write path's integrity gate. At most limit
+// bytes are buffered: a longer payload cannot fit in one volume, so it is
+// refused with syscall.ENOSPC instead of being read into memory.
+func readVerifiedPayload(hashBytes [32]byte, content io.Reader, limit int64) ([]byte, error) {
+	payload, err := io.ReadAll(io.LimitReader(content, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read payload: %w", err)
+	}
+	if int64(len(payload)) > limit {
+		return nil, fmt.Errorf("payload larger than volume size %d: %w", limit, syscall.ENOSPC)
 	}
 	sum := sha256.Sum256(payload)
 	if !bytesEqual(hashBytes[:], sum[:]) {
@@ -288,6 +293,13 @@ func needleCRC(hashBytes [32]byte, payload []byte) uint32 {
 // to a fresh volume first when the needle would not fit. It returns
 // syscall.ENOSPC when even a freshly sealed successor cannot fit the needle.
 func (vbs *VolumeBlobStore) reserveNeedleSlot(needleSize int64) (*VolumeFile, int64, error) {
+	// A needle larger than a whole volume never fits. Refuse it before rolling:
+	// sealing first would make the active volume read-only (no more deletes)
+	// and leave a new volume file behind on every such attempt.
+	if needleSize > vbs.volumeSize {
+		return nil, 0, fmt.Errorf("needle of %d bytes exceeds volume size %d: %w", needleSize, vbs.volumeSize, syscall.ENOSPC)
+	}
+
 	vbs.mu.RLock()
 	vf := vbs.activeVolume
 	vbs.mu.RUnlock()
@@ -342,7 +354,7 @@ func (vbs *VolumeBlobStore) PutBlob(hash string, content io.Reader) (err error) 
 		return err
 	}
 
-	payload, err := readVerifiedPayload(hashBytes, content)
+	payload, err := readVerifiedPayload(hashBytes, content, vbs.volumeSize)
 	if err != nil {
 		return err
 	}
