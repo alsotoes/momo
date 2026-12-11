@@ -86,7 +86,7 @@ By stripping out Ceph's heavy hierarchical backtrack recursion, Momo's `CRUSH-li
 
 A hierarchical, Ceph-style CRUSH mode is analyzed separately in
 [`CRUSH_CONVERGENCE.md`](CRUSH_CONVERGENCE.md). Summary: keep this flat WRH as
-the default; add hierarchical failure-domain paths and a placement
-fingerprint/epoch first; make a full CRUSH tree an opt-in, fingerprint-pinned
-mode only for deployments that need rule-driven multi-level placement.
-Do not import the RADOS placement-group model.
+the default; add a placement fingerprint/epoch first; make a full CRUSH tree
+an opt-in, fingerprint-pinned mode only for deployments that need
+rule-driven multi-level placement. Do not build an intermediate hierarchical
+mode by default, and do not import the RADOS placement-group model.

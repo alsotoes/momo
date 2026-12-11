@@ -12,14 +12,14 @@
 
 | Proposal | Verdict | Why |
 | --- | --- | --- |
-| Keep `CRUSH-lite` as the default | **Yes** | It already satisfies every core directive for small and medium clusters, with ~300 ns/op and zero allocations in the measured placement path. |
-| Add hierarchical failure-domain paths while staying flat hashing | **Yes, next** | Delivers multi-level isolation (region/zone/rack) with a small, testable change; no map epochs or rule engine. |
+| Keep `CRUSH-lite` — Momo's shipped high-performance flat WRH — as the default | **Yes** | It already satisfies every core directive for small and medium clusters, with ~300 ns/op and zero allocations in the measured placement path. |
+| Add a third, "hierarchical lite" mode between flat and full CRUSH | **No, not now** | It would be a new placement mode to maintain, test and version for a capability that only deep-tree deployments need — exactly the deployments the issue says should use full CRUSH. Keep two modes: lite or full CRUSH. |
 | Add an explicit placement map identity/epoch and mismatch detection | **Yes, mandatory before any placement change** | Without it, two nodes with different configs silently disagree about where data lives. This risk exists today and grows with any hierarchy. |
 | Add a full CRUSH tree/rule engine as an **optional** mode | **Later, only on measured need** | Useful beyond a scale/feature threshold, but it imports map epochs, rules, buckets, tunables, version compatibility, and a balancing story that Momo does not have. |
 | Replace `CRUSH-lite` with Ceph-style CRUSH semantics (PGs, acting/up sets, monitors, upmap) | **No** | Momo's replication is blob-oriented (chain/splay/primary-splay), not placement-group-oriented. Importing PG semantics would be an architectural rewrite, not a placement upgrade. |
 | Make placement pluggable | **Yes** | Already an explicit adaptive-systems goal ("placement algorithm → can add new algorithms"); a `PlacementStrategy` seam keeps the lite path untouched and lets full CRUSH live behind config. |
 
-**One-sentence recommendation:** build a hierarchical `CRUSH-lite` plus a placement-epoch guard now; reserve full CRUSH for deployments that demonstrably need rule-driven, multi-level placement, and implement only the replicated subset, never the PG model.
+**One-sentence recommendation:** keep the shipped flat `CRUSH-lite` as the default, add a placement-fingerprint guard now, and add full CRUSH as an opt-in replicated subset for deployments that demonstrably need a deep tree — with no intermediate third mode and no PG model.
 
 ---
 
@@ -27,7 +27,7 @@
 
 > "CRUSH has many nodes in the tree, so a full domain failure is rare; not all deployments need it, and using CRUSH lite can speed up these deployments. In this case, only deployments that need the full tree should use the full CRUSH from RADOS."
 
-The idea is sound in framing: full CRUSH is a capability, not a default. The open questions are (a) what "CRUSH lite" means in Momo, (b) where the crossover point is, and (c) whether the convergence path can preserve the core guarantees.
+The idea is sound in framing: full CRUSH is a capability, not a default. In this document **CRUSH-lite means Momo's shipped flat implementation** — Weighted Rendezvous Hashing with a single optional failure-domain label, optimized for minimal allocations (see `CRUSH.md`). It is not a hierarchical variant. The open questions are therefore where the crossover point is and whether a full-CRUSH mode can preserve the core guarantees.
 
 ---
 
@@ -35,7 +35,7 @@ The idea is sound in framing: full CRUSH is a capability, not a default. The ope
 
 ### 3.1 Algorithm
 
-`src/common/crush.go` implements **Weighted Rendezvous Hashing (WRH)** with a flat failure-domain constraint, documented as `CRUSH-lite` in [`CRUSH.md`](CRUSH.md):
+`src/common/crush.go` implements **Weighted Rendezvous Hashing (WRH)** with a flat failure-domain constraint, documented as `CRUSH-lite` in [`CRUSH.md`](CRUSH.md). This is the "CRUSH-lite" the issue refers to — Momo's high-performance, flat placement implementation:
 
 - Score per node: `-weight / ln(uniform_hash(objectHash, nodeID))`.
 - Sort descending, take top `R`, or greedily take one node per distinct `failure_domain`.
@@ -148,9 +148,11 @@ So the idea is directionally aligned with the roadmap; the disagreement is only 
 
 ## 8. Convergence architecture
 
-The goal is to add capability **without changing defaults**, keeping every core invariant. Four phases, each independently shippable.
+The goal is to add capability **without changing defaults**, keeping every core invariant. Phase B is mandatory; A, C and D are optional and independently shippable.
 
-### Phase A — Hierarchical domains, still flat hashing (recommended next)
+### Phase A — Optional: hierarchical domains on flat hashing (only if full CRUSH is too heavy)
+
+**Status: deferred by default.** This is a third mode, not a redefinition of CRUSH-lite. Build it only if deployments need multi-level isolation but reject the full-CRUSH subset for complexity or performance reasons. Otherwise choose between the shipped lite and full CRUSH; two modes are easier to reason about, version, and test than three.
 
 **Config:** extend `failure_domain` to a path, backward compatible:
 
@@ -163,7 +165,7 @@ A single label remains a one-level path, so existing placements are unchanged.
 
 **Algorithm:** lexicographic domain spread. Sort by WRH score; select replicas maximizing distinct domains at level 1 (region), then level 2 (zone) within selected regions, then level 3 (rack), falling back to shared domains only when the constraint cannot be met, with the existing degraded warning. Define the objective precisely and test it against brute force for small clusters, as R1 did.
 
-**Why:** expresses multi-level isolation with roughly 100–200 lines, no epochs, no rules, no buckets; preserves determinism and zero allocation in the hot path (domain selection is a small map over selected nodes).
+**Trade-off:** expresses multi-level isolation with roughly 100–200 lines and no rule engine, but it becomes a permanently supported algorithm with its own fingerprint/version and movement semantics. The full-CRUSH subset in Phase C covers the same need with one extra mode boundary; prefer it when the tree is genuinely required.
 
 **Invariants:** identical to today for one-level domains; same hash + same topology → same placement; R replicas always returned if enough eligible nodes.
 
@@ -219,7 +221,7 @@ Monitors/Paxos, OSD maps, PG peering, acting/up sets, `pg-upmap`, MDS. Momo's no
 
 | Trigger | Action |
 | --- | --- |
-| Multi-level physical isolation required (region/zone/rack) even at small scale | Phase A |
+| Multi-level physical isolation required (region/zone/rack) even at small scale | Full CRUSH (Phase C); consider optional Phase A only if full CRUSH is rejected as too heavy |
 | Any placement-affecting config change (weights, drain, domains, algorithm) | Phase B (non-negotiable) |
 | >100–200 nodes **and** measured placement CPU/p99 or memory becomes material | Phase C |
 | Per-pool/tenant placement policies or device classes required | Phase C/D |
@@ -233,7 +235,7 @@ Default remains `algorithm = lite`. Full CRUSH is opt-in, fingerprint-pinned, an
 
 ## 10. Verification strategy
 
-1. **Golden vectors:** pinned `(topology, algorithm, tunables, hash) → nodes` for lite, hierarchical lite, and CRUSH subset; fail on any unpinned change.
+1. **Golden vectors:** pinned `(topology, algorithm, tunables, hash) → nodes` for lite, the CRUSH subset, and optional hierarchical lite if it is ever built; fail on any unpinned change.
 2. **Determinism and order invariance:** shuffled daemon order, map reconstruction, and node restarts yield identical placement.
 3. **Domain invariants:** maximized distinct domains; degraded warning when `R` > domains; no duplicate nodes; zero-weight/drained nodes never selected.
 4. **Movement bounds:** adding one node moves ≈`1/(n+1)` of hashes for WRH; `straw2` moves only to/from the changed item; measure and bound during hierarchy changes too.
@@ -249,19 +251,20 @@ Default remains `algorithm = lite`. Full CRUSH is opt-in, fingerprint-pinned, an
 
 What this analysis concludes:
 
-- `CRUSH-lite` is already the "small deployment" mode; the issue's instinct is correct.
-- The cheapest, highest-value convergence is **hierarchical domains + placement identity**, not a full CRUSH port.
+- `CRUSH-lite` is the shipped flat, high-performance implementation, and it is the right default; the issue's instinct is correct.
+- The cheapest mandatory step is **placement identity** (fingerprint/epoch), not a new placement algorithm.
+- Do not build an intermediate "hierarchical lite" by default: go from lite to the full-CRUSH subset for deployments that need a tree.
 - Full CRUSH is justified only by measured scale or policy needs, and then only as a replicated subset.
 
 Open questions for the author/maintainers:
 
-1. Does "CRUSH-lite" mean the shipped flat WRH, or "hierarchical but no buckets"? This document assumes the latter as the next step.
-2. What is the intended trigger: node count, number of domain levels, per-pool rules, device classes, or erasure coding?
-3. How should the map be distributed: operator config (no coordinator) or gossip (faster convergence, higher divergence risk)? Who owns the epoch authority?
-4. Is a balancer in scope? CRUSH alone leaves capacity stranded on uneven domains; R11 is pressure shedding, not upmap.
-5. Can we require every node to run the same placement fingerprint/version before serving writes? This is the simplest safety rule and should be explicit.
-6. Is importing Ceph code (CGO) acceptable, or is a clean-room Go subset required? The complexity budget favors a small subset.
-7. Do we ever want PG semantics (acting/up sets, peering), or only replica-target selection? This analysis recommends the latter.
+1. What is the intended trigger for full CRUSH: node count, number of domain levels, per-pool rules, device classes, or erasure coding?
+2. How should the map be distributed: operator config (no coordinator) or gossip (faster convergence, higher divergence risk)? Who owns the epoch authority?
+3. Is a balancer in scope? CRUSH alone leaves capacity stranded on uneven domains; R11 is pressure shedding, not upmap.
+4. Can we require every node to run the same placement fingerprint/version before serving writes? This is the simplest safety rule and should be explicit.
+5. Is importing Ceph code (CGO) acceptable, or is a clean-room Go subset required? The complexity budget favors a small subset.
+6. Do we ever want PG semantics (acting/up sets, peering), or only replica-target selection? This analysis recommends the latter.
+7. Is a hierarchical-lite third mode worth maintaining, or should the only two choices be lite and full CRUSH? This document recommends two.
 
 ---
 
