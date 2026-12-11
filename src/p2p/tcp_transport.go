@@ -172,19 +172,11 @@ func (t *TCPTransport) handleConn(conn net.Conn) (err error) {
 		}
 
 		if peer == nil {
-			peerID = rpc.From
-			if peerID < 0 {
-				log.Printf("P2P rejected invalid peer ID %d from %s (errno=%d)", peerID, conn.RemoteAddr(), syscall.EBADMSG)
-				return
+			var regErr error
+			peer, peerID, regErr = t.registerInboundPeer(rpc, conn)
+			if regErr != nil {
+				return regErr
 			}
-			if t.cfg.AuthFunc != nil && !t.cfg.AuthFunc(peerID) {
-				log.Printf("P2P rejected unauthenticated peer %d from %s (errno=%d)", peerID, conn.RemoteAddr(), syscall.EACCES)
-				return
-			}
-			peer = NewPeer(peerID, conn.RemoteAddr().String())
-			peer.SetConn(conn)
-			t.peerMap.Add(peer)
-			log.Printf("P2P peer %d connected from %s", peerID, conn.RemoteAddr())
 		}
 
 		peer.Touch()
@@ -195,6 +187,24 @@ func (t *TCPTransport) handleConn(conn net.Conn) (err error) {
 			return
 		}
 	}
+}
+
+// registerInboundPeer validates and registers the peer from the first RPC.
+func (t *TCPTransport) registerInboundPeer(rpc *RPC, conn net.Conn) (*Peer, int32, error) {
+	peerID := rpc.From
+	if peerID < 0 {
+		log.Printf("P2P rejected invalid peer ID %d from %s (errno=%d)", peerID, conn.RemoteAddr(), syscall.EBADMSG)
+		return nil, peerID, fmt.Errorf("invalid peer ID %d: %w", peerID, syscall.EBADMSG)
+	}
+	if t.cfg.AuthFunc != nil && !t.cfg.AuthFunc(peerID) {
+		log.Printf("P2P rejected unauthenticated peer %d from %s (errno=%d)", peerID, conn.RemoteAddr(), syscall.EACCES)
+		return nil, peerID, fmt.Errorf("unauthenticated peer %d: %w", peerID, syscall.EACCES)
+	}
+	peer := NewPeer(peerID, conn.RemoteAddr().String())
+	peer.SetConn(conn)
+	t.peerMap.Add(peer)
+	log.Printf("P2P peer %d connected from %s", peerID, conn.RemoteAddr())
+	return peer, peerID, nil
 }
 
 // dialAddr establishes a raw network connection to the given address.
