@@ -252,11 +252,17 @@ This section controls the behavior of the decentralized polymorphic system and t
 | `metadata_deadline` | `60` (s) | Deadline for receiving object metadata after the handshake. Raise for very large metadata batches. |
 | `max_concurrent_connections` | `1000` | Simultaneous replication connections accepted by the propagation server. |
 | `homeostasis_interval` | `10` (s) | How often admission samples host CPU/memory to adjust the connection limit. Shorten for fast-moving load, lengthen to reduce sampling overhead. |
+| `homeostasis_moderate_water` | `80` (%) | CPU or memory percentage above which the admission limit drops to `homeostasis_moderate_limit`. Raise on dedicated storage nodes; lower for shared or memory-tight hosts. |
+| `homeostasis_critical_water` | `90` (%) | CPU or memory percentage above which the admission limit drops to `homeostasis_critical_limit`. Must be greater than the moderate water mark and at most 100. |
+| `homeostasis_moderate_limit` | `50` (%) | Admission limit as a percentage of the probed connection capacity while above the moderate water mark. |
+| `homeostasis_critical_limit` | `25` (%) | Admission limit as a percentage of capacity while above the critical water mark. Must be at most the moderate limit. |
 | `dial_timeout` | `10` (s) | Outbound TCP dial timeout for peer and replication connections. Raise for high-latency WAN links; lower to fail over faster. |
 | `idle_timeout` | `30` (s) | Rolling idle timeout on outbound connections. Lower detects dead peers sooner; raise for long quiet streams. |
 
 Zero or absent values keep the historical defaults, so an existing config is
-unchanged.
+unchanged. The watermarks are ordered (`0 < moderate < critical <= 100`) and
+the limits must satisfy `0 < critical_limit <= moderate_limit <= 100`; an
+invalid combination fails at load.
 
 ### [coordination] — Metrics-Controller Election (optional, #1144)
 
