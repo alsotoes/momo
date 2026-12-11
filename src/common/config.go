@@ -1382,6 +1382,18 @@ func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 		p2pCfg.PingTimeout = 500
 	}
 
+	p2pCfg.WriteTimeout, p2pCfg.ReadTimeout = 5, 30
+	for key, dst := range map[string]*int{"write_timeout": &p2pCfg.WriteTimeout, "read_timeout": &p2pCfg.ReadTimeout} {
+		if !section.HasKey(key) {
+			continue
+		}
+		v, perr := section.Key(key).Int()
+		if perr != nil || v <= 0 {
+			return ConfigurationP2P{}, fmt.Errorf("'%s' must be a positive integer: %w", key, syscall.EINVAL)
+		}
+		*dst = v
+	}
+
 	p2pCfg.IndirectPingCount, err = section.Key("indirect_ping_count").Int()
 	if err != nil || p2pCfg.IndirectPingCount <= 0 {
 		p2pCfg.IndirectPingCount = 3

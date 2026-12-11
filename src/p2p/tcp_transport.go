@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	p2pWriteTimeout = 5 * time.Second
-	p2pReadTimeout  = 30 * time.Second
+	// DefaultWriteTimeout is the P2P transport write deadline when config is absent.
+	DefaultWriteTimeout = 5 * time.Second
+	// DefaultReadTimeout is the P2P transport read deadline when config is absent.
+	DefaultReadTimeout = 30 * time.Second
 )
 
 // TCPTransport implements the Transport interface using TCP sockets.
@@ -34,6 +36,22 @@ type TCPTransport struct {
 }
 
 // NewTCPTransport creates a new TCPTransport with the given configuration.
+// writeTimeout returns the configured P2P write deadline or the default.
+func (t *TCPTransport) writeTimeout() time.Duration {
+	if t.cfg.WriteTimeout > 0 {
+		return t.cfg.WriteTimeout
+	}
+	return DefaultWriteTimeout
+}
+
+// readTimeout returns the configured P2P read deadline or the default.
+func (t *TCPTransport) readTimeout() time.Duration {
+	if t.cfg.ReadTimeout > 0 {
+		return t.cfg.ReadTimeout
+	}
+	return DefaultReadTimeout
+}
+
 func NewTCPTransport(cfg TCPTransportConfig) *TCPTransport {
 	return &TCPTransport{
 		cfg:     cfg,
@@ -139,7 +157,7 @@ func (t *TCPTransport) handleConn(conn net.Conn) (err error) {
 	defer func() { t.cleanupConn(conn, peerID) }()
 
 	for {
-		conn.SetReadDeadline(time.Now().Add(p2pReadTimeout))
+		_ = conn.SetReadDeadline(time.Now().Add(t.readTimeout()))
 		rpc, decErr := DecodeRPC(conn)
 		if decErr != nil {
 			select {
@@ -280,7 +298,7 @@ func (t *TCPTransport) readLoop(peerID int32, conn net.Conn) {
 	}()
 
 	for {
-		conn.SetReadDeadline(time.Now().Add(p2pReadTimeout))
+		_ = conn.SetReadDeadline(time.Now().Add(t.readTimeout()))
 		rpc, err := DecodeRPC(conn)
 		if err != nil {
 			select {
@@ -332,7 +350,7 @@ func (t *TCPTransport) Broadcast(rpc *RPC) (result int) {
 		func() {
 			p.writeMu.Lock()
 			defer p.writeMu.Unlock()
-			conn.SetWriteDeadline(time.Now().Add(p2pWriteTimeout))
+			_ = conn.SetWriteDeadline(time.Now().Add(t.writeTimeout()))
 			if _, err := conn.Write(encoded); err != nil {
 				log.Printf("P2P broadcast to peer %d failed: %v (errno=%d)", p.ID, err, syscall.EPIPE)
 				return
@@ -363,7 +381,7 @@ func (t *TCPTransport) Send(peerID int32, rpc *RPC) (err error) {
 	encoded := rpc.Encode()
 	peer.writeMu.Lock()
 	defer peer.writeMu.Unlock()
-	conn.SetWriteDeadline(time.Now().Add(p2pWriteTimeout))
+	_ = conn.SetWriteDeadline(time.Now().Add(t.writeTimeout()))
 	if _, err := conn.Write(encoded); err != nil {
 		return fmt.Errorf("send to peer %d failed: %v: %w", peerID, err, syscall.EPIPE)
 	}
