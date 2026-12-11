@@ -63,7 +63,7 @@ func TestGetConfig_RebalanceExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}
-	want := ConfigurationRebalance{Enabled: true, Interval: 120, DiskHighWater: 90, DiskLowWater: 60, MaxShedPerCycle: 8, MaxBandwidthMbps: 50, PeerDiskSaturatedPercent: 95, PeerInflightSaturated: 1000, DomainProbeScanCap: 64, DomainProbeConcurrency: 8, DomainCycleBudgetSeconds: 10}
+	want := ConfigurationRebalance{Enabled: true, Interval: 120, DiskHighWater: 90, DiskLowWater: 60, MaxShedPerCycle: 8, MaxBandwidthMbps: 50, PeerDiskSaturatedPercent: 95, PeerInflightSaturated: 1000, DomainProbeScanCap: 64, DomainProbeConcurrency: 8, DomainCycleBudgetSeconds: 10, PlacementScanCap: 64}
 	if cfg.Rebalance != want {
 		t.Fatalf("got %+v want %+v", cfg.Rebalance, want)
 	}
@@ -175,6 +175,8 @@ peer_inflight_saturated=2500
 domain_probe_scan_cap=128
 domain_probe_concurrency=4
 domain_cycle_budget_seconds=30
+placement_scan_cap=32
+dry_run=true
 `))
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -184,6 +186,9 @@ domain_cycle_budget_seconds=30
 	}
 	if rc.DomainProbeScanCap != 128 || rc.DomainProbeConcurrency != 4 || rc.DomainCycleBudgetSeconds != 30 {
 		t.Fatalf("domain overrides: %+v", rc)
+	}
+	if rc.PlacementScanCap != 32 || !rc.DryRun {
+		t.Fatalf("placement overrides: %+v", rc)
 	}
 }
 

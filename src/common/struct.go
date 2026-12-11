@@ -53,6 +53,13 @@ type Daemon struct {
 	Data string
 	// Drive is the drive used by the daemon.
 	Drive string
+	// Weight is the node's placement weight for weighted rendezvous hashing
+	// (R11). A heavier node owns proportionally more data. Default 1; must be > 0.
+	// A zero value is normalized to 1 so programmatic configs stay valid.
+	Weight int
+	// Drain removes the node from new placements (weight 0) while its existing
+	// blobs migrate to their placement holders.
+	Drain bool
 	// FailureDomain is the optional failure-domain label (rack/zone/DC) of the
 	// daemon (R1, #929). Empty means unclassified: the node shares the default
 	// failure domain with every other unclassified node.
@@ -570,6 +577,11 @@ type ConfigurationRebalance struct {
 	DomainProbeConcurrency int
 	// DomainCycleBudgetSeconds caps one failure-domain pass. Default 10.
 	DomainCycleBudgetSeconds int
+	// PlacementScanCap bounds how many blobs one weight/placement pass
+	// examines. Default 64.
+	PlacementScanCap int
+	// DryRun logs intended migrations without pushing or dropping bytes.
+	DryRun bool
 }
 
 // Permission represents a S3/bucket operation permission.

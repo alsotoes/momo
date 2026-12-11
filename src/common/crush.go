@@ -29,6 +29,24 @@ type ClusterMap struct {
 	Nodes []*Node
 }
 
+// NewClusterMap builds the placement map from the configured daemons, carrying
+// each node's weight and failure domain. It is the single construction site so
+// the data listener, version replication, and rebuild all place identically.
+func NewClusterMap(daemons []*Daemon) *ClusterMap {
+	nodes := make([]*Node, len(daemons))
+	for i, d := range daemons {
+		weight := d.Weight
+		if weight <= 0 {
+			weight = 1 // zero value means "unset", not "drained"
+		}
+		if d.Drain {
+			weight = 0
+		}
+		nodes[i] = &Node{ID: i, Weight: weight, Addr: d.Host, Domain: d.FailureDomain}
+	}
+	return &ClusterMap{Nodes: nodes}
+}
+
 // hashToScoreValue folds a sha256 digest into a float64 in [0,1) using a
 // 52-bit mantissa. float64 has only a 52-bit mantissa, so converting a full
 // uint64 discards its low ~11 bits and distinct hashes can map to the same

@@ -74,18 +74,22 @@ type rebalanceRunner struct {
 
 	// Domain-pass tuning, copied from config at construction so tests can
 	// shrink bounds without touching package state.
-	domainScanCap int
-	domainProbe   int
-	domainBudget  time.Duration
+	domainScanCap    int
+	domainProbe      int
+	domainBudget     time.Duration
+	placementScanCap int
+	dryRun           bool
 }
 
 // newRebalanceRunner copies the configured domain-pass bounds into the runner.
 func newRebalanceRunner(store *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self, rf int, rc common.ConfigurationRebalance) *rebalanceRunner {
 	return &rebalanceRunner{
 		store: store, pusher: pusher, cmap: cmap, self: self, rf: rf, cfg: rc,
-		domainScanCap: rc.DomainProbeScanCap,
-		domainProbe:   rc.DomainProbeConcurrency,
-		domainBudget:  time.Duration(rc.DomainCycleBudgetSeconds) * time.Second,
+		domainScanCap:    rc.DomainProbeScanCap,
+		domainProbe:      rc.DomainProbeConcurrency,
+		domainBudget:     time.Duration(rc.DomainCycleBudgetSeconds) * time.Second,
+		placementScanCap: rc.PlacementScanCap,
+		dryRun:           rc.DryRun,
 	}
 }
 
@@ -108,6 +112,17 @@ func (r *rebalanceRunner) run(ctx context.Context, interval time.Duration) {
 				log.Printf("AUDIT: rebalance cycle failed: %v", err)
 			} else if moved > 0 {
 				log.Printf("REBALANCE: shed %d blob(s) to peers", moved)
+			}
+			// Weight/placement spread runs every tick regardless of disk pressure:
+			// after a weight change or drain, blobs this node no longer owns move
+			// to their placement holders (bounded, dry-run capable).
+			r.runMu.Lock()
+			pmoved, perr := r.placementRebalanceCycle(ctx)
+			r.runMu.Unlock()
+			if perr != nil {
+				log.Printf("AUDIT: placement rebalance cycle failed: %v", perr)
+			} else if pmoved > 0 {
+				log.Printf("REBALANCE: migrated %d blob(s) to their placement holders", pmoved)
 			}
 			// Failure-domain spread runs every tick regardless of disk pressure
 			// (#1260); it only relocates this node's own duplicate-domain copy.
@@ -436,6 +451,61 @@ func (r *rebalanceRunner) liveHolders(ctx context.Context, hash string) (map[int
 		return nil, fmt.Errorf("blob presence probe incomplete: %w", syscall.ETIMEDOUT)
 	}
 	return holders, nil
+}
+
+// placementRebalanceCycle migrates locally held blobs that the weighted
+// placement no longer assigns to this node. It is how a weight change or a
+// drain (weight 0) converges: bytes move to a placement holder and the local
+// copy is dropped only after the push succeeds.
+func (r *rebalanceRunner) placementRebalanceCycle(ctx context.Context) (int, error) {
+	if r.rf <= 1 || r.pusher == nil {
+		return 0, nil
+	}
+	blobs, err := r.store.ListBlobsLimited(r.placementScanCap)
+	if err != nil {
+		return 0, err
+	}
+	moved := 0
+	for _, blob := range blobs {
+		if moved >= r.cfg.MaxShedPerCycle || ctx.Err() != nil {
+			break
+		}
+		if r.migrateMisplaced(ctx, blob.Hash) {
+			moved++
+		}
+	}
+	return moved, nil
+}
+
+// migrateMisplaced moves one blob this node no longer owns to a placement
+// holder, returning whether a move happened (or would in dry-run).
+func (r *rebalanceRunner) migrateMisplaced(ctx context.Context, hash string) bool {
+	placement, err := r.cmap.Placement(hash, r.rf)
+	if err != nil {
+		return false
+	}
+	for _, n := range placement {
+		if n.ID == r.self {
+			return false // still owned: nothing to do
+		}
+	}
+	target, ok := pickShedTarget(r.cmap, hash, r.self, r.rf, r.cfg)
+	if !ok {
+		return false
+	}
+	if r.dryRun {
+		log.Printf("DRY-RUN: would migrate %s to node %d", common.SanitizeLog(hash), target)
+		return true
+	}
+	if err := r.pusher.Push(ctx, hash, target); err != nil {
+		log.Printf("AUDIT: placement migration of %s to node %d failed: %v", common.SanitizeLog(hash), target, err)
+		return false
+	}
+	if err := r.store.DropBlob(hash); err != nil {
+		log.Printf("AUDIT: placement migration drop of %s failed: %v", common.SanitizeLog(hash), err)
+		return false
+	}
+	return true
 }
 
 // pickDifferentDomainTarget returns a node in a domain other than concentrated

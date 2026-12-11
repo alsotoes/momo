@@ -356,6 +356,18 @@ The configuration must contain a section for each daemon in the cluster, numbere
     -   **Default:** (empty — unclassified)
     -   **Example:** `rack-a`, `dc=us-east1/rack=a`
 
+-   **`weight`**
+    -   **Description:** Placement weight for weighted rendezvous hashing (R11). A node with weight 3 receives roughly three times the share of a weight-1 node, so heterogeneous disks or hosts can be sized honestly.
+    -   **Type:** Integer >= 1
+    -   **Default:** `1`
+    -   **Example:** `4`
+
+-   **`drain`**
+    -   **Description:** Removes the node from new placements while its existing blobs migrate to their placement holders through the bounded placement pass. Use `[rebalance] dry_run = true` first to size the move.
+    -   **Type:** Boolean
+    -   **Default:** `false`
+    -   **Example:** `true`
+
 -   **`oprf_share`**
     -   **Description:** The hex-encoded 256-bit Shamir share of the threshold OPRF secret assigned to this daemon (required when `oprf_enabled = true`). Each daemon holds a **distinct** share; no daemon holds the full secret, so no single server can evaluate the OPRF on a dedup tag alone. Shares are produced by a one-time dealer (see `crypto.GenerateOPRFShares`) and distributed out-of-band.
     -   **Type:** String (64 hex characters)
@@ -574,6 +586,8 @@ back to a verified survivor. Single-node deployments never shed.
 -   **`domain_probe_scan_cap`** — Maximum blobs one failure-domain pass probes. Raise on very large nodes; each probe is a network round trip. Default: `64`.
 -   **`domain_probe_concurrency`** — In-flight presence probes per blob during a domain pass. Default: `8`.
 -   **`domain_cycle_budget_seconds`** — Wall-clock budget for one failure-domain pass; expiry makes the pass stop without acting on an unknown live set. Default: `10`.
+-   **`placement_scan_cap`** — Maximum blobs one weight/placement pass examines after a weight change or drain. Default: `64`.
+-   **`dry_run`** — Logs the migrations a placement pass would perform without pushing or dropping bytes. Use it to size a weight change before applying it. Default: `false`.
 
 ### [coordination_failover] — Proactive Handoff (optional, #1148)
 
