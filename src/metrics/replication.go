@@ -2,6 +2,7 @@
 package metrics
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"sync"
@@ -44,7 +45,7 @@ func pushNewReplicationMode(cfg common.Configuration, paddedAuthToken []byte, ne
 				}
 			}()
 
-			conn, err := common.DialSocket(addr)
+			conn, err := common.DialSocketWithContextAndTimeouts(context.Background(), addr, cfg.DialTimeout(), cfg.IdleTimeout())
 			if err != nil {
 				log.Printf("Dial error for node %d (%s): %v", id, addr, common.SanitizeLog(err.Error()))
 				return

@@ -468,6 +468,8 @@ func defaultServerConfig() ConfigurationServer {
 		MetadataDeadline:           60,
 		MaxConcurrentConnections:   1000,
 		HomeostasisIntervalSeconds: 10,
+		DialTimeoutSeconds:         10,
+		IdleTimeoutSeconds:         30,
 	}
 }
 
@@ -486,8 +488,14 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	if v, err := section.Key("homeostasis_interval").Int(); err == nil {
 		cfg.HomeostasisIntervalSeconds = v
 	}
-	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 || cfg.HomeostasisIntervalSeconds <= 0 {
-		return ConfigurationServer{}, fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections and homeostasis_interval must be positive: %w", syscall.EINVAL)
+	if v, err := section.Key("dial_timeout").Int(); err == nil {
+		cfg.DialTimeoutSeconds = v
+	}
+	if v, err := section.Key("idle_timeout").Int(); err == nil {
+		cfg.IdleTimeoutSeconds = v
+	}
+	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 || cfg.HomeostasisIntervalSeconds <= 0 || cfg.DialTimeoutSeconds <= 0 || cfg.IdleTimeoutSeconds <= 0 {
+		return ConfigurationServer{}, fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections, homeostasis_interval, dial_timeout and idle_timeout must be positive: %w", syscall.EINVAL)
 	}
 	return cfg, nil
 }

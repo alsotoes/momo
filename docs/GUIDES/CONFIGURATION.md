@@ -252,6 +252,8 @@ This section controls the behavior of the decentralized polymorphic system and t
 | `metadata_deadline` | `60` (s) | Deadline for receiving object metadata after the handshake. Raise for very large metadata batches. |
 | `max_concurrent_connections` | `1000` | Simultaneous replication connections accepted by the propagation server. |
 | `homeostasis_interval` | `10` (s) | How often admission samples host CPU/memory to adjust the connection limit. Shorten for fast-moving load, lengthen to reduce sampling overhead. |
+| `dial_timeout` | `10` (s) | Outbound TCP dial timeout for peer and replication connections. Raise for high-latency WAN links; lower to fail over faster. |
+| `idle_timeout` | `30` (s) | Rolling idle timeout on outbound connections. Lower detects dead peers sooner; raise for long quiet streams. |
 
 Zero or absent values keep the historical defaults, so an existing config is
 unchanged.

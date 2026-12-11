@@ -146,6 +146,28 @@ func (c *IdleTimeoutConn) Write(b []byte) (n int, err error) {
 	return n, err
 }
 
+// DefaultDialTimeout is the outbound dial timeout when config is absent.
+const DefaultDialTimeout = 10 * time.Second
+
+// DefaultIdleTimeout is the outbound idle timeout when config is absent.
+const DefaultIdleTimeout = 30 * time.Second
+
+// DialTimeout returns the configured outbound dial timeout or the default.
+func (c Configuration) DialTimeout() time.Duration {
+	if c.Server.DialTimeoutSeconds > 0 {
+		return time.Duration(c.Server.DialTimeoutSeconds) * time.Second
+	}
+	return DefaultDialTimeout
+}
+
+// IdleTimeout returns the configured outbound idle timeout or the default.
+func (c Configuration) IdleTimeout() time.Duration {
+	if c.Server.IdleTimeoutSeconds > 0 {
+		return time.Duration(c.Server.IdleTimeoutSeconds) * time.Second
+	}
+	return DefaultIdleTimeout
+}
+
 // DialSocket connects to the given address.
 // It returns a net.Conn or an error.
 func DialSocket(servAddr string) (conn net.Conn, err error) {
@@ -155,9 +177,21 @@ func DialSocket(servAddr string) (conn net.Conn, err error) {
 // DialSocketWithContext connects to the given address with a context-derived timeout.
 // If the context has a deadline, it is used; otherwise a 10s default is applied.
 func DialSocketWithContext(ctx context.Context, servAddr string) (conn net.Conn, err error) {
-	defer RecoverErr("DialSocketWithContext", &err)
+	return DialSocketWithContextAndTimeouts(ctx, servAddr, DefaultDialTimeout, DefaultIdleTimeout)
+}
 
-	dialer := net.Dialer{Timeout: 10 * time.Second}
+// DialSocketWithContextAndTimeouts is DialSocketWithContext with explicit dial
+// and idle timeouts, so outbound connections honour configuration.
+func DialSocketWithContextAndTimeouts(ctx context.Context, servAddr string, dialTimeout, idleTimeout time.Duration) (conn net.Conn, err error) {
+	defer RecoverErr("DialSocketWithContextAndTimeouts", &err)
+
+	if dialTimeout <= 0 {
+		dialTimeout = DefaultDialTimeout
+	}
+	if idleTimeout <= 0 {
+		idleTimeout = DefaultIdleTimeout
+	}
+	dialer := net.Dialer{Timeout: dialTimeout}
 	connection, dErr := dialer.DialContext(ctx, "tcp", servAddr)
 	if dErr != nil {
 		conn = nil
@@ -178,7 +212,7 @@ func DialSocketWithContext(ctx context.Context, servAddr string) (conn net.Conn,
 
 	// 🛡️ Sentinel: Wrap outbound connections with an idle timeout to prevent goroutine leaks
 	// and Denial of Service (DoS) from malicious or unresponsive peers.
-	conn = NewIdleTimeoutConn(connection, 30*time.Second)
+	conn = NewIdleTimeoutConn(connection, idleTimeout)
 	err = nil
 	return conn, err
 }
