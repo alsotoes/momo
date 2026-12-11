@@ -1341,6 +1341,23 @@ func loadMetricsConfig(section *ini.Section) (ConfigurationMetrics, error) {
 	return metricsCfg, nil
 }
 
+// parseP2PTimeouts applies the optional transport deadlines, keeping the
+// historical defaults when a key is absent.
+func parseP2PTimeouts(section *ini.Section, cfg *ConfigurationP2P) error {
+	cfg.WriteTimeout, cfg.ReadTimeout = 5, 30
+	for key, dst := range map[string]*int{"write_timeout": &cfg.WriteTimeout, "read_timeout": &cfg.ReadTimeout} {
+		if !section.HasKey(key) {
+			continue
+		}
+		v, err := section.Key(key).Int()
+		if err != nil || v <= 0 {
+			return fmt.Errorf("'%s' must be a positive integer: %w", key, syscall.EINVAL)
+		}
+		*dst = v
+	}
+	return nil
+}
+
 // loadP2PConfig loads the [p2p] section from the configuration.
 func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 	var p2pCfg ConfigurationP2P
@@ -1380,6 +1397,10 @@ func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 	p2pCfg.PingTimeout, err = section.Key("ping_timeout").Int()
 	if err != nil || p2pCfg.PingTimeout <= 0 {
 		p2pCfg.PingTimeout = 500
+	}
+
+	if perr := parseP2PTimeouts(section, &p2pCfg); perr != nil {
+		return ConfigurationP2P{}, perr
 	}
 
 	p2pCfg.IndirectPingCount, err = section.Key("indirect_ping_count").Int()

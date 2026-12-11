@@ -416,6 +416,16 @@ This section controls the P2P gossip transport layer for decentralized cluster c
     -   **Type:** String
     -   **Default:** `4450`
 
+-   **`write_timeout`**
+    -   **Description:** Deadline for writing one P2P RPC frame to a peer, in seconds. Raise it for high-latency WAN links or very slow peers; lower it to fail writes faster.
+    -   **Type:** Integer
+    -   **Default:** `5`
+
+-   **`read_timeout`**
+    -   **Description:** Deadline for reading the next P2P RPC from a peer, in seconds. A silent peer trips it and is removed; lower it for faster dead-peer detection, raise it for slow or heavily loaded links.
+    -   **Type:** Integer
+    -   **Default:** `30`
+
 -   **`gossip_interval`**
     -   **Description:** The interval in seconds between gossip rounds. Each round sends heartbeats to a random subset of peers.
     -   **Type:** Integer

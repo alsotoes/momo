@@ -14,7 +14,7 @@ artifacts:
   - {type: spec, path: openspec/changes/forward-deadline-v1}
   - {type: adr, path: docs/adr/0121-forward-deadline-v1.md}
   - {type: issue, id: "1419"}
-related: ["084-admission-does-not-know-your-hardware"]
+related: ["084-admission-does-not-know-your-hardware", "086-gossip-needs-its-own-timeouts"]
 difficulty: "intermediate"
 pattern: "policy-with-bounds"
 teaches:

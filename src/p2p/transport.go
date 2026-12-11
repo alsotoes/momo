@@ -3,6 +3,7 @@ package p2p
 import (
 	"crypto/tls"
 	"net"
+	"time"
 )
 
 // Transport defines the interface for P2P network communication.
@@ -38,9 +39,11 @@ type Transport interface {
 
 // TCPTransportConfig holds configuration for TCPTransport.
 type TCPTransportConfig struct {
-	LocalID   int32
-	AuthFunc  func(id int32) bool
-	TLSConfig *tls.Config
+	LocalID      int32
+	AuthFunc     func(id int32) bool
+	TLSConfig    *tls.Config
+	WriteTimeout time.Duration
+	ReadTimeout  time.Duration
 }
 
 // Ensure net.Listener is referenced for interface satisfaction checks.

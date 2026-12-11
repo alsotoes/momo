@@ -258,6 +258,10 @@ type ConfigurationP2P struct {
 	PingTimeout int
 	// IndirectPingCount is the number of peers to ask for indirect pings.
 	IndirectPingCount int
+	// WriteTimeout is the P2P transport write deadline, in seconds. Default 5.
+	WriteTimeout int
+	// ReadTimeout is the P2P transport read deadline, in seconds. Default 30.
+	ReadTimeout int
 	// ScatterGatherTimeout is the timeout for scatter-gather queries, in seconds.
 	ScatterGatherTimeout int
 	// LeaseTimeout is the default lease duration for consensus operations, in seconds.
