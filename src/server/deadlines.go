@@ -51,6 +51,17 @@ func homeostasisInterval(cfg common.Configuration) time.Duration {
 	return defaultHomeostasisInterval
 }
 
+// homeostasisThresholds maps the configured watermarks into the admission
+// controller's threshold set.
+func homeostasisThresholds(cfg common.Configuration) HomeostasisThresholds {
+	return HomeostasisThresholds{
+		ModerateWater: cfg.Server.HomeostasisModerateWater,
+		CriticalWater: cfg.Server.HomeostasisCriticalWater,
+		ModerateLimit: cfg.Server.HomeostasisModerateLimit,
+		CriticalLimit: cfg.Server.HomeostasisCriticalLimit,
+	}
+}
+
 // maxConcurrentConnections bounds simultaneous replication connections.
 func maxConcurrentConnections(cfg common.Configuration) int {
 	if cfg.Server.MaxConcurrentConnections > 0 {

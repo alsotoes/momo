@@ -285,7 +285,7 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 
 	// 🛡️ Epigenetics & Homeostasis (Principles 6 & 10 in ADAPTIVE_SYSTEMS.md):
 	// Probe host constraints on boot and dynamically control connection admission.
-	rt.concurrency = NewAdaptiveConcurrencyController()
+	rt.concurrency = NewAdaptiveConcurrencyController(homeostasisThresholds(rt.cfg))
 	log.Printf("Epigenetic Concurrency Initialized: capacity=%d slots", rt.concurrency.Capacity())
 	// Homeostatic admission (#1145): feed CPU/memory pressure so the limit
 	// tracks load instead of staying at the boot-time capacity.

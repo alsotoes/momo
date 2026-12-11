@@ -470,6 +470,10 @@ func defaultServerConfig() ConfigurationServer {
 		HomeostasisIntervalSeconds: 10,
 		DialTimeoutSeconds:         10,
 		IdleTimeoutSeconds:         30,
+		HomeostasisModerateWater:   80,
+		HomeostasisCriticalWater:   90,
+		HomeostasisModerateLimit:   50,
+		HomeostasisCriticalLimit:   25,
 	}
 }
 
@@ -493,6 +497,26 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	}
 	if v, err := section.Key("idle_timeout").Int(); err == nil {
 		cfg.IdleTimeoutSeconds = v
+	}
+	if v, err := section.Key("homeostasis_moderate_water").Int(); err == nil {
+		cfg.HomeostasisModerateWater = v
+	}
+	if v, err := section.Key("homeostasis_critical_water").Int(); err == nil {
+		cfg.HomeostasisCriticalWater = v
+	}
+	if v, err := section.Key("homeostasis_moderate_limit").Int(); err == nil {
+		cfg.HomeostasisModerateLimit = v
+	}
+	if v, err := section.Key("homeostasis_critical_limit").Int(); err == nil {
+		cfg.HomeostasisCriticalLimit = v
+	}
+	if cfg.HomeostasisModerateWater <= 0 || cfg.HomeostasisCriticalWater > 100 ||
+		cfg.HomeostasisModerateWater >= cfg.HomeostasisCriticalWater {
+		return ConfigurationServer{}, fmt.Errorf("homeostasis_moderate_water must be in (0, homeostasis_critical_water] and homeostasis_critical_water in (moderate_water, 100]: %w", syscall.EINVAL)
+	}
+	if cfg.HomeostasisModerateLimit <= 0 || cfg.HomeostasisModerateLimit > 100 ||
+		cfg.HomeostasisCriticalLimit <= 0 || cfg.HomeostasisCriticalLimit > cfg.HomeostasisModerateLimit {
+		return ConfigurationServer{}, fmt.Errorf("homeostasis limits must satisfy 0 < critical_limit <= moderate_limit <= 100: %w", syscall.EINVAL)
 	}
 	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 || cfg.HomeostasisIntervalSeconds <= 0 || cfg.DialTimeoutSeconds <= 0 || cfg.IdleTimeoutSeconds <= 0 {
 		return ConfigurationServer{}, fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections, homeostasis_interval, dial_timeout and idle_timeout must be positive: %w", syscall.EINVAL)

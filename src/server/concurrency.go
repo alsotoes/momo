@@ -46,35 +46,65 @@ type AdaptiveConcurrencyController interface {
 	UpdateMetrics(cpuPercent, memUsedPercent float64)
 }
 
+// HomeostasisThresholds controls the admission controller's load-shedding
+// watermarks (percent CPU/memory) and the resulting admission limits (percent
+// of capacity). Zero values fall back to DefaultHomeostasisThresholds.
+type HomeostasisThresholds struct {
+	ModerateWater int
+	CriticalWater int
+	ModerateLimit int
+	CriticalLimit int
+}
+
+// DefaultHomeostasisThresholds preserves the historical 80/90 -> 50%/25%.
+func DefaultHomeostasisThresholds() HomeostasisThresholds {
+	return HomeostasisThresholds{ModerateWater: 80, CriticalWater: 90, ModerateLimit: 50, CriticalLimit: 25}
+}
+
+// valid reports whether the thresholds are ordered and within range.
+func (h HomeostasisThresholds) valid() bool {
+	return h.ModerateWater > 0 && h.CriticalWater > h.ModerateWater && h.CriticalWater <= 100 &&
+		h.ModerateLimit > 0 && h.ModerateLimit <= 100 &&
+		h.CriticalLimit > 0 && h.CriticalLimit <= h.ModerateLimit
+}
+
+// normalize replaces invalid thresholds with the defaults.
+func (h HomeostasisThresholds) normalize() HomeostasisThresholds {
+	if !h.valid() {
+		return DefaultHomeostasisThresholds()
+	}
+	return h
+}
+
 // epigeneticController implements AdaptiveConcurrencyController.
 type epigeneticController struct {
 	capacity     int
 	currentLimit atomic.Int64
 	active       atomic.Int64
 	sem          chan struct{}
+	thresholds   HomeostasisThresholds
 }
 
 // NewAdaptiveConcurrencyController probes the host environment on startup and returns
 // an initialized AdaptiveConcurrencyController.
-func NewAdaptiveConcurrencyController() AdaptiveConcurrencyController {
-	capLimit := probeEnvironment()
-	ctrl := &epigeneticController{
-		capacity: capLimit,
-		sem:      make(chan struct{}, capLimit),
-	}
-	ctrl.currentLimit.Store(int64(capLimit))
-	return ctrl
+func NewAdaptiveConcurrencyController(thresholds ...HomeostasisThresholds) AdaptiveConcurrencyController {
+	return NewAdaptiveConcurrencyControllerWithCapacity(probeEnvironment(), thresholds...)
 }
 
 // NewAdaptiveConcurrencyControllerWithCapacity creates a controller with an explicit
 // capacity for testing and isolated simulation.
-func NewAdaptiveConcurrencyControllerWithCapacity(capLimit int) AdaptiveConcurrencyController {
+func NewAdaptiveConcurrencyControllerWithCapacity(capLimit int, thresholds ...HomeostasisThresholds) AdaptiveConcurrencyController {
 	if capLimit < 1 {
 		capLimit = 1
 	}
+	th := DefaultHomeostasisThresholds()
+	if len(thresholds) > 0 {
+		th = thresholds[0].normalize()
+	}
 	ctrl := &epigeneticController{
-		capacity: capLimit,
-		sem:      make(chan struct{}, capLimit),
+		capacity:   capLimit,
+		sem:        make(chan struct{}, capLimit),
+		thresholds: th,
 	}
 	ctrl.currentLimit.Store(int64(capLimit))
 	return ctrl
@@ -136,13 +166,12 @@ func (c *epigeneticController) ReleaseSlot() {
 // UpdateMetrics homeostatically scales the connection limit under system pressure.
 func (c *epigeneticController) UpdateMetrics(cpuPercent, memUsedPercent float64) {
 	limit := int64(c.capacity)
+	th := c.thresholds
 
-	if cpuPercent > 90.0 || memUsedPercent > 90.0 {
-		// Severe load: throttle down to 25% of capacity
-		limit = int64(c.capacity) / 4
-	} else if cpuPercent > 80.0 || memUsedPercent > 80.0 {
-		// Moderate load: throttle down to 50% of capacity
-		limit = int64(c.capacity) / 2
+	if cpuPercent > float64(th.CriticalWater) || memUsedPercent > float64(th.CriticalWater) {
+		limit = int64(c.capacity) * int64(th.CriticalLimit) / 100
+	} else if cpuPercent > float64(th.ModerateWater) || memUsedPercent > float64(th.ModerateWater) {
+		limit = int64(c.capacity) * int64(th.ModerateLimit) / 100
 	}
 
 	if limit < MinConcurrentConnections && c.capacity >= MinConcurrentConnections {

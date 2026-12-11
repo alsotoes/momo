@@ -518,6 +518,18 @@ type ConfigurationServer struct {
 	// IdleTimeoutSeconds is the rolling idle timeout applied to outbound
 	// connections, in seconds. Default 30.
 	IdleTimeoutSeconds int
+	// HomeostasisModerateWater is the CPU/memory percentage above which the
+	// admission limit drops to HomeostasisModerateLimit. Default 80.
+	HomeostasisModerateWater int
+	// HomeostasisCriticalWater is the CPU/memory percentage above which the
+	// admission limit drops to HomeostasisCriticalLimit. Default 90.
+	HomeostasisCriticalWater int
+	// HomeostasisModerateLimit is the admission limit as a percentage of
+	// capacity above the moderate water mark. Default 50.
+	HomeostasisModerateLimit int
+	// HomeostasisCriticalLimit is the admission limit as a percentage of
+	// capacity above the critical water mark. Default 25.
+	HomeostasisCriticalLimit int
 }
 
 // ConfigurationCoordination controls lease-based election of coordination roles
