@@ -4,6 +4,7 @@
 - https://github.com/alsotoes/momo/issues/1146 (P1: Dynamic Replication Order Optimization)
 - https://github.com/alsotoes/momo/issues/928 (Parent: Production readiness roadmap)
 - Extends: `dynamic-replication-factor/` (existing spec)
+- Correctness audit split: `replication-order-correctness-v1` (#1425)
 
 ## Why
 
