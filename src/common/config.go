@@ -464,16 +464,19 @@ func loadCoordinationConfig(section *ini.Section) (ConfigurationCoordination, er
 // defaultServerConfig returns the historical hardcoded values (#1149).
 func defaultServerConfig() ConfigurationServer {
 	return ConfigurationServer{
-		HandshakeTimeout:           10,
-		MetadataDeadline:           60,
-		MaxConcurrentConnections:   1000,
-		HomeostasisIntervalSeconds: 10,
-		DialTimeoutSeconds:         10,
-		IdleTimeoutSeconds:         30,
-		HomeostasisModerateWater:   80,
-		HomeostasisCriticalWater:   90,
-		HomeostasisModerateLimit:   50,
-		HomeostasisCriticalLimit:   25,
+		HandshakeTimeout:                    10,
+		MetadataDeadline:                    60,
+		MaxConcurrentConnections:            1000,
+		HomeostasisIntervalSeconds:          10,
+		DialTimeoutSeconds:                  10,
+		IdleTimeoutSeconds:                  30,
+		HomeostasisModerateWater:            80,
+		HomeostasisCriticalWater:            90,
+		HomeostasisModerateLimit:            50,
+		HomeostasisCriticalLimit:            25,
+		ReplicationForwardTimeoutSeconds:    30,
+		ReplicationForwardMinRateMiB:        10,
+		ReplicationForwardMaxTimeoutSeconds: 600,
 	}
 }
 
@@ -510,6 +513,15 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	if v, err := section.Key("homeostasis_critical_limit").Int(); err == nil {
 		cfg.HomeostasisCriticalLimit = v
 	}
+	if v, err := section.Key("replication_forward_timeout").Int(); err == nil {
+		cfg.ReplicationForwardTimeoutSeconds = v
+	}
+	if v, err := section.Key("replication_forward_min_rate").Int(); err == nil {
+		cfg.ReplicationForwardMinRateMiB = v
+	}
+	if v, err := section.Key("replication_forward_max_timeout").Int(); err == nil {
+		cfg.ReplicationForwardMaxTimeoutSeconds = v
+	}
 	if err := validateServerConfig(cfg); err != nil {
 		return ConfigurationServer{}, err
 	}
@@ -525,6 +537,10 @@ func validateServerConfig(cfg ConfigurationServer) error {
 	if cfg.HomeostasisModerateWater <= 0 || cfg.HomeostasisCriticalWater > 100 ||
 		cfg.HomeostasisModerateWater >= cfg.HomeostasisCriticalWater {
 		return fmt.Errorf("homeostasis_moderate_water must be in (0, homeostasis_critical_water] and homeostasis_critical_water in (moderate_water, 100]: %w", syscall.EINVAL)
+	}
+	if cfg.ReplicationForwardTimeoutSeconds <= 0 || cfg.ReplicationForwardMinRateMiB < 0 ||
+		cfg.ReplicationForwardMaxTimeoutSeconds < cfg.ReplicationForwardTimeoutSeconds {
+		return fmt.Errorf("replication forwarding requires timeout > 0, min_rate >= 0, and max_timeout >= timeout: %w", syscall.EINVAL)
 	}
 	if cfg.HomeostasisModerateLimit <= 0 || cfg.HomeostasisModerateLimit > 100 ||
 		cfg.HomeostasisCriticalLimit <= 0 || cfg.HomeostasisCriticalLimit > cfg.HomeostasisModerateLimit {

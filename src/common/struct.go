@@ -530,6 +530,15 @@ type ConfigurationServer struct {
 	// HomeostasisCriticalLimit is the admission limit as a percentage of
 	// capacity above the critical water mark. Default 25.
 	HomeostasisCriticalLimit int
+	// ReplicationForwardTimeoutSeconds is the base deadline for replication
+	// forwarders to finish and ACK, in seconds. Default 30.
+	ReplicationForwardTimeoutSeconds int
+	// ReplicationForwardMinRateMiB sizes the forwarding deadline by object
+	// size (MiB/s). Default 10; 0 disables size scaling.
+	ReplicationForwardMinRateMiB int
+	// ReplicationForwardMaxTimeoutSeconds caps the size-scaled forwarding
+	// deadline, in seconds. Default 600; must be at least the base.
+	ReplicationForwardMaxTimeoutSeconds int
 }
 
 // ConfigurationCoordination controls lease-based election of coordination roles
