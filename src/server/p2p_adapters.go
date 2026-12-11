@@ -13,10 +13,14 @@ import (
 
 // ScatterGatherLister adapts p2p.ScatterGather to the transport.GlobalLister interface.
 type ScatterGatherLister struct {
-	sg      *p2p.ScatterGather
-	store   storage.Store
-	timeout time.Duration
+	sg            *p2p.ScatterGather
+	store         storage.Store
+	timeout       time.Duration
+	maxObjectSize int64
 }
+
+// SetMaxObjectSize bounds listed entry sizes; zero keeps the default.
+func (s *ScatterGatherLister) SetMaxObjectSize(limit int64) { s.maxObjectSize = limit }
 
 // NewScatterGatherLister creates a new ScatterGatherLister adapter.
 func NewScatterGatherLister(sg *p2p.ScatterGather, store storage.Store, timeout time.Duration) *ScatterGatherLister {
@@ -50,7 +54,7 @@ func (s *ScatterGatherLister) GlobalList(timeout time.Duration) ([]common.FileMe
 			log.Printf("AUDIT: GlobalList peer error: %s", common.SanitizeLog(resp.Error))
 			continue
 		}
-		files, err := DecodeFileMetadataList(resp.Data)
+		files, err := DecodeFileMetadataListLimited(resp.Data, common.ResolveObjectLimits(s.maxObjectSize).MaxObject)
 		if err != nil {
 			log.Printf("AUDIT: GlobalList decode failed from peer: %v", common.SanitizeLog(err.Error()))
 			continue

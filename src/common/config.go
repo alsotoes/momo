@@ -1373,6 +1373,7 @@ func defaultStorageConfig() ConfigurationStorage {
 		RebuildWorkers:     4,
 		Durability:         "",
 		MultipartUploadTTL: "24h",
+		MaxObjectSize:      DefaultMaxObjectSize,
 	}
 }
 
@@ -1456,6 +1457,13 @@ func loadStorageConfig(section *ini.Section) (ConfigurationStorage, error) {
 	cfg.DegradedRead, err = section.Key("degraded_read").Bool()
 	if err != nil {
 		cfg.DegradedRead = true
+	}
+
+	if v, verr := section.Key("max_object_size").Int64(); verr == nil {
+		cfg.MaxObjectSize = v
+	}
+	if cfg.MaxObjectSize <= 0 || cfg.MaxObjectSize > MaxObjectSizeCeiling {
+		return ConfigurationStorage{}, fmt.Errorf("[storage] max_object_size must be in (0, %d]: %w", MaxObjectSizeCeiling, syscall.EINVAL)
 	}
 
 	cfg.RebuildWorkers, err = section.Key("rebuild_workers").Int()

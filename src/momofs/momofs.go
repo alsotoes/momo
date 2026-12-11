@@ -103,6 +103,10 @@ type FS struct {
 	idxTTL  time.Duration
 	idxList []common.FileMetadata
 	idxAt   time.Time
+
+	// maxObjectSize bounds a single write. It stays separate from the storage
+	// limit because this path buffers the object in memory (#1414).
+	maxObjectSize int64
 }
 
 type cachedEntry struct {
@@ -116,12 +120,13 @@ type cachedEntry struct {
 // same store) inherently sees fresh state (R4-C4).
 func New(store storage.Store, opts ...Option) *FS {
 	f := &FS{
-		store:    store,
-		rootMode: DefaultDirMode,
-		cached:   make(map[string]cachedEntry),
-		ttl:      0, // 0 disables caching: freshest reads within a FS
-		idxTTL:   time.Second,
-		maxEntry: 1 << 20,
+		store:         store,
+		rootMode:      DefaultDirMode,
+		maxObjectSize: common.DefaultMaxObjectSize,
+		cached:        make(map[string]cachedEntry),
+		ttl:           0, // 0 disables caching: freshest reads within a FS
+		idxTTL:        time.Second,
+		maxEntry:      1 << 20,
 	}
 	for _, o := range opts {
 		o(f)
@@ -139,6 +144,13 @@ func WithCacheTTL(ttl time.Duration) Option {
 // WithIndexTTL bounds how often the backing-store object index is refreshed
 // (default 1s). It controls how quickly natively-written objects appear in the
 // mount (R4-C3); 0 forces a fresh scan on every op.
+// WithMaxObjectSize bounds a single FUSE write. Zero keeps the default.
+func WithMaxObjectSize(limit int64) Option {
+	return func(f *FS) {
+		f.maxObjectSize = common.ResolveObjectLimits(limit).MaxObject
+	}
+}
+
 func WithIndexTTL(ttl time.Duration) Option {
 	return func(f *FS) { f.idxTTL = ttl }
 }
@@ -497,11 +509,11 @@ func (f *FS) Create(p string, mode uint32, content io.Reader) (size int64, hash 
 
 	// Hash the stream once (bounded memory), then persist under the
 	// content-derived key.
-	data, err := io.ReadAll(io.LimitReader(content, common.MaxFileSize+1))
+	data, err := io.ReadAll(io.LimitReader(content, f.maxObjectSize+1))
 	if err != nil {
 		return 0, "", err
 	}
-	if int64(len(data)) > common.MaxFileSize {
+	if int64(len(data)) > f.maxObjectSize {
 		return 0, "", fmt.Errorf("momofs: file too large: %w", syscall.EFBIG)
 	}
 	hash = common.HashBytes(data)

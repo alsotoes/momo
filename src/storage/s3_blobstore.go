@@ -30,13 +30,14 @@ const (
 // Object key = content hash. Metadata (refcounts, tombstones) stays
 // in local bbolt via the CASStore wrapper.
 type S3BlobStore struct {
-	client    *http.Client
-	endpoint  string
-	region    string
-	bucket    string
-	accessKey string
-	secretKey string
-	pathStyle bool
+	client        *http.Client
+	endpoint      string
+	region        string
+	bucket        string
+	accessKey     string
+	secretKey     string
+	pathStyle     bool
+	maxObjectSize int64
 }
 
 // NewS3BlobStore creates a new S3-backed BlobStore from storage config.
@@ -95,12 +96,13 @@ func NewS3BlobStore(cfg common.ConfigurationStorage) (*S3BlobStore, error) {
 		client: &http.Client{
 			Transport: transport,
 		},
-		endpoint:  endpoint,
-		region:    region,
-		bucket:    cfg.S3Bucket,
-		accessKey: cfg.S3AccessKey,
-		secretKey: cfg.S3SecretKey,
-		pathStyle: cfg.S3PathStyle,
+		endpoint:      endpoint,
+		region:        region,
+		bucket:        cfg.S3Bucket,
+		accessKey:     cfg.S3AccessKey,
+		secretKey:     cfg.S3SecretKey,
+		pathStyle:     cfg.S3PathStyle,
+		maxObjectSize: common.ResolveObjectLimits(cfg.MaxObjectSize).MaxObject,
 	}, nil
 }
 
@@ -133,12 +135,12 @@ func (s *S3BlobStore) PutBlob(hash string, content io.Reader) (err error) {
 	}()
 
 	hasher := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(spill, hasher), io.LimitReader(content, common.MaxFileSize+1))
+	written, copyErr := io.Copy(io.MultiWriter(spill, hasher), io.LimitReader(content, s.maxObjectSize+1))
 	if copyErr != nil {
 		return fmt.Errorf("s3: failed to spool blob: %w", copyErr)
 	}
-	if written > common.MaxFileSize {
-		return fmt.Errorf("s3: blob exceeds MaxFileSize (%d bytes): %w", common.MaxFileSize, syscall.EFBIG)
+	if written > s.maxObjectSize {
+		return fmt.Errorf("s3: blob exceeds max object size (%d bytes): %w", s.maxObjectSize, syscall.EFBIG)
 	}
 	if _, seekErr := spill.Seek(0, io.SeekStart); seekErr != nil {
 		return fmt.Errorf("s3: failed to rewind spool file: %w", syscall.EIO)

@@ -23,10 +23,11 @@ var bucketRawAlloc = []byte("raw_alloc")
 // Deleted blob space is not reclaimed (fragmentation); a compaction
 // pass can be added in a future enhancement.
 type RawBlobStore struct {
-	device     *os.File
-	allocDB    *bbolt.DB
-	mu         sync.Mutex
-	nextOffset int64
+	device        *os.File
+	allocDB       *bbolt.DB
+	mu            sync.Mutex
+	nextOffset    int64
+	maxObjectSize int64
 }
 
 // NewRawBlobStore creates a new RawBlobStore. The device path is taken
@@ -93,9 +94,10 @@ func NewRawBlobStore(cfg common.ConfigurationStorage, daemon *common.Daemon) (rb
 	}
 
 	return &RawBlobStore{
-		device:     device,
-		allocDB:    allocDB,
-		nextOffset: nextOffset,
+		device:        device,
+		allocDB:       allocDB,
+		nextOffset:    nextOffset,
+		maxObjectSize: common.ResolveObjectLimits(cfg.MaxObjectSize).MaxObject,
 	}, nil
 }
 
@@ -141,11 +143,11 @@ func (r *RawBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		return nil
 	}
 
-	limited := io.LimitReader(content, common.MaxFileSize+1)
+	limited := io.LimitReader(content, r.maxObjectSize+1)
 	offset := r.nextOffset
 
-	if offset > math.MaxInt64-common.MaxFileSize {
-		return fmt.Errorf("raw: offset %d would overflow with MaxFileSize %d: %w", offset, common.MaxFileSize, syscall.EIO)
+	if offset > math.MaxInt64-r.maxObjectSize {
+		return fmt.Errorf("raw: offset %d would overflow with max object size %d: %w", offset, r.maxObjectSize, syscall.EIO)
 	}
 
 	buf := make([]byte, 64*1024)
@@ -171,8 +173,8 @@ func (r *RawBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		}
 	}
 
-	if totalWritten > common.MaxFileSize {
-		return fmt.Errorf("raw: blob exceeds MaxFileSize (%d bytes): %w", common.MaxFileSize, syscall.EFBIG)
+	if totalWritten > r.maxObjectSize {
+		return fmt.Errorf("raw: blob exceeds max object size (%d bytes): %w", r.maxObjectSize, syscall.EFBIG)
 	}
 
 	if offset > math.MaxInt64-totalWritten {
@@ -228,7 +230,7 @@ func (r *RawBlobStore) GetBlob(hash string) (rc io.ReadCloser, err error) {
 		return nil, syscall.ENOENT
 	}
 
-	if length <= 0 || length > common.MaxFileSize {
+	if length <= 0 || length > r.maxObjectSize {
 		return nil, fmt.Errorf("raw: invalid blob length %d in alloc table: %w", length, syscall.EIO)
 	}
 	if offset < 0 {

@@ -209,6 +209,11 @@ func EncodeFileMetadataList(files []common.FileMetadata) []byte {
 
 // DecodeFileMetadataList deserializes a binary FileMetadata list.
 func DecodeFileMetadataList(data []byte) (result []common.FileMetadata, err error) {
+	return DecodeFileMetadataListLimited(data, common.DefaultMaxObjectSize)
+}
+
+// DecodeFileMetadataListLimited decodes a list, rejecting entries above maxObject.
+func DecodeFileMetadataListLimited(data []byte, maxObject int64) (result []common.FileMetadata, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("CRITICAL: Recovered from panic in DecodeFileMetadataList: %v", r)
@@ -227,86 +232,84 @@ func DecodeFileMetadataList(data []byte) (result []common.FileMetadata, err erro
 	}
 	files := make([]common.FileMetadata, 0, count)
 	for i := 0; i < count; i++ {
-		if off+4 > len(data) {
-			return nil, fmt.Errorf("truncated name length at entry %d", i)
+		entry, next, eerr := decodeMetadataEntry(data, off, i, maxObject)
+		if eerr != nil {
+			return nil, eerr
 		}
-		nameLen := int(binary.BigEndian.Uint32(data[off : off+4]))
-		off += 4
-		// 🛡️ Sentinel (Rule 32): Validate length bounds to prevent resource exhaustion from malicious peers.
-		if nameLen > common.FileInfoLength {
-			return nil, fmt.Errorf("name length %d exceeds max %d at entry %d: %w", nameLen, common.FileInfoLength, i, syscall.EBADMSG)
-		}
-		if off+nameLen > len(data) {
-			return nil, fmt.Errorf("truncated name at entry %d", i)
-		}
-		name := string(data[off : off+nameLen])
-		off += nameLen
-
-		if off+4 > len(data) {
-			return nil, fmt.Errorf("truncated hash length at entry %d", i)
-		}
-		hashLen := int(binary.BigEndian.Uint32(data[off : off+4]))
-		off += 4
-		// 🛡️ Sentinel (Rule 32): Validate length bounds to prevent resource exhaustion from malicious peers.
-		if hashLen > common.FileInfoLength {
-			return nil, fmt.Errorf("hash length %d exceeds max %d at entry %d: %w", hashLen, common.FileInfoLength, i, syscall.EBADMSG)
-		}
-		if off+hashLen > len(data) {
-			return nil, fmt.Errorf("truncated hash at entry %d", i)
-		}
-		hash := string(data[off : off+hashLen])
-		off += hashLen
-
-		if off+8 > len(data) {
-			return nil, fmt.Errorf("truncated size at entry %d", i)
-		}
-		fileSize := int64(binary.BigEndian.Uint64(data[off : off+8]))
-		off += 8
-
-		if off+4 > len(data) {
-			return nil, fmt.Errorf("truncated path length at entry %d", i)
-		}
-		pathLen := int(binary.BigEndian.Uint32(data[off : off+4]))
-		off += 4
-		// 🛡️ Sentinel (Rule 32): Validate length bounds to prevent resource exhaustion from malicious peers.
-		if pathLen > common.MaxPathLength {
-			return nil, fmt.Errorf("path length %d exceeds max %d at entry %d: %w", pathLen, common.MaxPathLength, i, syscall.EBADMSG)
-		}
-		if off+pathLen > len(data) {
-			return nil, fmt.Errorf("truncated path at entry %d", i)
-		}
-		remotePath := string(data[off : off+pathLen])
-		off += pathLen
-
-		if off+8 > len(data) {
-			return nil, fmt.Errorf("truncated modtime at entry %d", i)
-		}
-		modTime := int64(binary.BigEndian.Uint64(data[off : off+8]))
-		off += 8
-
-		// 🛡️ Sentinel: Sanitize decoded metadata to prevent path traversal and resource exhaustion from malicious peers.
-		if strings.ContainsAny(hash, "\r\n") || strings.ContainsAny(name, "\r\n") || strings.ContainsAny(remotePath, "\r\n") {
-			return nil, fmt.Errorf("invalid characters (CRLF) in metadata at entry %d: %w", i, syscall.EBADMSG)
-		}
-		if common.HasPathTraversalChars(hash) {
-			return nil, fmt.Errorf("invalid hash at entry %d: %w", i, syscall.EBADMSG)
-		}
-		if err := common.ValidatePath(name); err != nil {
-			return nil, fmt.Errorf("invalid name at entry %d: %w", i, err)
-		}
-		if fileSize < 0 || fileSize > common.MaxFileSize {
-			return nil, fmt.Errorf("invalid file size at entry %d: %w", i, syscall.EBADMSG)
-		}
-
-		files = append(files, common.FileMetadata{
-			Name:       name,
-			Hash:       hash,
-			Size:       fileSize,
-			RemotePath: remotePath,
-			ModTime:    modTime,
-		})
+		off = next
+		files = append(files, entry)
 	}
 	return files, nil
+}
+
+// decodeMetadataEntry decodes one variable-length entry, returning the offset
+// after it.
+func decodeMetadataEntry(data []byte, off, i int, maxObject int64) (common.FileMetadata, int, error) {
+	var meta common.FileMetadata
+	var err error
+
+	if meta.Name, off, err = readMetadataField(data, off, common.FileInfoLength, "name", i); err != nil {
+		return meta, 0, err
+	}
+	if meta.Hash, off, err = readMetadataField(data, off, common.FileInfoLength, "hash", i); err != nil {
+		return meta, 0, err
+	}
+	if meta.Size, off, err = readMetadataU64(data, off, "size", i); err != nil {
+		return meta, 0, err
+	}
+	if meta.RemotePath, off, err = readMetadataField(data, off, common.MaxPathLength, "path", i); err != nil {
+		return meta, 0, err
+	}
+	if meta.ModTime, off, err = readMetadataU64(data, off, "modtime", i); err != nil {
+		return meta, 0, err
+	}
+	if err := validateMetadataEntry(meta, i, maxObject); err != nil {
+		return meta, 0, err
+	}
+	return meta, off, nil
+}
+
+// readMetadataField reads a length-prefixed bounded string field.
+func readMetadataField(data []byte, off, maxLen int, what string, i int) (string, int, error) {
+	if off+4 > len(data) {
+		return "", 0, fmt.Errorf("truncated %s length at entry %d", what, i)
+	}
+	n := int(binary.BigEndian.Uint32(data[off : off+4]))
+	off += 4
+	// 🛡️ Sentinel (Rule 32): Validate length bounds to prevent resource exhaustion from malicious peers.
+	if n > maxLen {
+		return "", 0, fmt.Errorf("%s length %d exceeds max %d at entry %d: %w", what, n, maxLen, i, syscall.EBADMSG)
+	}
+	if off+n > len(data) {
+		return "", 0, fmt.Errorf("truncated %s at entry %d", what, i)
+	}
+	return string(data[off : off+n]), off + n, nil
+}
+
+// readMetadataU64 reads a big-endian uint64 field.
+func readMetadataU64(data []byte, off int, what string, i int) (int64, int, error) {
+	if off+8 > len(data) {
+		return 0, 0, fmt.Errorf("truncated %s at entry %d", what, i)
+	}
+	return int64(binary.BigEndian.Uint64(data[off : off+8])), off + 8, nil
+}
+
+// validateMetadataEntry sanitizes decoded metadata to prevent path traversal
+// and resource exhaustion from malicious peers.
+func validateMetadataEntry(meta common.FileMetadata, i int, maxObject int64) error {
+	if strings.ContainsAny(meta.Hash, "\r\n") || strings.ContainsAny(meta.Name, "\r\n") || strings.ContainsAny(meta.RemotePath, "\r\n") {
+		return fmt.Errorf("invalid characters (CRLF) in metadata at entry %d: %w", i, syscall.EBADMSG)
+	}
+	if common.HasPathTraversalChars(meta.Hash) {
+		return fmt.Errorf("invalid hash at entry %d: %w", i, syscall.EBADMSG)
+	}
+	if err := common.ValidatePath(meta.Name); err != nil {
+		return fmt.Errorf("invalid name at entry %d: %w", i, err)
+	}
+	if meta.Size < 0 || meta.Size > maxObject {
+		return fmt.Errorf("invalid file size at entry %d: %w", i, syscall.EBADMSG)
+	}
+	return nil
 }
 
 // fileKey uniquely identifies a file entry as a name+hash pair. Files with the

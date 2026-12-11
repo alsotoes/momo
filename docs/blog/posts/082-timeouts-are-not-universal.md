@@ -15,7 +15,7 @@ artifacts:
   - {type: spec, path: openspec/changes/configurable-outbound-timeouts}
   - {type: adr, path: docs/adr/0112-configurable-outbound-timeouts.md}
   - {type: issue, id: "1411"}
-related: ["081-capacity-is-not-a-constant"]
+related: ["081-capacity-is-not-a-constant", "083-one-limit-everywhere"]
 difficulty: "intermediate"
 pattern: "config-with-defaults"
 teaches:

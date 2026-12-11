@@ -135,8 +135,9 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 			log.Printf("Failed to stat file %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(rErr.Error()))
 			return
 		}
-		if fileInfo.Size() > common.MaxFileSize {
-			log.Printf("File %s size %d exceeds maximum %d: %v", common.SanitizeLog(filePath), fileInfo.Size(), common.MaxFileSize, syscall.EFBIG)
+		maxObject := common.ResolveObjectLimits(cfg.Storage.MaxObjectSize).MaxObject
+		if fileInfo.Size() > maxObject {
+			log.Printf("File %s size %d exceeds maximum %d: %v", common.SanitizeLog(filePath), fileInfo.Size(), maxObject, syscall.EFBIG)
 			return
 		}
 		file, rErr := os.Open(filePath)
@@ -593,8 +594,9 @@ func Download(cfg common.Configuration, encryptedName string, contentHash string
 
 	// 🛡️ Zero-Crash: Validate size against MaxFileSize to prevent unbounded
 	// allocation (Rule 4). An attacker could send a maliciously large size.
-	if size < 0 || size > common.MaxFileSize {
-		return fmt.Errorf("file size %d exceeds maximum %d: %w", size, common.MaxFileSize, syscall.EFBIG)
+	maxObject := common.ResolveObjectLimits(cfg.Storage.MaxObjectSize).MaxObject
+	if size < 0 || size > maxObject {
+		return fmt.Errorf("file size %d exceeds maximum %d: %w", size, maxObject, syscall.EFBIG)
 	}
 
 	// ⚡ Bolt: Stream content directly from network to decryptor to output.

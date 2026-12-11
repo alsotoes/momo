@@ -309,6 +309,9 @@ type ConfigurationStorage struct {
 	// volume superblocks, larger ones go to the per-blob local layout.
 	// 0 or negative falls back to the default (1 MiB).
 	AdaptiveThreshold int64
+	// MaxObjectSize is the object-size limit in bytes enforced by this store
+	// and every surface above it. Default 1 GiB; the ceiling is 5 TiB.
+	MaxObjectSize int64
 	// VolumeSize is the size (bytes) at which a volume superblock is sealed
 	// and a new active volume is started (R-VS, #1128). 0 defaults to 1 GiB;
 	// values above MaxVolumeSize (32 GiB) are rejected.
