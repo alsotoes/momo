@@ -53,6 +53,7 @@ Momo is engineered around two foundational philosophies that govern all subsyste
 | [REPLICATION_STRATEGIES](REFERENCE/REPLICATION_STRATEGIES.md) | Chain, Splay, Primary-Splay replication modes |
 | [CRUSH](REFERENCE/CRUSH.md) | CRUSH-lite placement algorithm (Weighted Rendezvous Hashing) |
 | [CRUSH convergence](REFERENCE/CRUSH_CONVERGENCE.md) | Evaluation of hierarchical/full CRUSH vs Momo's core directives (#1408) |
+| [Adaptive gaps](REFERENCE/ADAPTIVE_GAPS.md) | Inventory of hardcoded values: implemented, remaining, precedents |
 | [P2P](REFERENCE/P2P.md) | P2P gossip, SWIM failure detection, scatter-gather, lease consensus |
 | [MOMOFS](momofs/README.md) | MomoFS FUSE/POSIX filesystem subsystem, mount user guide, CAS inode schema |
 | [TESTING](GUIDES/TESTING.md) | Test suites, CI pipeline, contract testing, E2E tests |

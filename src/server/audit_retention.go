@@ -9,10 +9,26 @@ import (
 	"github.com/alsotoes/momo/src/storage"
 )
 
-// auditPruneInterval is how often the audit log is pruned. Retention is
-// expressed in days, so a daily pass keeps the log within one interval of the
-// configured window without scanning it more often than necessary (#1307).
-const auditPruneInterval = 24 * time.Hour
+// Audit pruning cadence. Retention is expressed in days; the sweep runs at
+// half the window so the log never lags its policy by more than that, clamped
+// to [10m, 24h] so neither short nor year-long retention changes the cost
+// class of the pass unexpectedly (#1307, #1423).
+const (
+	auditPruneMinInterval = 10 * time.Minute
+	auditPruneMaxInterval = 24 * time.Hour
+)
+
+// auditPruneIntervalFor returns the sweep cadence for a retention window.
+func auditPruneIntervalFor(retentionDays int) time.Duration {
+	d := time.Duration(retentionDays) * 24 * time.Hour / 2
+	if d < auditPruneMinInterval {
+		return auditPruneMinInterval
+	}
+	if d > auditPruneMaxInterval {
+		return auditPruneMaxInterval
+	}
+	return d
+}
 
 // pruneAuditOnce runs one retention pass: delete entries older than
 // retentionDays and record the outcome. Kept separate from the loop so both
@@ -50,7 +66,7 @@ func startAuditPruneLoop(ctx context.Context, store *storage.CASStore, collector
 		defer close(done)
 		defer common.RecoverClose("audit prune loop", nil) //nolint:staticcheck // log-only guard
 		pruneAuditOnce(store, collector, retentionDays)
-		ticker := time.NewTicker(auditPruneInterval)
+		ticker := time.NewTicker(auditPruneIntervalFor(retentionDays))
 		defer ticker.Stop()
 		for {
 			select {
