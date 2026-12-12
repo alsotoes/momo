@@ -14,7 +14,7 @@ artifacts:
   - {type: spec, path: openspec/changes/housekeeping-cadence-v1}
   - {type: adr, path: docs/adr/0122-housekeeping-cadence-v1.md}
   - {type: issue, id: "1423"}
-related: ["086-gossip-needs-its-own-timeouts"]
+related: ["086-gossip-needs-its-own-timeouts", "088-fuse-writes-should-not-fit-in-ram"]
 difficulty: "beginner"
 pattern: "derive-from-policy"
 teaches:

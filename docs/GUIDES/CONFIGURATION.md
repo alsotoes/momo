@@ -497,7 +497,7 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
         -   `adaptive` — `volume` for blobs at or below `adaptive_threshold`, per-blob local files above it (see [Adaptive Volume Storage](#adaptive-volume-storage-r-vs-1128))
 
 -   **`max_object_size`**
-    -   **Description:** Object-size limit in bytes, enforced consistently by the server, S3 gateway, storage backends, and client pre-check. The S3 single-PUT and multipart-part ceilings stay at 5 GiB; a larger object requires multipart. Raising this only helps upgraded clients: older clients keep their historical 1 GiB pre-check. FUSE is intentionally excluded until its write path streams (#1414); it keeps a separate 1 GiB default.
+    -   **Description:** Object-size limit in bytes, enforced consistently by the server, S3 gateway, storage backends, and client pre-check. The S3 single-PUT and multipart-part ceilings stay at 5 GiB; a larger object requires multipart. Raising this only helps upgraded clients: older clients keep their historical 1 GiB pre-check. FUSE writes stream through a temporary spool and follow this same limit when mounted via `-imp fs`.
     -   **Type:** Integer (bytes)
     -   **Default:** `1073741824` (1 GiB)
     -   **Valid range:** `1` to `5497558138880` (5 TiB)
@@ -513,7 +513,7 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
         | Raw / S3 blob store | `max_object_size` | Backend rejects above the limit; raw also guards its int64 offset. |
         | Volume / adaptive packaging | `max_object_size` | `volume_size`/`adaptive_threshold` choose layout, not the object cap. |
         | Client pre-check | `max_object_size` | Only for clients running this version; older clients still cap at 1 GiB. |
-        | FUSE (`momofs`) | 1 GiB default | Separate `momofs.WithMaxObjectSize`; memory-bound until #1414. |
+        | FUSE (`momofs`) | `max_object_size` | Streams through `<data>/fuse-spool`; bounded memory. Programmatic users keep the 1 GiB default unless they set `momofs.WithMaxObjectSize`. |
 
 -   **`gc_interval`**
     -   **Description:** The interval in seconds between CAS garbage collection sweeps. The GC removes orphaned blobs (refcount=0) and expired tombstones.

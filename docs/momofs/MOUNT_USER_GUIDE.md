@@ -43,6 +43,12 @@ right-size block reads are the natural follow-ups (see ROADMAP).
 - **Native ↔ mount consistency (R4-C3)**: objects written natively (S3/momo
   client) appear in the mount (subject to the store index TTL, default 1s),
   and mount writes are real store objects.
+- **Large writes are streamed**: create/write spools content under
+  `<daemon.data>/fuse-spool` while hashing it, then stores from the spool, so
+  peak memory does not grow with file size. The mounted filesystem follows
+  `[storage] max_object_size`. Spools are removed on success or error, and
+  stale spools older than 24 hours are swept on the next mount; a large write
+  temporarily needs free space for the spool.
 
 ## Example
 

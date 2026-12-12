@@ -21,10 +21,13 @@ package momofs
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -37,6 +40,10 @@ import (
 )
 
 const (
+	fuseSpoolPrefix = "momo-fuse-"
+	fuseSpoolSuffix = ".spool"
+	fuseSpoolMaxAge = 24 * time.Hour
+
 	dirPrefix       = "d-"
 	filePrefix      = "f-"
 	manifestVersion = 1
@@ -104,9 +111,13 @@ type FS struct {
 	idxList []common.FileMetadata
 	idxAt   time.Time
 
-	// maxObjectSize bounds a single write. It stays separate from the storage
-	// limit because this path buffers the object in memory (#1414).
+	// maxObjectSize bounds a single write; the mount wires the storage limit.
 	maxObjectSize int64
+
+	// spoolDir holds temporary streams while hashing; explicit values are
+	// swept for stale files on construction (#1414).
+	spoolDir   string
+	sweepSpool bool
 }
 
 type cachedEntry struct {
@@ -127,11 +138,28 @@ func New(store storage.Store, opts ...Option) *FS {
 		ttl:           0, // 0 disables caching: freshest reads within a FS
 		idxTTL:        time.Second,
 		maxEntry:      1 << 20,
+		spoolDir:      os.TempDir(),
 	}
 	for _, o := range opts {
 		o(f)
 	}
+	if f.sweepSpool {
+		sweepStaleSpools(f.spoolDir, time.Now())
+	}
 	return f
+}
+
+// WithSpoolDir sets where FUSE writes spool content before storing it. An
+// explicit directory is swept for stale spools on construction; the default
+// shared temp directory is left to the OS.
+func WithSpoolDir(dir string) Option {
+	return func(f *FS) {
+		if dir == "" {
+			return
+		}
+		f.spoolDir = dir
+		f.sweepSpool = true
+	}
 }
 
 // WithCacheTTL enables entry caching with the given TTL (R4-C3). A zero TTL (the
@@ -484,8 +512,65 @@ func (f *FS) mkdirLocked(p string, mode uint32) error {
 	return nil
 }
 
+// spoolContent streams content to a private temp file while hashing it,
+// enforcing the object limit. The caller owns the returned file and path.
+func (f *FS) spoolContent(content io.Reader) (spool *os.File, size int64, hash string, err error) {
+	if err := os.MkdirAll(f.spoolDir, 0o700); err != nil {
+		return nil, 0, "", fmt.Errorf("momofs: create spool dir: %w", syscall.EIO)
+	}
+	spool, err = os.CreateTemp(f.spoolDir, fuseSpoolPrefix+"*"+fuseSpoolSuffix)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("momofs: create spool: %w", syscall.EIO)
+	}
+	cleanup := func() {
+		_ = spool.Close()
+		_ = os.Remove(spool.Name())
+	}
+
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(spool, hasher), io.LimitReader(content, f.maxObjectSize+1))
+	if copyErr != nil {
+		cleanup()
+		return nil, 0, "", copyErr
+	}
+	if written > f.maxObjectSize {
+		cleanup()
+		return nil, 0, "", fmt.Errorf("momofs: file too large: %w", syscall.EFBIG)
+	}
+	if _, seekErr := spool.Seek(0, io.SeekStart); seekErr != nil {
+		cleanup()
+		return nil, 0, "", fmt.Errorf("momofs: rewind spool: %w", syscall.EIO)
+	}
+	return spool, written, hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// sweepStaleSpools removes abandoned spool files older than fuseSpoolMaxAge.
+// Only files with the FUSE spool prefix/suffix are considered.
+func sweepStaleSpools(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, fuseSpoolPrefix) || !strings.HasSuffix(name, fuseSpoolSuffix) {
+			continue
+		}
+		info, ierr := entry.Info()
+		if ierr != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) <= fuseSpoolMaxAge {
+			continue
+		}
+		if rerr := os.Remove(dir + string(os.PathSeparator) + name); rerr != nil {
+			log.Printf("momofs: failed to remove stale spool %s: %v", name, rerr)
+		}
+	}
+}
+
 // Create writes a new or replaces an existing regular file at p (R4-C1). The
-// content is read once, hashed, and stored content-addressed.
+// content is streamed once, hashed, and stored content-addressed.
 func (f *FS) Create(p string, mode uint32, content io.Reader) (size int64, hash string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -507,18 +592,19 @@ func (f *FS) Create(p string, mode uint32, content io.Reader) (size int64, hash 
 		return 0, "", fmt.Errorf("momofs: is a directory %q: %w", p, syscall.EISDIR)
 	}
 
-	// Hash the stream once (bounded memory), then persist under the
-	// content-derived key.
-	data, err := io.ReadAll(io.LimitReader(content, f.maxObjectSize+1))
+	// Hash once while spooling to disk, then persist without buffering the
+	// object in memory (#1414).
+	spool, size, hash, err := f.spoolContent(content)
 	if err != nil {
 		return 0, "", err
 	}
-	if int64(len(data)) > f.maxObjectSize {
-		return 0, "", fmt.Errorf("momofs: file too large: %w", syscall.EFBIG)
-	}
-	hash = common.HashBytes(data)
+	spoolPath := spool.Name()
+	defer func() {
+		_ = spool.Close()
+		_ = os.Remove(spoolPath)
+	}()
 	key := objKey(p)
-	if err := f.store.Put(key, hash, int64(len(data)), p, bytes.NewReader(data)); err != nil {
+	if err := f.store.Put(key, hash, size, p, spool); err != nil {
 		return 0, "", err
 	}
 
@@ -530,7 +616,7 @@ func (f *FS) Create(p string, mode uint32, content io.Reader) (size int64, hash 
 			// Replace: same path now addresses a new content version.
 			pm.Entries[i] = &Entry{
 				Name: base, Type: EntryFile, Mode: mode, UID: e.UID, GID: e.GID,
-				Size: int64(len(data)), MTime: now, Hash: hash,
+				Size: size, MTime: now, Hash: hash,
 			}
 			replace = true
 			break
@@ -539,14 +625,14 @@ func (f *FS) Create(p string, mode uint32, content io.Reader) (size int64, hash 
 	if !replace {
 		pm.Entries = append(pm.Entries, &Entry{
 			Name: base, Type: EntryFile, Mode: mode, UID: 0, GID: 0,
-			Size: int64(len(data)), MTime: now, Hash: hash,
+			Size: size, MTime: now, Hash: hash,
 		})
 	}
 	if err := f.writeManifest(parent, pm); err != nil {
 		return 0, "", err
 	}
 	delete(f.cached, p)
-	return int64(len(data)), hash, nil
+	return size, hash, nil
 }
 
 // Open returns a reader for the file at p. Missing files return ENOENT.

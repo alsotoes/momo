@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -252,7 +253,10 @@ func runFuseMount(cfg common.Configuration, serverId int, mountPoint, dataDirOve
 	defer cancel()
 
 	log.Printf("momofs: mounting FUSE at %s (id %d)", mountPoint, serverId)
-	if err := momofs.ServeFUSE(ctx, mountPoint, store); err != nil {
+	if err := momofs.ServeFUSE(ctx, mountPoint, store,
+		momofs.WithSpoolDir(filepath.Join(daemon.Data, "fuse-spool")),
+		momofs.WithMaxObjectSize(cfg.Storage.MaxObjectSize),
+	); err != nil {
 		return err
 	}
 	return nil
