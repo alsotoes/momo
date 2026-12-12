@@ -38,6 +38,11 @@ recovery of a crashed process.
 **When** the write fails
 **Then** no spool file remains
 
+#### Scenario: Stale spool after a crash
+**Given** a spool file older than the recovery window in the configured spool directory
+**When** the filesystem is constructed
+**Then** the stale spool is removed and newer spools are kept
+
 ### Requirement: Follow the Storage Limit
 
 After the streaming path is in place, FUSE SHALL use `[storage] max_object_size`

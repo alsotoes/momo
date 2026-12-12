@@ -1,10 +1,10 @@
 # 0126-fuse-streaming-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 `momofs.Create` reads the whole content into memory (`io.ReadAll` bounded by
@@ -25,14 +25,14 @@ larger.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
-- **Blog post**: 
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
+- **Blog post**: docs/blog/posts/088-fuse-writes-should-not-fit-in-ram.md
 
 ## References
 - Issue: #1414
 - PR: 
 - Spec: `openspec/changes/fuse-streaming-v1/`
-- Blog: 
+- Blog: docs/blog/posts/088-fuse-writes-should-not-fit-in-ram.md
 
