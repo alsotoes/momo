@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -92,6 +93,46 @@ func TestVolumeBlobStore_PutBlobNeedleLargerThanVolume(t *testing.T) {
 		t.Fatal("expected ENOSPC")
 	} else if !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("expected ENOSPC, got %v", err)
+	}
+}
+
+func TestVolumeBlobStore_OversizedNeedleKeepsActiveVolume(t *testing.T) {
+	dir := t.TempDir()
+	vbs, err := NewVolumeBlobStore(dir, 4096)
+	if err != nil {
+		t.Fatalf("NewVolumeBlobStore: %v", err)
+	}
+	defer func() { _ = vbs.Close() }()
+
+	small := []byte("small object")
+	if err := vbs.PutBlob(contentHash(small), bytes.NewReader(small)); err != nil {
+		t.Fatalf("put small: %v", err)
+	}
+	vbs.mu.RLock()
+	activeID := vbs.activeVolume.volumeID
+	vbs.mu.RUnlock()
+
+	// The first payload fits within volumeSize but its needle (header and CRC
+	// added) does not; the second is larger than a whole volume.
+	for _, n := range []int{4096 - 8, 8192} {
+		big := bytes.Repeat([]byte("x"), n)
+		if err := vbs.PutBlob(contentHash(big), bytes.NewReader(big)); !errors.Is(err, syscall.ENOSPC) {
+			t.Fatalf("put %d bytes: expected ENOSPC, got %v", n, err)
+		}
+	}
+
+	vbs.mu.RLock()
+	gotID, sealed := vbs.activeVolume.volumeID, len(vbs.sealedVolumes)
+	vbs.mu.RUnlock()
+	if gotID != activeID || sealed != 0 {
+		t.Fatalf("oversized needles rolled the volume: active %d (want %d), sealed %d", gotID, activeID, sealed)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, VolumeFilePrefix+"*"+VolumeFileExt))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("volume files = %v (err %v), want 1", files, err)
+	}
+	if err := vbs.DeleteBlob(contentHash(small)); err != nil {
+		t.Fatalf("delete from active volume: %v", err)
 	}
 }
 
