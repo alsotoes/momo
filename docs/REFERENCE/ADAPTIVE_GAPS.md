@@ -59,7 +59,17 @@ Ordered by expected operational impact, not effort.
 - **Risk:** slow external clients or high-latency links can fail before the body starts; a longer value weakens slowloris protection.
 - **Precedent:** nginx `client_header_timeout`, Apache `RequestReadTimeout` — configurable but bounded.
 - **Recommendation:** add a bounded `[s3] read_header_timeout` (for example 1–60 s) or derive from the handshake timeout. Never remove the deadline.
+- **Tracking:** [#1436](https://github.com/alsotoes/momo/issues/1436), `openspec/changes/s3-quic-timeouts-v1/`.
 - **Trigger:** external-client compatibility report.
+
+### 2.3b QUIC listener accept timeout (30 s)
+
+- **Where:** `src/transport/communicator.go` (`quicAcceptTimeout`).
+- **Risk:** a stalled accept blocks the listener goroutine with no operator control; raising the bound holds resources longer on idle attempts, while lowering it rejects slow handshakes sooner.
+- **Precedent:** server accept and stream-open timeouts are bounded and configurable alongside outbound dial timeouts.
+- **Recommendation:** add `[server] quic_accept_timeout` (default 30 s, valid 1–300 s) for connection and stream acceptance in `QUICListener.Accept`, covering native and S3 QUIC listeners.
+- **Tracking:** [#1436](https://github.com/alsotoes/momo/issues/1436), `openspec/changes/s3-quic-timeouts-v1/`.
+- **Trigger:** completing protocol deadline configuration with #1436.
 
 ### 2.4 Connection-capacity model (4 MiB per connection, 10k clamp)
 
