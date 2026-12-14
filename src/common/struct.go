@@ -258,6 +258,10 @@ type ConfigurationP2P struct {
 	PingTimeout int
 	// IndirectPingCount is the number of peers to ask for indirect pings.
 	IndirectPingCount int
+	// WriteTimeout is the P2P transport write deadline, in seconds. Default 5.
+	WriteTimeout int
+	// ReadTimeout is the P2P transport read deadline, in seconds. Default 30.
+	ReadTimeout int
 	// ScatterGatherTimeout is the timeout for scatter-gather queries, in seconds.
 	ScatterGatherTimeout int
 	// LeaseTimeout is the default lease duration for consensus operations, in seconds.
@@ -518,6 +522,27 @@ type ConfigurationServer struct {
 	// IdleTimeoutSeconds is the rolling idle timeout applied to outbound
 	// connections, in seconds. Default 30.
 	IdleTimeoutSeconds int
+	// HomeostasisModerateWater is the CPU/memory percentage above which the
+	// admission limit drops to HomeostasisModerateLimit. Default 80.
+	HomeostasisModerateWater int
+	// HomeostasisCriticalWater is the CPU/memory percentage above which the
+	// admission limit drops to HomeostasisCriticalLimit. Default 90.
+	HomeostasisCriticalWater int
+	// HomeostasisModerateLimit is the admission limit as a percentage of
+	// capacity above the moderate water mark. Default 50.
+	HomeostasisModerateLimit int
+	// HomeostasisCriticalLimit is the admission limit as a percentage of
+	// capacity above the critical water mark. Default 25.
+	HomeostasisCriticalLimit int
+	// ReplicationForwardTimeoutSeconds is the base deadline for replication
+	// forwarders to finish and ACK, in seconds. Default 30.
+	ReplicationForwardTimeoutSeconds int
+	// ReplicationForwardMinRateMiB sizes the forwarding deadline by object
+	// size (MiB/s). Default 10; 0 disables size scaling.
+	ReplicationForwardMinRateMiB int
+	// ReplicationForwardMaxTimeoutSeconds caps the size-scaled forwarding
+	// deadline, in seconds. Default 600; must be at least the base.
+	ReplicationForwardMaxTimeoutSeconds int
 }
 
 // ConfigurationCoordination controls lease-based election of coordination roles

@@ -16,7 +16,7 @@ artifacts:
   - {type: spec, path: openspec/changes/max-object-size-v1}
   - {type: adr, path: docs/adr/0120-max-object-size-v1.md}
   - {type: issue, id: "1413"}
-related: ["082-timeouts-are-not-universal"]
+related: ["082-timeouts-are-not-universal", "084-admission-does-not-know-your-hardware"]
 difficulty: "intermediate"
 pattern: "config-with-defaults"
 teaches:

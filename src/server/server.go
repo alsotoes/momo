@@ -308,9 +308,11 @@ func startP2PTransport(cfg common.Configuration, serverId int, daemons []*common
 		log.Printf("CRITICAL: P2P transport is running without TLS — all P2P traffic is plaintext. Configure tls_cert_file, tls_key_file, and tls_ca_file under [p2p] for production.")
 	}
 	transport := p2p.NewTCPTransport(p2p.TCPTransportConfig{
-		LocalID:   int32(serverId),
-		AuthFunc:  func(id int32) bool { return id >= 0 && int(id) < len(daemons) },
-		TLSConfig: tlsConfig,
+		LocalID:      int32(serverId),
+		AuthFunc:     func(id int32) bool { return id >= 0 && int(id) < len(daemons) },
+		TLSConfig:    tlsConfig,
+		WriteTimeout: time.Duration(cfg.P2P.WriteTimeout) * time.Second,
+		ReadTimeout:  time.Duration(cfg.P2P.ReadTimeout) * time.Second,
 	})
 	if err := transport.Listen(gossipAddr); err != nil {
 		log.Printf("P2P: failed to listen on %s: %v", gossipAddr, err)

@@ -285,7 +285,7 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 
 	// 🛡️ Epigenetics & Homeostasis (Principles 6 & 10 in ADAPTIVE_SYSTEMS.md):
 	// Probe host constraints on boot and dynamically control connection admission.
-	rt.concurrency = NewAdaptiveConcurrencyController()
+	rt.concurrency = NewAdaptiveConcurrencyController(homeostasisThresholds(rt.cfg))
 	log.Printf("Epigenetic Concurrency Initialized: capacity=%d slots", rt.concurrency.Capacity())
 	// Homeostatic admission (#1145): feed CPU/memory pressure so the limit
 	// tracks load instead of staying at the boot-time capacity.
@@ -694,7 +694,7 @@ func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) 
 		rt: rt, comm: comm, remoteAddr: remoteAddr, fileName: fileName,
 		storageKey: storageKey, remotePath: req.remotePath, meta: meta,
 		mode: mode, finalTs: finalTs, factor: factor, canDedup: canDedup,
-		tracker: &forwardTracker{},
+		tracker: &forwardTracker{timeout: replicationForwardDeadline(rt.cfg, meta.Size)},
 	}
 
 	var handled bool
@@ -848,10 +848,11 @@ func (j *replicationJob) finalize(uploadStart time.Time) bool {
 // forwardTracker coordinates forwarding goroutines, their durable ACKs, and a
 // bounded wait so an unresponsive peer cannot block the handler forever.
 type forwardTracker struct {
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	failed bool
-	acks   atomic.Int32
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	failed  bool
+	acks    atomic.Int32
+	timeout time.Duration
 }
 
 func (t *forwardTracker) add(n int) { t.wg.Add(n) }
@@ -880,11 +881,15 @@ func (t *forwardTracker) wait(mc *MetricsCollector, fileName string) {
 		defer close(done)
 		t.wg.Wait()
 	}()
+	deadline := t.timeout
+	if deadline <= 0 {
+		deadline = forwardTimeout()
+	}
 	select {
 	case <-done:
 		// all forwarders completed
-	case <-time.After(forwardTimeout()):
-		log.Printf("AUDIT: Replication forwarding timed out after %v for %s", forwardTimeout(), fileName)
+	case <-time.After(deadline):
+		log.Printf("AUDIT: Replication forwarding timed out after %v for %s", deadline, fileName)
 		mc.IncErrors()
 		t.fail()
 	}

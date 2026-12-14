@@ -99,9 +99,25 @@ func createMultipartSpillDir() (string, error) {
 	return dir, nil
 }
 
-// multipartReapInterval is how often expired sessions and orphaned spill
-// directories are swept. The TTL is the policy; this is only the granularity.
-const multipartReapInterval = 10 * time.Minute
+// Multipart reaping cadence. The TTL is the policy; the sweep runs at half of
+// it so expired parts are not left far past their deadline, clamped to
+// [1m, 10m] to bound sweep cost (#1423).
+const (
+	multipartReapMinInterval = time.Minute
+	multipartReapMaxInterval = 10 * time.Minute
+)
+
+// multipartReapIntervalFor returns the sweep cadence for an upload TTL.
+func multipartReapIntervalFor(ttl time.Duration) time.Duration {
+	d := ttl / 2
+	if d < multipartReapMinInterval {
+		return multipartReapMinInterval
+	}
+	if d > multipartReapMaxInterval {
+		return multipartReapMaxInterval
+	}
+	return d
+}
 
 // ReapExpiredMultipartUploads drops incomplete multipart sessions older than ttl
 // along with their spooled parts, and removes spill directories left behind by a
@@ -216,7 +232,7 @@ func StartMultipartReaper(ctx context.Context, ttl time.Duration) <-chan struct{
 			log.Printf("AUDIT: multipart reaper start: %d session(s), %d orphan(s)", sessions, orphans)
 		}
 
-		ticker := time.NewTicker(multipartReapInterval)
+		ticker := time.NewTicker(multipartReapIntervalFor(ttl))
 		defer ticker.Stop()
 		for {
 			select {

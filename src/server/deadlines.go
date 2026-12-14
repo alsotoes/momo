@@ -51,6 +51,38 @@ func homeostasisInterval(cfg common.Configuration) time.Duration {
 	return defaultHomeostasisInterval
 }
 
+// homeostasisThresholds maps the configured watermarks into the admission
+// controller's threshold set.
+func homeostasisThresholds(cfg common.Configuration) HomeostasisThresholds {
+	return HomeostasisThresholds{
+		ModerateWater: cfg.Server.HomeostasisModerateWater,
+		CriticalWater: cfg.Server.HomeostasisCriticalWater,
+		ModerateLimit: cfg.Server.HomeostasisModerateLimit,
+		CriticalLimit: cfg.Server.HomeostasisCriticalLimit,
+	}
+}
+
+// replicationForwardDeadline sizes the forwarding wait by object size: a base
+// floor plus one second per MiB at the configured minimum rate, capped so a
+// stalled peer cannot block a handler forever. A zero config keeps the legacy
+// global value (tests and programmatically built configurations).
+func replicationForwardDeadline(cfg common.Configuration, size int64) time.Duration {
+	base := time.Duration(cfg.Server.ReplicationForwardTimeoutSeconds) * time.Second
+	if cfg.Server.ReplicationForwardTimeoutSeconds <= 0 {
+		return forwardTimeout()
+	}
+	rateMiB := cfg.Server.ReplicationForwardMinRateMiB
+	if size <= 0 || rateMiB <= 0 {
+		return base
+	}
+	per := time.Duration(float64(size) / (float64(rateMiB) * float64(common.MiB)) * float64(time.Second))
+	deadline := base + per
+	if capDeadline := time.Duration(cfg.Server.ReplicationForwardMaxTimeoutSeconds) * time.Second; capDeadline > 0 && deadline > capDeadline {
+		deadline = capDeadline
+	}
+	return deadline
+}
+
 // maxConcurrentConnections bounds simultaneous replication connections.
 func maxConcurrentConnections(cfg common.Configuration) int {
 	if cfg.Server.MaxConcurrentConnections > 0 {

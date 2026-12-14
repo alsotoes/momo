@@ -252,11 +252,22 @@ This section controls the behavior of the decentralized polymorphic system and t
 | `metadata_deadline` | `60` (s) | Deadline for receiving object metadata after the handshake. Raise for very large metadata batches. |
 | `max_concurrent_connections` | `1000` | Simultaneous replication connections accepted by the propagation server. |
 | `homeostasis_interval` | `10` (s) | How often admission samples host CPU/memory to adjust the connection limit. Shorten for fast-moving load, lengthen to reduce sampling overhead. |
+| `homeostasis_moderate_water` | `80` (%) | CPU or memory percentage above which the admission limit drops to `homeostasis_moderate_limit`. Raise on dedicated storage nodes; lower for shared or memory-tight hosts. |
+| `homeostasis_critical_water` | `90` (%) | CPU or memory percentage above which the admission limit drops to `homeostasis_critical_limit`. Must be greater than the moderate water mark and at most 100. |
+| `homeostasis_moderate_limit` | `50` (%) | Admission limit as a percentage of the probed connection capacity while above the moderate water mark. |
+| `homeostasis_critical_limit` | `25` (%) | Admission limit as a percentage of capacity while above the critical water mark. Must be at most the moderate limit. |
+| `replication_forward_timeout` | `30` (s) | Base deadline for replication forwarders to finish and ACK before the upload is reported failed. Raise for slow peers or large objects; absent keeps the historical 30 s. |
+| `replication_forward_min_rate` | `10` (MiB/s) | Sizes the forwarding deadline by object size: `timeout + size / rate`, capped by `replication_forward_max_timeout`. `0` disables size scaling. |
+| `replication_forward_max_timeout` | `600` (s) | Upper bound on the size-scaled forwarding deadline. Must be at least the base timeout. |
 | `dial_timeout` | `10` (s) | Outbound TCP dial timeout for peer and replication connections. Raise for high-latency WAN links; lower to fail over faster. |
 | `idle_timeout` | `30` (s) | Rolling idle timeout on outbound connections. Lower detects dead peers sooner; raise for long quiet streams. |
 
 Zero or absent values keep the historical defaults, so an existing config is
-unchanged.
+unchanged. The watermarks are ordered (`0 < moderate < critical <= 100`) and
+the limits must satisfy `0 < critical_limit <= moderate_limit <= 100`; an
+invalid combination fails at load. The replication forwarding deadline is
+`max(base, base + size/min_rate)` capped by `max_timeout`; defaults keep small
+objects at 30 s and let a 1 GiB object wait about 132 s.
 
 ### [coordination] — Metrics-Controller Election (optional, #1144)
 
@@ -405,6 +416,16 @@ This section controls the P2P gossip transport layer for decentralized cluster c
     -   **Type:** String
     -   **Default:** `4450`
 
+-   **`write_timeout`**
+    -   **Description:** Deadline for writing one P2P RPC frame to a peer, in seconds. Raise it for high-latency WAN links or very slow peers; lower it to fail writes faster.
+    -   **Type:** Integer
+    -   **Default:** `5`
+
+-   **`read_timeout`**
+    -   **Description:** Deadline for reading the next P2P RPC from a peer, in seconds. A silent peer trips it and is removed; lower it for faster dead-peer detection, raise it for slow or heavily loaded links.
+    -   **Type:** Integer
+    -   **Default:** `30`
+
 -   **`gossip_interval`**
     -   **Description:** The interval in seconds between gossip rounds. Each round sends heartbeats to a random subset of peers.
     -   **Type:** Integer
@@ -476,7 +497,7 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
         -   `adaptive` — `volume` for blobs at or below `adaptive_threshold`, per-blob local files above it (see [Adaptive Volume Storage](#adaptive-volume-storage-r-vs-1128))
 
 -   **`max_object_size`**
-    -   **Description:** Object-size limit in bytes, enforced consistently by the server, S3 gateway, storage backends, and client pre-check. The S3 single-PUT and multipart-part ceilings stay at 5 GiB; a larger object requires multipart. Raising this only helps upgraded clients: older clients keep their historical 1 GiB pre-check. FUSE is intentionally excluded until its write path streams (#1414); it keeps a separate 1 GiB default.
+    -   **Description:** Object-size limit in bytes, enforced consistently by the server, S3 gateway, storage backends, and client pre-check. The S3 single-PUT and multipart-part ceilings stay at 5 GiB; a larger object requires multipart. Raising this only helps upgraded clients: older clients keep their historical 1 GiB pre-check. FUSE writes stream through a temporary spool and follow this same limit when mounted via `-imp fs`.
     -   **Type:** Integer (bytes)
     -   **Default:** `1073741824` (1 GiB)
     -   **Valid range:** `1` to `5497558138880` (5 TiB)
@@ -492,7 +513,7 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
         | Raw / S3 blob store | `max_object_size` | Backend rejects above the limit; raw also guards its int64 offset. |
         | Volume / adaptive packaging | `max_object_size` | `volume_size`/`adaptive_threshold` choose layout, not the object cap. |
         | Client pre-check | `max_object_size` | Only for clients running this version; older clients still cap at 1 GiB. |
-        | FUSE (`momofs`) | 1 GiB default | Separate `momofs.WithMaxObjectSize`; memory-bound until #1414. |
+        | FUSE (`momofs`) | `max_object_size` | Streams through `<data>/fuse-spool`; bounded memory. Programmatic users keep the 1 GiB default unless they set `momofs.WithMaxObjectSize`. |
 
 -   **`gc_interval`**
     -   **Description:** The interval in seconds between CAS garbage collection sweeps. The GC removes orphaned blobs (refcount=0) and expired tombstones.
@@ -1052,8 +1073,10 @@ retention_days=365
 | `enabled` | no | Defaults to `false`. |
 | `retention_days` | no | Must be ≥ 1 when set; defaults to `365`. |
 
-Retention is enforced: at daemon startup and then once every 24 hours, entries
-older than `retention_days` are deleted from the log. Because the log is
+Retention is enforced: at daemon startup and then twice per retention window
+(half the window, clamped to [10 minutes, 24 hours]; the 365-day default keeps
+the historical 24-hour sweep), entries older than `retention_days` are deleted
+from the log. Because the log is
 hash-chained, the hash of the last deleted entry is recorded as the new chain
 anchor (`audit_meta` bucket), so `VerifyAuditLog` still validates everything that
 survives. Pruning deliberately gives up tamper evidence for entries older than
@@ -1071,7 +1094,7 @@ single-seek reads, sparse hole-punching deletion, and instant crash recovery.
 | Key | Required | Description |
 |-----|----------|-------------|
 | `backend` | no | `volume` packs **all** blobs into superblocks; `adaptive` routes blobs at or below `adaptive_threshold` to superblocks and larger ones to the per-blob local layout. |
-| `multipart_upload_ttl` | Go duration | `24h` | How long an incomplete S3 multipart upload keeps its spooled parts before being discarded. `0` disables reaping (an abandoned upload then pins its parts until the daemon restarts). A live upload is never touched; spilled parts live under `<data>/multipart-spill` (private 0700, ownership-marked), and the sweep also removes directories left behind by a daemon that died mid-upload. |
+| `multipart_upload_ttl` | Go duration | `24h` | How long an incomplete S3 multipart upload keeps its spooled parts before being discarded. `0` disables reaping (an abandoned upload then pins its parts until the daemon restarts). A live upload is never touched; spilled parts live under `<data>/multipart-spill` (private 0700, ownership-marked), and the sweep also removes directories left behind by a daemon that died mid-upload. The sweep runs at half the TTL, clamped to [1 minute, 10 minutes], so short TTLs are not held for the old fixed 10-minute cadence. |
 | `adaptive_threshold` | no | Size boundary in bytes for the `adaptive` backend (default `1048576`, 1 MiB). |
 | `volume_size` | no | Bytes at which a superblock is sealed and a new one starts (default `1073741824`, 1 GiB; max 32 GiB). |
 

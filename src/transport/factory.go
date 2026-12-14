@@ -9,13 +9,10 @@ import (
 	"net"
 	"os"
 	"syscall"
-	"time"
 
 	"github.com/alsotoes/momo/src/common"
 	"github.com/quic-go/quic-go"
 )
-
-const quicDialTimeout = 10 * time.Second
 
 // ProtocolFactory is responsible for creating Communicator instances based on configuration.
 type ProtocolFactory struct {
@@ -95,7 +92,7 @@ func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 		}
 		return f.NewCommunicator(conn)
 	case "momo-quic", "s3-quic":
-		ctx, cancel := context.WithTimeout(context.Background(), quicDialTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), f.cfg.DialTimeout())
 		defer cancel()
 		var clientCert *tls.Certificate
 		if f.tlsConfig != nil && len(f.tlsConfig.Certificates) > 0 {
