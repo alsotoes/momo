@@ -45,8 +45,7 @@ func checkHandshakeTimestampFresh(ts int64) bool {
 // MomoTCPCommunicator implements the Communicator interface for the legacy Momo TCP protocol.
 type MomoTCPCommunicator struct {
 	*common.IdleTimeoutConn
-	controlTimeout   time.Duration
-	operationTimeout time.Duration
+	nativeTimeouts
 	store            storage.Store
 	globalLister     GlobalLister
 	leaseAcquirer    LeaseAcquirer
@@ -63,57 +62,10 @@ func NewMomoTCPCommunicator(conn net.Conn) *MomoTCPCommunicator {
 }
 
 func newMomoTCPCommunicator(conn net.Conn, control, operation, idle time.Duration) *MomoTCPCommunicator {
-	if control <= 0 {
-		control = common.DefaultNativeControlTimeout
-	}
-	if operation <= 0 {
-		operation = common.DefaultNativeOperationTimeout
-	}
-	if idle <= 0 {
-		idle = common.DefaultIdleTimeout
-	}
+	idleConn := common.NewIdleTimeoutConn(conn, nativeIdleTimeoutOrDefault(idle))
 	return &MomoTCPCommunicator{
-		IdleTimeoutConn:  common.NewIdleTimeoutConn(conn, idle),
-		controlTimeout:   control,
-		operationTimeout: operation,
-	}
-}
-
-func (m *MomoTCPCommunicator) controlTimeoutOrDefault() time.Duration {
-	if m.controlTimeout > 0 {
-		return m.controlTimeout
-	}
-	return common.DefaultNativeControlTimeout
-}
-
-func (m *MomoTCPCommunicator) operationTimeoutOrDefault() time.Duration {
-	if m.operationTimeout > 0 {
-		return m.operationTimeout
-	}
-	return common.DefaultNativeOperationTimeout
-}
-
-func (m *MomoTCPCommunicator) setControlWriteDeadline() {
-	if m.IdleTimeoutConn != nil {
-		_ = m.SetWriteDeadline(time.Now().Add(m.controlTimeoutOrDefault()))
-	}
-}
-
-func (m *MomoTCPCommunicator) setControlReadDeadline() {
-	if m.IdleTimeoutConn != nil {
-		_ = m.SetReadDeadline(time.Now().Add(m.controlTimeoutOrDefault()))
-	}
-}
-
-func (m *MomoTCPCommunicator) setOperationReadDeadline() {
-	if m.IdleTimeoutConn != nil {
-		_ = m.SetReadDeadline(time.Now().Add(m.operationTimeoutOrDefault()))
-	}
-}
-
-func (m *MomoTCPCommunicator) clearWriteDeadline() {
-	if m.IdleTimeoutConn != nil {
-		_ = m.SetWriteDeadline(time.Time{})
+		IdleTimeoutConn: idleConn,
+		nativeTimeouts:  newNativeTimeouts(control, operation, idleConn),
 	}
 }
 

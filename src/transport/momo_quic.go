@@ -46,10 +46,9 @@ func (q *quicStreamConn) RemoteAddr() net.Addr { return q.conn.RemoteAddr() }
 // MomoQUICCommunicator implements the Communicator interface for the Momo protocol over QUIC.
 type MomoQUICCommunicator struct {
 	*quic.Stream
-	conn             *quic.Conn
-	timeoutConn      *common.IdleTimeoutConn
-	controlTimeout   time.Duration
-	operationTimeout time.Duration
+	conn        *quic.Conn
+	timeoutConn *common.IdleTimeoutConn
+	nativeTimeouts
 	closeOnce        sync.Once
 	store            storage.Store
 	globalLister     GlobalLister
@@ -67,59 +66,12 @@ func NewMomoQUICCommunicator(stream *quic.Stream, conn *quic.Conn) *MomoQUICComm
 }
 
 func newMomoQUICCommunicator(stream *quic.Stream, conn *quic.Conn, control, operation, idle time.Duration) *MomoQUICCommunicator {
-	if control <= 0 {
-		control = common.DefaultNativeControlTimeout
-	}
-	if operation <= 0 {
-		operation = common.DefaultNativeOperationTimeout
-	}
-	if idle <= 0 {
-		idle = common.DefaultIdleTimeout
-	}
+	idleConn := common.NewIdleTimeoutConn(&quicStreamConn{Stream: stream, conn: conn}, nativeIdleTimeoutOrDefault(idle))
 	return &MomoQUICCommunicator{
-		Stream:           stream,
-		conn:             conn,
-		timeoutConn:      common.NewIdleTimeoutConn(&quicStreamConn{Stream: stream, conn: conn}, idle),
-		controlTimeout:   control,
-		operationTimeout: operation,
-	}
-}
-
-func (m *MomoQUICCommunicator) controlTimeoutOrDefault() time.Duration {
-	if m.controlTimeout > 0 {
-		return m.controlTimeout
-	}
-	return common.DefaultNativeControlTimeout
-}
-
-func (m *MomoQUICCommunicator) operationTimeoutOrDefault() time.Duration {
-	if m.operationTimeout > 0 {
-		return m.operationTimeout
-	}
-	return common.DefaultNativeOperationTimeout
-}
-
-func (m *MomoQUICCommunicator) setControlWriteDeadline() {
-	if m.timeoutConn != nil {
-		_ = m.timeoutConn.SetWriteDeadline(time.Now().Add(m.controlTimeoutOrDefault()))
-	}
-}
-
-func (m *MomoQUICCommunicator) setControlReadDeadline() {
-	if m.timeoutConn != nil {
-		_ = m.timeoutConn.SetReadDeadline(time.Now().Add(m.controlTimeoutOrDefault()))
-	}
-}
-
-func (m *MomoQUICCommunicator) setOperationReadDeadline() {
-	if m.timeoutConn != nil {
-		_ = m.timeoutConn.SetReadDeadline(time.Now().Add(m.operationTimeoutOrDefault()))
-	}
-}
-
-func (m *MomoQUICCommunicator) clearWriteDeadline() {
-	if m.timeoutConn != nil {
-		_ = m.timeoutConn.SetWriteDeadline(time.Time{})
+		Stream:         stream,
+		conn:           conn,
+		timeoutConn:    idleConn,
+		nativeTimeouts: newNativeTimeouts(control, operation, idleConn),
 	}
 }
 

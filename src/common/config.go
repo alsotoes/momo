@@ -485,24 +485,44 @@ func defaultServerConfig() ConfigurationServer {
 // loadServerConfig parses the [server] deadline section (#1149 Phase 4).
 func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	cfg := defaultServerConfig()
-	if v, err := section.Key("handshake_timeout").Int(); err == nil {
-		cfg.HandshakeTimeout = v
+	applyServerInts(section, &cfg)
+	if err := parseNativeTimeouts(section, &cfg); err != nil {
+		return ConfigurationServer{}, err
 	}
-	if v, err := section.Key("metadata_deadline").Int(); err == nil {
-		cfg.MetadataDeadline = v
+	if err := validateServerConfig(cfg); err != nil {
+		return ConfigurationServer{}, err
 	}
-	if v, err := section.Key("max_concurrent_connections").Int(); err == nil {
-		cfg.MaxConcurrentConnections = v
+	return cfg, nil
+}
+
+// applyServerInts applies the historical optional server keys, ignoring
+// unparsable values to preserve the legacy loader behavior.
+func applyServerInts(section *ini.Section, cfg *ConfigurationServer) {
+	ints := map[string]*int{
+		"handshake_timeout":               &cfg.HandshakeTimeout,
+		"metadata_deadline":               &cfg.MetadataDeadline,
+		"max_concurrent_connections":      &cfg.MaxConcurrentConnections,
+		"homeostasis_interval":            &cfg.HomeostasisIntervalSeconds,
+		"dial_timeout":                    &cfg.DialTimeoutSeconds,
+		"idle_timeout":                    &cfg.IdleTimeoutSeconds,
+		"homeostasis_moderate_water":      &cfg.HomeostasisModerateWater,
+		"homeostasis_critical_water":      &cfg.HomeostasisCriticalWater,
+		"homeostasis_moderate_limit":      &cfg.HomeostasisModerateLimit,
+		"homeostasis_critical_limit":      &cfg.HomeostasisCriticalLimit,
+		"replication_forward_timeout":     &cfg.ReplicationForwardTimeoutSeconds,
+		"replication_forward_min_rate":    &cfg.ReplicationForwardMinRateMiB,
+		"replication_forward_max_timeout": &cfg.ReplicationForwardMaxTimeoutSeconds,
 	}
-	if v, err := section.Key("homeostasis_interval").Int(); err == nil {
-		cfg.HomeostasisIntervalSeconds = v
+	for key, dst := range ints {
+		if v, err := section.Key(key).Int(); err == nil {
+			*dst = v
+		}
 	}
-	if v, err := section.Key("dial_timeout").Int(); err == nil {
-		cfg.DialTimeoutSeconds = v
-	}
-	if v, err := section.Key("idle_timeout").Int(); err == nil {
-		cfg.IdleTimeoutSeconds = v
-	}
+}
+
+// parseNativeTimeouts applies the optional native protocol deadlines; an
+// explicitly present key must be a positive integer.
+func parseNativeTimeouts(section *ini.Section, cfg *ConfigurationServer) error {
 	for key, dst := range map[string]*int{
 		"native_control_timeout":   &cfg.NativeControlTimeoutSeconds,
 		"native_operation_timeout": &cfg.NativeOperationTimeoutSeconds,
@@ -512,41 +532,23 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 		}
 		v, err := section.Key(key).Int()
 		if err != nil || v <= 0 {
-			return ConfigurationServer{}, fmt.Errorf("'%s' must be a positive integer: %w", key, syscall.EINVAL)
+			return fmt.Errorf("'%s' must be a positive integer: %w", key, syscall.EINVAL)
 		}
 		*dst = v
 	}
-	if v, err := section.Key("homeostasis_moderate_water").Int(); err == nil {
-		cfg.HomeostasisModerateWater = v
-	}
-	if v, err := section.Key("homeostasis_critical_water").Int(); err == nil {
-		cfg.HomeostasisCriticalWater = v
-	}
-	if v, err := section.Key("homeostasis_moderate_limit").Int(); err == nil {
-		cfg.HomeostasisModerateLimit = v
-	}
-	if v, err := section.Key("homeostasis_critical_limit").Int(); err == nil {
-		cfg.HomeostasisCriticalLimit = v
-	}
-	if v, err := section.Key("replication_forward_timeout").Int(); err == nil {
-		cfg.ReplicationForwardTimeoutSeconds = v
-	}
-	if v, err := section.Key("replication_forward_min_rate").Int(); err == nil {
-		cfg.ReplicationForwardMinRateMiB = v
-	}
-	if v, err := section.Key("replication_forward_max_timeout").Int(); err == nil {
-		cfg.ReplicationForwardMaxTimeoutSeconds = v
-	}
-	if err := validateServerConfig(cfg); err != nil {
-		return ConfigurationServer{}, err
-	}
-	return cfg, nil
+	return nil
+}
+
+func serverDeadlinesPositive(cfg ConfigurationServer) bool {
+	return cfg.HandshakeTimeout > 0 && cfg.MetadataDeadline > 0 && cfg.MaxConcurrentConnections > 0 &&
+		cfg.HomeostasisIntervalSeconds > 0 && cfg.DialTimeoutSeconds > 0 && cfg.IdleTimeoutSeconds > 0 &&
+		cfg.NativeControlTimeoutSeconds > 0 && cfg.NativeOperationTimeoutSeconds > 0
 }
 
 // validateServerConfig enforces the positive deadlines and the ordered
 // homeostatic watermarks/limits.
 func validateServerConfig(cfg ConfigurationServer) error {
-	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 || cfg.HomeostasisIntervalSeconds <= 0 || cfg.DialTimeoutSeconds <= 0 || cfg.IdleTimeoutSeconds <= 0 || cfg.NativeControlTimeoutSeconds <= 0 || cfg.NativeOperationTimeoutSeconds <= 0 {
+	if !serverDeadlinesPositive(cfg) {
 		return fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections, homeostasis_interval, dial_timeout, idle_timeout, native_control_timeout and native_operation_timeout must be positive: %w", syscall.EINVAL)
 	}
 	if cfg.HomeostasisModerateWater <= 0 || cfg.HomeostasisCriticalWater > 100 ||
