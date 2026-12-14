@@ -44,6 +44,13 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           DISPATCH_PR_NUMBER: ${{ github.event.inputs.pr_number }}
         run: |
+          # Fork PRs do not receive repository secrets. Skip cleanly instead of
+          # failing the check; a maintainer reviews and merges fork PRs.
+          if [[ -z "${GEMINI_API_KEY:-}" ]]; then
+            echo "::notice title=Gemini AI Reviewer skipped::GEMINI_API_KEY is unavailable (for example on a fork PR); maintainer review is required."
+            exit 0
+          fi
+
           # Use workflow_dispatch PR number if PR_NUMBER is empty (workflow_dispatch trigger)
           if [[ -z "$PR_NUMBER" || "$PR_NUMBER" == "null" ]]; then
             PR_NUMBER="$DISPATCH_PR_NUMBER"

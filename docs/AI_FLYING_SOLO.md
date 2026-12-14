@@ -19,7 +19,7 @@ The authoritative surface for how agents, plugins and automation operate in this
 - **Rule 58**: Pre-push branch validation
 - **Rule 59**: No-assumption doubt protocol (AIFS)
 - **Rule 60**: This document is the authoritative workflow guide
-- **Rule 61**: Clean rebase via cherry-pick (avoid pre-commit hook spurious commits on force-push)
+- **Rule 61**: Sync contributor branches without force — merge `master` into external PR branches; never rebase or force-push a contributor branch
 - **Rule 62**: Stale reviewer re-trigger (comment to re-run Gemini review after push)
 - **Rule 63**: Post-merge branch cleanup (local `git branch -D`, remote `--delete-branch`, periodic audit)
 - **Rule 64**: Pre-existing CI failure diagnosis — reproduce on master before blocking PR
@@ -496,8 +496,8 @@ When a Jules PR requires significant cleanup (rogue commits, wrong dates, bogus 
    git cherry-pick <legitimate-fix-commit>
    # Fix dates, drop rogue changes, gofmt
    ```
-3. **Force-push to PR head**: `git push --force-with-lease origin fix/<N>-<slug>:<jules-branch>`
-4. **Update PR body**: Add `Resolves #<canonical>`, full reviewer summary (Rule 54).
+3. **Open a maintainer-owned PR**: push `fix/<N>-<slug>` to `origin` and open a new PR referencing the canonical issue. Never force-push the Jules contributor branch (Rule 61); close the original PR with a link to the replacement once it is ready.
+4. **Update the replacement PR body**: Add `Resolves #<canonical>`, full reviewer summary (Rule 54).
 5. **Post STOP comment** if Jules pushed concurrently (Rule 66).
 6. **Monitor CI + reviewer** on new head.
 
@@ -676,7 +676,7 @@ If no script change is needed, add a PR comment explaining why.
 
 ### Pre-Commit Hooks Updating Benchmark Docs
 **Pitfall**: The pre-commit hook regenerates `docs/REFERENCE/PERFORMANCE.md` and `.github/data/benchmark_history.csv`, adding unexpected files to the commit.
-**Solution**: This is expected behavior. Include these files in the commit. Do NOT revert them. Per Rule 61, when rebasing, resolve these by taking the master version (`--theirs`) since they are regenerated.
+**Solution**: This is expected behavior. Include these files in the commit, or use `--no-verify` for implementation commits; do NOT revert them. Never force-push to resolve them (Rule 61).
 
 ### Benchstat Check Timing & Frozen Check Status
 **Pitfall**: The `benchstat` CI check can take **7+ minutes** to complete, and `gh pr checks` may report a check (e.g., `benchstat`) as `pending` for 15+ minutes with a frozen `updatedAt` while the underlying job is actually `completed/success`.
@@ -719,7 +719,7 @@ If no script change is needed, add a PR comment explaining why.
 
 ### Pre-Commit Hooks Updating Benchmark Docs
 **Pitfall**: The pre-commit hook regenerates `docs/REFERENCE/PERFORMANCE.md` and `.github/data/benchmark_history.csv`, adding unexpected files to the commit.
-**Solution**: This is expected behavior. Include these files in the commit. Do NOT revert them. Per Rule 61, when rebasing, resolve these by taking the master version (`--theirs`) since they are regenerated.
+**Solution**: This is expected behavior. Include these files in the commit, or use `--no-verify` for implementation commits; do NOT revert them. Never force-push to resolve them (Rule 61).
 
 ### Benchstat Check Timing & Frozen Check Status
 **Pitfall**: The `benchstat` CI check can take **7+ minutes** to complete, and `gh pr checks` may report a check (e.g., `benchstat`) as `pending` for 15+ minutes with a frozen `updatedAt` while the underlying job is actually `completed/success`.
@@ -754,7 +754,7 @@ If any runs are `in_progress` or `queued`, wait. If any failed, fix `master` fir
 
 ### Jules PR Takeover Without Rebuild (Rule 79)
 **Pitfall**: Taking over a Jules PR and pushing incremental fixes instead of a clean rebuild. Jules PRs often contain rogue commits (go.mod/go.sum reverts, bazil restore, future-dated learning entries, bogus Resolves). Incremental fixes compound the problems; the reviewer sees merge-inflated diffs and spurious violations.
-**Solution**: Always do a clean rebuild on current master: `git checkout -b fix/<N>-<slug> origin/master`, cherry-pick only the legitimate fix, fix dates, drop rogue changes, then force-push the clean rebuild to the PR head.
+**Solution**: Always do a clean rebuild on current master on a maintainer-owned branch: `git checkout -b fix/<N>-<slug> origin/master`, cherry-pick only the legitimate fix, fix dates, drop rogue changes, and open a replacement PR (never force-push the contributor branch per Rule 61).
 
 ### Auto-Trace Proliferation Without Consolidation (Rule 80)
 **Pitfall**: Multiple auto-trace issues created for the same PR (e.g., #982/#983 for #981, #977/#978/#979 for #976). Each auto-trace clutters the tracker and the PR body lacks a proper `Resolves`.
@@ -794,9 +794,9 @@ If any runs are `in_progress` or `queued`, wait. If any failed, fix `master` fir
 **Pitfall**: Opening a PR for a typo fix or link correction. Wastes CI time and review slots.
 **Solution**: For pure doc fixes (typos, links, clarifications, zero code/behavior): `git commit -m "docs: <description> (#ISSUE_N)" --no-verify` directly on master. Criteria: no code changes, no behavioral surface.
 
-### Reviewer Stale Verdict on Force-Push (Rule 87)
-**Pitfall**: After force-pushing a clean rebuild to a PR, the agent assumes the old reviewer verdict (on the old head) is still valid. The reviewer must re-evaluate on the new head.
-**Solution**: Force-push triggers `synchronize` → reviewer re-runs. Verify `gh pr checks PR_N` shows `review` as `pass` on the new head. If stuck, push empty sync commit: `git commit --allow-empty -m "sync: trigger reviewer re-evaluation" && git push`.
+### Reviewer Stale Verdict After Branch Update (Rule 87)
+**Pitfall**: After syncing or updating a PR branch, the agent assumes the old reviewer verdict (on the old head) is still valid. The reviewer must re-evaluate on the new head.
+**Solution**: A push triggers `synchronize` → reviewer re-runs. Verify `gh pr checks PR_N` shows `review` as `pass` on the new head. If stuck, push an empty sync commit: `git commit --allow-empty -m "sync: trigger reviewer re-evaluation" && git push`. Never force-push a contributor branch (Rule 61).
 
 ## Key Principles
 

@@ -172,3 +172,10 @@ if __name__ == "__main__":
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_gemini_reviewer_skips_missing_secret_with_notice(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "gemini_reviewer.yml"
+        text = workflow.read_text()
+        self.assertIn('if [[ -z "${GEMINI_API_KEY:-}" ]]', text)
+        self.assertIn("maintainer review is required", text)
+        self.assertIn("exit 0", text)

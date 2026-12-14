@@ -11,7 +11,7 @@ Momo is developed with a focus on high-performance, security, and architectural 
 
 ## Automated Code Review & Merge
 
-Since this project leverages AI collaboration, every Pull Request is automatically reviewed by the **Gemini AI Reviewer**.
+Since this project leverages AI collaboration, Pull Requests from trusted branches are automatically reviewed by the **Gemini AI Reviewer**.
 
 ### The AI Reviewer ensures:
 - **Zero-Crash Pattern**: No missing `recover()` blocks in goroutines and no unbounded readers.
@@ -25,6 +25,18 @@ Momo utilizes an autonomous merge protocol. A PR is considered "Merge Ready" onl
 2.  ALL CI pipeline validations (Build, Test, Race, Goleak, etc.) are green.
 
 Once these conditions are met, the AI Reviewer is authorized to perform an **automated merge** into the `master` branch.
+
+### Fork Pull Requests
+
+External contributors submit Pull Requests from forks. GitHub does **not** expose repository secrets (such as `GEMINI_API_KEY`) to workflows triggered by fork PRs. The project therefore handles fork PRs differently:
+
+- The Gemini AI Reviewer step **skips with a notice** when the secret is unavailable; it does not fail the PR and does not review the change.
+- A maintainer reviews the PR manually, approves the pending workflow runs, and performs the merge. Automated merge is not used.
+- Maintainers may sync the PR branch with `master` by merging `master` into it (no rebase, no force-push). Contributor branches are never force-pushed; the contributor's commits and authorship are preserved.
+- Do not work around missing secrets with `pull_request_target` plus a checkout or execution of fork code; that exposes secrets to untrusted code.
+- Fork PRs still run the normal code, test, lint, and E2E checks after maintainer approval. Required checks for fork PRs are fork-safe code checks, not secret-backed jobs.
+
+As a contributor, you do not need to fix a skipped or failed secret-backed check. Push your change to the PR branch and wait for maintainer review; if you need to sync with `master`, merge it normally and do not force-push.
 
 ### AI-to-AI Loop & Circuit Breaker
 Automated maintenance agents (e.g., **@google-labs-jules**) can automatically fix issues identified by the Reviewer. To prevent infinite loops, a **3-push circuit breaker** is enforced. If an agent fails to resolve all issues within 3 attempts, the loop is locked, and manual intervention by **@alsotoes** is required.

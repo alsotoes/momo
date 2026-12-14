@@ -16,6 +16,7 @@ on:
       - ".github/scripts/test_ai_reviewer_gates.py"
       - ".github/scripts/eval_ai_reviewer.py"
       - ".github/workflows/ai_workflow_check.yml"
+      - ".github/workflows/gemini_reviewer.yml"
       - ".github/ecc-tools.yml"
   push:
     branches: [master]
@@ -32,6 +33,7 @@ on:
       - ".github/scripts/test_ai_reviewer_gates.py"
       - ".github/scripts/eval_ai_reviewer.py"
       - ".github/workflows/ai_workflow_check.yml"
+      - ".github/workflows/gemini_reviewer.yml"
       - ".github/ecc-tools.yml"
 
 concurrency:
