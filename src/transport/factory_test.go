@@ -744,6 +744,10 @@ func TestMomoQUICCommunicator_IdleTimeoutApplied(t *testing.T) {
 			Protocol:    "momo-quic",
 			TLSInsecure: true,
 		},
+		Server: common.ConfigurationServer{
+			NativeControlTimeoutSeconds:   7,
+			NativeOperationTimeoutSeconds: 13,
+		},
 	}
 	factory := NewProtocolFactory(cfg)
 
@@ -801,6 +805,9 @@ func TestMomoQUICCommunicator_IdleTimeoutApplied(t *testing.T) {
 
 	if tc.timeoutConn == nil {
 		t.Fatal("momo-quic communicator must wrap its stream with an IdleTimeoutConn")
+	}
+	if tc.controlTimeout != 7*time.Second || tc.operationTimeout != 13*time.Second {
+		t.Fatalf("configured timeouts = %s,%s, want 7s,13s", tc.controlTimeout, tc.operationTimeout)
 	}
 
 	// A read with no incoming data must honor an absolute deadline set through

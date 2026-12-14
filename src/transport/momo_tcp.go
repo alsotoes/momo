@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,20 +44,21 @@ func checkHandshakeTimestampFresh(ts int64) bool {
 // MomoTCPCommunicator implements the Communicator interface for the legacy Momo TCP protocol.
 type MomoTCPCommunicator struct {
 	*common.IdleTimeoutConn
-	store            storage.Store
-	globalLister     GlobalLister
-	leaseAcquirer    LeaseAcquirer
-	deletePropagator DeletePropagator
-	metricsHook      MetricsHook
-	oprfService      OPRFService
-	isPeer           bool
+	nativeTimeouts
+	nativeControlDeps
 	useChallengeResp bool
 }
 
 // NewMomoTCPCommunicator creates a new MomoTCPCommunicator wrapping a net.Conn.
 func NewMomoTCPCommunicator(conn net.Conn) *MomoTCPCommunicator {
+	return newMomoTCPCommunicator(conn, common.DefaultNativeControlTimeout, common.DefaultNativeOperationTimeout, common.DefaultIdleTimeout)
+}
+
+func newMomoTCPCommunicator(conn net.Conn, control, operation, idle time.Duration) *MomoTCPCommunicator {
+	idleConn := common.NewIdleTimeoutConn(conn, nativeIdleTimeoutOrDefault(idle))
 	return &MomoTCPCommunicator{
-		IdleTimeoutConn: common.NewIdleTimeoutConn(conn, 30*time.Second),
+		IdleTimeoutConn: idleConn,
+		nativeTimeouts:  newNativeTimeouts(control, operation, idleConn),
 	}
 }
 
@@ -382,298 +381,8 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 	}
 
 	// 🛡️ Sentinel: Handle non-replication API queries (LIST, DELETE, GET) natively on Momo-TCP.
-	if requestedMode == common.ModeList {
-		// 🛡️ CVE-001: Restrict LIST to peer connections only.
-		// Direct clients cannot enumerate all files. Peers need LIST for
-		// replication (scatter-gather). Clients should track their own files.
-		if !m.isPeer {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			var emptyCount [4]byte
-			binary.BigEndian.PutUint32(emptyCount[:], 0)
-			if _, err := m.Write(emptyCount[:]); err != nil {
-				return 0, 0, fmt.Errorf("failed to send empty list count: %v: %w", err, syscall.EIO)
-			}
-			return 0, 0, ErrRequestHandled
-		}
-		if m.store == nil {
-			return 0, 0, fmt.Errorf("storage store not initialized")
-		}
-		var files []common.FileMetadata
-		if m.globalLister != nil {
-			files, err = m.globalLister.GlobalList(5 * time.Second)
-		} else {
-			files, err = m.store.List()
-		}
-		if err != nil {
-			return 0, 0, fmt.Errorf("failed to list files: %w", err)
-		}
-
-		// Send file count (4 bytes big-endian)
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		// ⚡ Bolt: Eliminate binary.Write reflection and allocations.
-		var countBuf [4]byte
-		binary.BigEndian.PutUint32(countBuf[:], uint32(len(files)))
-		if _, err := m.Write(countBuf[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to send file count: %w", err)
-		}
-
-		// Send metadata packets (192 bytes each)
-		for _, file := range files {
-			// 🛡️ Sentinel: Validate length bounds
-			if len(file.Hash) > 64 {
-				continue
-			}
-			wireName := file.Name
-			if file.RemotePath != "" {
-				wireName = file.RemotePath + "/" + file.Name
-			}
-			if len(wireName) > 64 {
-				continue
-			}
-			var packet [192]byte
-			copy(packet[0:64], common.PadString(file.Hash, 64))
-			copy(packet[64:128], common.PadString(wireName, 64))
-			if err := common.WritePaddedInt(packet[128:], file.Size, 64); err != nil {
-				return 0, 0, fmt.Errorf("failed to format file size: %v: %w", err, syscall.EINVAL)
-			}
-
-			if _, err := m.Write(packet[:]); err != nil {
-				return 0, 0, fmt.Errorf("failed to write metadata packet: %v: %w", err, syscall.EIO)
-			}
-		}
-
-		m.writeAuditLog("ListObjects", "*", "success")
-		return 0, 0, ErrRequestHandled
-	}
-
-	if requestedMode == common.ModeDelete {
-		if m.store == nil {
-			return 0, 0, fmt.Errorf("storage store not initialized")
-		}
-		// Read 64-byte file name + 64-byte content hash (proof of knowledge)
-		m.SetReadDeadline(time.Now().Add(5 * time.Second))
-		// R5 phase 4: time the delete only when histograms are armed.
-		var deleteStart time.Time
-		if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
-			deleteStart = time.Now()
-		}
-		var requestBuf [128]byte
-		if _, err := io.ReadFull(m, requestBuf[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to read delete target: %w", err)
-		}
-		fileName := common.TrimNullBytesString(requestBuf[:64])
-		providedHash := common.TrimNullBytesString(requestBuf[64:128])
-
-		// 🛡️ Sentinel: Block path traversal
-		if strings.Contains(fileName, "..") || strings.Contains(fileName, "\\") {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := writeStatusByte(m, '1'); err != nil {
-				return 0, 0, err
-			} // error status
-			return 0, 0, fmt.Errorf("invalid delete target traversal: %s: %w", fileName, syscall.EBADMSG)
-		}
-
-		// 🛡️ CVE-003: Require proof-of-knowledge (content hash) for DELETE.
-		// The client must provide the file's content hash, which is verified
-		// against the namespace mapping. This prevents deleting files by
-		// name alone without knowing the content hash.
-		expectedHash, hashErr := m.store.GetHashForName(fileName)
-		if hashErr != nil || expectedHash != providedHash {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := writeStatusByte(m, '1'); err != nil {
-				return 0, 0, err
-			} // not found / unauthorized
-			return 0, 0, ErrRequestHandled
-		}
-
-		if m.leaseAcquirer != nil {
-			if err := m.leaseAcquirer.AcquireLease(fileName, 10*time.Second); err != nil {
-				m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				if err := writeStatusByte(m, '1'); err != nil {
-					return 0, 0, err
-				} // error status
-				return 0, 0, fmt.Errorf("failed to acquire lease for delete: %w", err)
-			}
-			defer m.leaseAcquirer.ReleaseLease(fileName)
-		}
-
-		err = m.store.Delete(fileName)
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if err != nil {
-			if e := writeStatusByte(m, '1'); e != nil {
-				return 0, 0, e
-			} // error status
-			return 0, 0, fmt.Errorf("failed to delete file: %w", err)
-		}
-
-		if m.deletePropagator != nil {
-			if pErr := m.deletePropagator.PropagateDelete(fileName, 5*time.Second); pErr != nil {
-				log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(fileName), pErr)
-			}
-		}
-
-		if m.metricsHook != nil {
-			m.metricsHook.IncDeletes()
-			// R5 phase 4: record delete latency when histograms are armed.
-			if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
-				lr.RecordRequestLatency("delete", time.Since(deleteStart))
-			}
-		}
-
-		if err := writeStatusByte(m, '0'); err != nil {
-			return 0, 0, err
-		} // success status
-		m.writeAuditLog("DeleteObject", fileName, "success")
-		return 0, 0, ErrRequestHandled
-	}
-
-	if requestedMode == common.ModeGet {
-		if m.store == nil {
-			return 0, 0, fmt.Errorf("storage store not initialized")
-		}
-		// Read 64-byte file name + 64-byte content hash (proof of knowledge)
-		m.SetReadDeadline(time.Now().Add(5 * time.Second))
-		var requestBuf [128]byte
-		// R5 phase 4: time the download only when histograms are armed.
-		var opStart time.Time
-		if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
-			opStart = time.Now()
-		}
-		if _, err := io.ReadFull(m, requestBuf[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to read get target: %w", err)
-		}
-		fileName := common.TrimNullBytesString(requestBuf[:64])
-		providedHash := common.TrimNullBytesString(requestBuf[64:128])
-
-		// 🛡️ Sentinel: Block path traversal
-		if strings.Contains(fileName, "..") || strings.Contains(fileName, "\\") {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := writeStatusByte(m, '1'); err != nil {
-				return 0, 0, err
-			} // error status
-			return 0, 0, fmt.Errorf("invalid get target traversal: %s: %w", fileName, syscall.EBADMSG)
-		}
-
-		// 🛡️ CVE-009: Require proof-of-knowledge (content hash) for GET.
-		// The client must provide the file's content hash, which is verified
-		// against the namespace mapping. This prevents downloading files by
-		// name alone without knowing the content hash.
-		expectedHash, hashErr := m.store.GetHashForName(fileName)
-		if hashErr != nil || expectedHash != providedHash {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := writeStatusByte(m, '1'); err != nil {
-				return 0, 0, err
-			} // not found / unauthorized
-			return 0, 0, ErrRequestHandled
-		}
-
-		rc, meta, err := m.store.Get(fileName)
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if err != nil {
-			if err == syscall.ENOENT || os.IsNotExist(err) {
-				if e := writeStatusByte(m, '1'); e != nil {
-					return 0, 0, e
-				} // file not found
-				return 0, 0, ErrRequestHandled
-			}
-			if e := writeStatusByte(m, '2'); e != nil {
-				return 0, 0, e
-			} // server error
-			return 0, 0, fmt.Errorf("failed to read file: %w", err)
-		}
-		defer rc.Close()
-
-		// Write '0' (success status) + 64-byte size string
-		var respBuf [65]byte
-		respBuf[0] = '0'
-		if err := common.WritePaddedInt(respBuf[1:], meta.Size, 64); err != nil {
-			return 0, 0, fmt.Errorf("failed to format GET file size: %v: %w", err, syscall.EINVAL)
-		}
-		if _, err := m.Write(respBuf[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to send get ACK: %v: %w", err, syscall.EIO)
-		}
-
-		// Progressive write deadline for payload copying (5s floor + 1s per MB)
-		copyTimeout := 5 * time.Second
-		mb := meta.Size / (1024 * 1024)
-		if mb > 0 {
-			maxMB := int64(math.MaxInt64 / int64(time.Second))
-			if mb > maxMB {
-				mb = maxMB
-			}
-			copyTimeout += time.Duration(mb) * time.Second
-		}
-		m.SetWriteDeadline(time.Now().Add(copyTimeout))
-
-		if _, err := io.Copy(m, rc); err != nil {
-			return 0, 0, fmt.Errorf("failed to stream file payload: %w", err)
-		}
-
-		if m.metricsHook != nil {
-			m.metricsHook.IncDownloads()
-			m.metricsHook.AddBytesDownloaded(uint64(meta.Size))
-			if !opStart.IsZero() {
-				m.metricsHook.(LatencyRecorder).RecordRequestLatency("download", time.Since(opStart))
-			}
-		}
-
-		m.writeAuditLog("GetObject", fileName, "success")
-		return 0, 0, ErrRequestHandled
-	}
-
-	// 🛡️ Sentinel: Handle threshold-OPRF evaluation requests natively on Momo-TCP.
-	// The client sends a blinded dedup tag; the server gathers share evaluations
-	// from the daemon quorum over P2P and returns them, so it never sees the
-	// unblinded tag or the derived content key.
-	if requestedMode == common.ModeOPRFEval {
-		if m.oprfService == nil {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			var zeroCount [4]byte
-			m.Write(zeroCount[:])
-			return 0, 0, fmt.Errorf("oprf service not configured: %w", syscall.ENOTSUP)
-		}
-
-		// Read the blinded dedup tag (fixed-size Ristretto255 group element).
-		m.SetReadDeadline(time.Now().Add(10 * time.Second))
-		var blinded [32]byte
-		if _, err := io.ReadFull(m, blinded[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to read blinded tag: %v: %w", err, syscall.EBADMSG)
-		}
-
-		results, err := m.oprfService.EvaluateOPRF(blinded[:], 10*time.Second)
-		if err != nil {
-			// Fail closed: respond with zero evaluations so the client aborts.
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			var zeroCount [4]byte
-			m.Write(zeroCount[:])
-			return 0, 0, fmt.Errorf("oprf evaluation failed: %w", err)
-		}
-
-		// Write the evaluation count followed by (shareIndex, evalLen, eval)
-		// records, all big-endian.
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		var countBuf [4]byte
-		binary.BigEndian.PutUint32(countBuf[:], uint32(len(results)))
-		if _, err := m.Write(countBuf[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to send oprf result count: %v: %w", err, syscall.EIO)
-		}
-		for _, r := range results {
-			var idxBuf [4]byte
-			binary.BigEndian.PutUint32(idxBuf[:], uint32(r.ShareIndex))
-			if _, err := m.Write(idxBuf[:]); err != nil {
-				return 0, 0, fmt.Errorf("failed to send oprf share index: %v: %w", err, syscall.EIO)
-			}
-			var lenBuf [4]byte
-			binary.BigEndian.PutUint32(lenBuf[:], uint32(len(r.Eval)))
-			if _, err := m.Write(lenBuf[:]); err != nil {
-				return 0, 0, fmt.Errorf("failed to send oprf eval length: %v: %w", err, syscall.EIO)
-			}
-			if _, err := m.Write(r.Eval); err != nil {
-				return 0, 0, fmt.Errorf("failed to send oprf eval: %v: %w", err, syscall.EIO)
-			}
-		}
-
-		return 0, 0, ErrRequestHandled
+	if requestedMode == common.ModeList || requestedMode == common.ModeDelete || requestedMode == common.ModeGet || requestedMode == common.ModeOPRFEval {
+		return 0, 0, serveNativeControl(m, &m.nativeControlDeps, requestedMode)
 	}
 
 	return requestedMode, timestamp, nil
@@ -917,8 +626,8 @@ func (m *MomoTCPCommunicator) OnStorageError(err error) error {
 		}
 	}()
 
-	m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	defer m.SetWriteDeadline(time.Time{})
+	m.setControlWriteDeadline()
+	defer m.clearWriteDeadline()
 
 	if errors.Is(err, syscall.ENOSPC) {
 		// Write error code byte for ENOSPC (issue #935, R7)

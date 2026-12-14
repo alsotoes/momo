@@ -260,7 +260,9 @@ This section controls the behavior of the decentralized polymorphic system and t
 | `replication_forward_min_rate` | `10` (MiB/s) | Sizes the forwarding deadline by object size: `timeout + size / rate`, capped by `replication_forward_max_timeout`. `0` disables size scaling. |
 | `replication_forward_max_timeout` | `600` (s) | Upper bound on the size-scaled forwarding deadline. Must be at least the base timeout. |
 | `dial_timeout` | `10` (s) | Outbound TCP dial timeout for peer and replication connections. Raise for high-latency WAN links; lower to fail over faster. |
-| `idle_timeout` | `30` (s) | Rolling idle timeout on outbound connections. Lower detects dead peers sooner; raise for long quiet streams. |
+| `native_control_timeout` | `5` (s) | Read/write deadline for short native (`momo-tcp` / `momo-quic`) control operations. Raise for high-latency WAN links. Must be positive; absent keeps 5 s. |
+| `native_operation_timeout` | `10` (s) | Deadline for longer native operations (OPRF evaluation/read, delete lease acquisition). Must be positive; absent keeps 10 s. |
+| `idle_timeout` | `30` (s) | Rolling idle timeout on outbound connections and native communicators, and the progress-aware bound for payload copies. Lower detects dead peers sooner; raise for long quiet streams. |
 
 Zero or absent values keep the historical defaults, so an existing config is
 unchanged. The watermarks are ordered (`0 < moderate < critical <= 100`) and
@@ -268,6 +270,11 @@ the limits must satisfy `0 < critical_limit <= moderate_limit <= 100`; an
 invalid combination fails at load. The replication forwarding deadline is
 `max(base, base + size/min_rate)` capped by `max_timeout`; defaults keep small
 objects at 30 s and let a 1 GiB object wait about 132 s.
+
+Native protocol payload copies now use the rolling `idle_timeout` as a
+progress-aware bound instead of the old `5 s + 1 s/MB` size heuristic: a copy
+that keeps making progress survives, and a stalled copy fails after the idle
+window.
 
 ### [coordination] — Metrics-Controller Election (optional, #1144)
 

@@ -520,8 +520,16 @@ type ConfigurationServer struct {
 	// Default 10.
 	DialTimeoutSeconds int
 	// IdleTimeoutSeconds is the rolling idle timeout applied to outbound
-	// connections, in seconds. Default 30.
+	// connections and native protocol communicators, in seconds. Default 30.
 	IdleTimeoutSeconds int
+	// NativeControlTimeoutSeconds is the control read/write and short
+	// operation deadline for native momo-tcp/momo-quic communicators, in
+	// seconds. Default 5.
+	NativeControlTimeoutSeconds int
+	// NativeOperationTimeoutSeconds is the longer native protocol operation
+	// deadline (OPRF evaluation/read, delete lease acquisition), in seconds.
+	// Default 10.
+	NativeOperationTimeoutSeconds int
 	// HomeostasisModerateWater is the CPU/memory percentage above which the
 	// admission limit drops to HomeostasisModerateLimit. Default 80.
 	HomeostasisModerateWater int

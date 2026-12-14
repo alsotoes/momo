@@ -64,7 +64,7 @@ func NewProtocolFactory(cfg common.Configuration) *ProtocolFactory {
 func (f *ProtocolFactory) NewCommunicator(conn net.Conn) (Communicator, error) {
 	switch f.cfg.Global.Protocol {
 	case "momo-tcp":
-		m := NewMomoTCPCommunicator(conn)
+		m := newMomoTCPCommunicator(conn, f.cfg.NativeControlTimeout(), f.cfg.NativeOperationTimeout(), f.cfg.IdleTimeout())
 		m.SetChallengeResponse(f.useChallengeResp)
 		return m, nil
 	case "s3-tcp":
@@ -106,7 +106,7 @@ func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 		if f.cfg.Global.Protocol == "s3-quic" {
 			return NewS3Communicator(NewQUICNetConn(stream, conn)), nil
 		}
-		m := NewMomoQUICCommunicator(stream, conn)
+		m := newMomoQUICCommunicator(stream, conn, f.cfg.NativeControlTimeout(), f.cfg.NativeOperationTimeout(), f.cfg.IdleTimeout())
 		m.SetChallengeResponse(f.useChallengeResp)
 		return m, nil
 	default:

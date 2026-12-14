@@ -272,7 +272,7 @@ func (l *QUICListener) Accept() (Communicator, error) {
 	if l.factory.cfg.Global.Protocol == "s3-quic" {
 		return NewS3Communicator(NewQUICNetConn(stream, conn)), nil
 	}
-	m := NewMomoQUICCommunicator(stream, conn)
+	m := newMomoQUICCommunicator(stream, conn, l.factory.cfg.NativeControlTimeout(), l.factory.cfg.NativeOperationTimeout(), l.factory.cfg.IdleTimeout())
 	m.SetChallengeResponse(l.factory.useChallengeResp)
 	return m, nil
 }
