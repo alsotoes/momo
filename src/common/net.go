@@ -22,6 +22,8 @@ type IdleTimeoutConn struct {
 	net.Conn
 	timeout          time.Duration
 	absoluteDeadline atomic.Pointer[time.Time]
+	operationRead    atomic.Int64
+	operationWrite   atomic.Int64
 	lastReadRefresh  atomic.Int64
 	lastWriteRefresh atomic.Int64
 	broken           atomic.Bool
@@ -56,7 +58,65 @@ func (c *IdleTimeoutConn) SetAbsoluteDeadline(t time.Time) {
 	if !t.IsZero() && t.Before(deadline) {
 		deadline = t
 	}
+	for _, op := range []int64{c.operationRead.Load(), c.operationWrite.Load()} {
+		if op != 0 {
+			if d := time.Unix(0, op); d.Before(deadline) {
+				deadline = d
+			}
+		}
+	}
 	c.Conn.SetDeadline(deadline)
+}
+
+// effectiveDeadline combines the rolling idle timeout, the absolute
+// connection deadline, and an optional explicit operation deadline.
+func (c *IdleTimeoutConn) effectiveDeadline(now time.Time, isRead bool) time.Time {
+	deadline := now.Add(c.timeout)
+	if dp := c.absoluteDeadline.Load(); dp != nil && !dp.IsZero() && dp.Before(deadline) {
+		deadline = *dp
+	}
+	op := c.operationWrite.Load()
+	if isRead {
+		op = c.operationRead.Load()
+	}
+	if op != 0 {
+		if d := time.Unix(0, op); d.Before(deadline) {
+			deadline = d
+		}
+	}
+	return deadline
+}
+
+// SetReadDeadline sets an explicit read operation deadline. A zero time
+// clears it and returns to the rolling idle bound.
+func (c *IdleTimeoutConn) SetReadDeadline(t time.Time) error {
+	return c.setOperationDeadline(true, t)
+}
+
+// SetWriteDeadline sets an explicit write operation deadline. A zero time
+// clears it and returns to the rolling idle bound.
+func (c *IdleTimeoutConn) SetWriteDeadline(t time.Time) error {
+	return c.setOperationDeadline(false, t)
+}
+
+func (c *IdleTimeoutConn) setOperationDeadline(isRead bool, t time.Time) error {
+	var n int64
+	if !t.IsZero() {
+		n = t.UnixNano()
+	}
+	if isRead {
+		c.operationRead.Store(n)
+	} else {
+		c.operationWrite.Store(n)
+	}
+	if c.Conn == nil {
+		return fmt.Errorf("idle timeout conn has no underlying connection: %w", syscall.EIO)
+	}
+	deadline := c.effectiveDeadline(time.Now(), isRead)
+	if isRead {
+		return c.Conn.SetReadDeadline(deadline)
+	}
+	return c.Conn.SetWriteDeadline(deadline)
 }
 
 func (c *IdleTimeoutConn) applyDeadlines(isRead bool) {
@@ -92,11 +152,7 @@ func (c *IdleTimeoutConn) applyDeadlines(isRead bool) {
 	}
 	lastRefresh.Store(now.UnixNano())
 
-	deadline := now.Add(c.timeout)
-	if dp := c.absoluteDeadline.Load(); dp != nil && !dp.IsZero() && dp.Before(deadline) {
-		deadline = *dp
-	}
-
+	deadline := c.effectiveDeadline(now, isRead)
 	if isRead {
 		c.Conn.SetReadDeadline(deadline)
 	} else {
@@ -152,6 +208,12 @@ const DefaultDialTimeout = 10 * time.Second
 // DefaultIdleTimeout is the outbound idle timeout when config is absent.
 const DefaultIdleTimeout = 30 * time.Second
 
+// DefaultNativeControlTimeout is the native protocol short control deadline.
+const DefaultNativeControlTimeout = 5 * time.Second
+
+// DefaultNativeOperationTimeout is the native protocol longer operation deadline.
+const DefaultNativeOperationTimeout = 10 * time.Second
+
 // DialTimeout returns the configured outbound dial timeout or the default.
 func (c Configuration) DialTimeout() time.Duration {
 	if c.Server.DialTimeoutSeconds > 0 {
@@ -166,6 +228,22 @@ func (c Configuration) IdleTimeout() time.Duration {
 		return time.Duration(c.Server.IdleTimeoutSeconds) * time.Second
 	}
 	return DefaultIdleTimeout
+}
+
+// NativeControlTimeout returns the configured native control timeout or the default.
+func (c Configuration) NativeControlTimeout() time.Duration {
+	if c.Server.NativeControlTimeoutSeconds > 0 {
+		return time.Duration(c.Server.NativeControlTimeoutSeconds) * time.Second
+	}
+	return DefaultNativeControlTimeout
+}
+
+// NativeOperationTimeout returns the configured native operation timeout or the default.
+func (c Configuration) NativeOperationTimeout() time.Duration {
+	if c.Server.NativeOperationTimeoutSeconds > 0 {
+		return time.Duration(c.Server.NativeOperationTimeoutSeconds) * time.Second
+	}
+	return DefaultNativeOperationTimeout
 }
 
 // DialSocket connects to the given address.

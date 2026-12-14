@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net"
 	"net/url"
 	"os"
@@ -46,6 +45,8 @@ func checkHandshakeTimestampFresh(ts int64) bool {
 // MomoTCPCommunicator implements the Communicator interface for the legacy Momo TCP protocol.
 type MomoTCPCommunicator struct {
 	*common.IdleTimeoutConn
+	controlTimeout   time.Duration
+	operationTimeout time.Duration
 	store            storage.Store
 	globalLister     GlobalLister
 	leaseAcquirer    LeaseAcquirer
@@ -58,8 +59,61 @@ type MomoTCPCommunicator struct {
 
 // NewMomoTCPCommunicator creates a new MomoTCPCommunicator wrapping a net.Conn.
 func NewMomoTCPCommunicator(conn net.Conn) *MomoTCPCommunicator {
+	return newMomoTCPCommunicator(conn, common.DefaultNativeControlTimeout, common.DefaultNativeOperationTimeout, common.DefaultIdleTimeout)
+}
+
+func newMomoTCPCommunicator(conn net.Conn, control, operation, idle time.Duration) *MomoTCPCommunicator {
+	if control <= 0 {
+		control = common.DefaultNativeControlTimeout
+	}
+	if operation <= 0 {
+		operation = common.DefaultNativeOperationTimeout
+	}
+	if idle <= 0 {
+		idle = common.DefaultIdleTimeout
+	}
 	return &MomoTCPCommunicator{
-		IdleTimeoutConn: common.NewIdleTimeoutConn(conn, 30*time.Second),
+		IdleTimeoutConn:  common.NewIdleTimeoutConn(conn, idle),
+		controlTimeout:   control,
+		operationTimeout: operation,
+	}
+}
+
+func (m *MomoTCPCommunicator) controlTimeoutOrDefault() time.Duration {
+	if m.controlTimeout > 0 {
+		return m.controlTimeout
+	}
+	return common.DefaultNativeControlTimeout
+}
+
+func (m *MomoTCPCommunicator) operationTimeoutOrDefault() time.Duration {
+	if m.operationTimeout > 0 {
+		return m.operationTimeout
+	}
+	return common.DefaultNativeOperationTimeout
+}
+
+func (m *MomoTCPCommunicator) setControlWriteDeadline() {
+	if m.IdleTimeoutConn != nil {
+		_ = m.SetWriteDeadline(time.Now().Add(m.controlTimeoutOrDefault()))
+	}
+}
+
+func (m *MomoTCPCommunicator) setControlReadDeadline() {
+	if m.IdleTimeoutConn != nil {
+		_ = m.SetReadDeadline(time.Now().Add(m.controlTimeoutOrDefault()))
+	}
+}
+
+func (m *MomoTCPCommunicator) setOperationReadDeadline() {
+	if m.IdleTimeoutConn != nil {
+		_ = m.SetReadDeadline(time.Now().Add(m.operationTimeoutOrDefault()))
+	}
+}
+
+func (m *MomoTCPCommunicator) clearWriteDeadline() {
+	if m.IdleTimeoutConn != nil {
+		_ = m.SetWriteDeadline(time.Time{})
 	}
 }
 
@@ -387,7 +441,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		// Direct clients cannot enumerate all files. Peers need LIST for
 		// replication (scatter-gather). Clients should track their own files.
 		if !m.isPeer {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setControlWriteDeadline()
 			var emptyCount [4]byte
 			binary.BigEndian.PutUint32(emptyCount[:], 0)
 			if _, err := m.Write(emptyCount[:]); err != nil {
@@ -400,7 +454,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		}
 		var files []common.FileMetadata
 		if m.globalLister != nil {
-			files, err = m.globalLister.GlobalList(5 * time.Second)
+			files, err = m.globalLister.GlobalList(m.controlTimeoutOrDefault())
 		} else {
 			files, err = m.store.List()
 		}
@@ -409,7 +463,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		}
 
 		// Send file count (4 bytes big-endian)
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		m.setControlWriteDeadline()
 		// ⚡ Bolt: Eliminate binary.Write reflection and allocations.
 		var countBuf [4]byte
 		binary.BigEndian.PutUint32(countBuf[:], uint32(len(files)))
@@ -451,7 +505,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 			return 0, 0, fmt.Errorf("storage store not initialized")
 		}
 		// Read 64-byte file name + 64-byte content hash (proof of knowledge)
-		m.SetReadDeadline(time.Now().Add(5 * time.Second))
+		m.setControlReadDeadline()
 		// R5 phase 4: time the delete only when histograms are armed.
 		var deleteStart time.Time
 		if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
@@ -466,7 +520,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 
 		// 🛡️ Sentinel: Block path traversal
 		if strings.Contains(fileName, "..") || strings.Contains(fileName, "\\") {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setControlWriteDeadline()
 			if err := writeStatusByte(m, '1'); err != nil {
 				return 0, 0, err
 			} // error status
@@ -479,7 +533,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		// name alone without knowing the content hash.
 		expectedHash, hashErr := m.store.GetHashForName(fileName)
 		if hashErr != nil || expectedHash != providedHash {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setControlWriteDeadline()
 			if err := writeStatusByte(m, '1'); err != nil {
 				return 0, 0, err
 			} // not found / unauthorized
@@ -487,8 +541,8 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		}
 
 		if m.leaseAcquirer != nil {
-			if err := m.leaseAcquirer.AcquireLease(fileName, 10*time.Second); err != nil {
-				m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := m.leaseAcquirer.AcquireLease(fileName, m.operationTimeoutOrDefault()); err != nil {
+				m.setControlWriteDeadline()
 				if err := writeStatusByte(m, '1'); err != nil {
 					return 0, 0, err
 				} // error status
@@ -498,7 +552,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		}
 
 		err = m.store.Delete(fileName)
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		m.setControlWriteDeadline()
 		if err != nil {
 			if e := writeStatusByte(m, '1'); e != nil {
 				return 0, 0, e
@@ -507,7 +561,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		}
 
 		if m.deletePropagator != nil {
-			if pErr := m.deletePropagator.PropagateDelete(fileName, 5*time.Second); pErr != nil {
+			if pErr := m.deletePropagator.PropagateDelete(fileName, m.controlTimeoutOrDefault()); pErr != nil {
 				log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(fileName), pErr)
 			}
 		}
@@ -532,7 +586,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 			return 0, 0, fmt.Errorf("storage store not initialized")
 		}
 		// Read 64-byte file name + 64-byte content hash (proof of knowledge)
-		m.SetReadDeadline(time.Now().Add(5 * time.Second))
+		m.setControlReadDeadline()
 		var requestBuf [128]byte
 		// R5 phase 4: time the download only when histograms are armed.
 		var opStart time.Time
@@ -547,7 +601,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 
 		// 🛡️ Sentinel: Block path traversal
 		if strings.Contains(fileName, "..") || strings.Contains(fileName, "\\") {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setControlWriteDeadline()
 			if err := writeStatusByte(m, '1'); err != nil {
 				return 0, 0, err
 			} // error status
@@ -560,7 +614,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		// name alone without knowing the content hash.
 		expectedHash, hashErr := m.store.GetHashForName(fileName)
 		if hashErr != nil || expectedHash != providedHash {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setControlWriteDeadline()
 			if err := writeStatusByte(m, '1'); err != nil {
 				return 0, 0, err
 			} // not found / unauthorized
@@ -568,7 +622,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 		}
 
 		rc, meta, err := m.store.Get(fileName)
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		m.setControlWriteDeadline()
 		if err != nil {
 			if err == syscall.ENOENT || os.IsNotExist(err) {
 				if e := writeStatusByte(m, '1'); e != nil {
@@ -593,17 +647,8 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 			return 0, 0, fmt.Errorf("failed to send get ACK: %v: %w", err, syscall.EIO)
 		}
 
-		// Progressive write deadline for payload copying (5s floor + 1s per MB)
-		copyTimeout := 5 * time.Second
-		mb := meta.Size / (1024 * 1024)
-		if mb > 0 {
-			maxMB := int64(math.MaxInt64 / int64(time.Second))
-			if mb > maxMB {
-				mb = maxMB
-			}
-			copyTimeout += time.Duration(mb) * time.Second
-		}
-		m.SetWriteDeadline(time.Now().Add(copyTimeout))
+		// Payload copy uses the progress-aware idle deadline (#1434).
+		m.clearWriteDeadline()
 
 		if _, err := io.Copy(m, rc); err != nil {
 			return 0, 0, fmt.Errorf("failed to stream file payload: %w", err)
@@ -627,23 +672,23 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 	// unblinded tag or the derived content key.
 	if requestedMode == common.ModeOPRFEval {
 		if m.oprfService == nil {
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setControlWriteDeadline()
 			var zeroCount [4]byte
 			m.Write(zeroCount[:])
 			return 0, 0, fmt.Errorf("oprf service not configured: %w", syscall.ENOTSUP)
 		}
 
 		// Read the blinded dedup tag (fixed-size Ristretto255 group element).
-		m.SetReadDeadline(time.Now().Add(10 * time.Second))
+		m.setOperationReadDeadline()
 		var blinded [32]byte
 		if _, err := io.ReadFull(m, blinded[:]); err != nil {
 			return 0, 0, fmt.Errorf("failed to read blinded tag: %v: %w", err, syscall.EBADMSG)
 		}
 
-		results, err := m.oprfService.EvaluateOPRF(blinded[:], 10*time.Second)
+		results, err := m.oprfService.EvaluateOPRF(blinded[:], m.operationTimeoutOrDefault())
 		if err != nil {
 			// Fail closed: respond with zero evaluations so the client aborts.
-			m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setControlWriteDeadline()
 			var zeroCount [4]byte
 			m.Write(zeroCount[:])
 			return 0, 0, fmt.Errorf("oprf evaluation failed: %w", err)
@@ -651,7 +696,7 @@ func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (request
 
 		// Write the evaluation count followed by (shareIndex, evalLen, eval)
 		// records, all big-endian.
-		m.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		m.setControlWriteDeadline()
 		var countBuf [4]byte
 		binary.BigEndian.PutUint32(countBuf[:], uint32(len(results)))
 		if _, err := m.Write(countBuf[:]); err != nil {
@@ -917,8 +962,8 @@ func (m *MomoTCPCommunicator) OnStorageError(err error) error {
 		}
 	}()
 
-	m.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	defer m.SetWriteDeadline(time.Time{})
+	m.setControlWriteDeadline()
+	defer m.clearWriteDeadline()
 
 	if errors.Is(err, syscall.ENOSPC) {
 		// Write error code byte for ENOSPC (issue #935, R7)

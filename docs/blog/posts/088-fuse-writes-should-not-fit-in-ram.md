@@ -14,7 +14,7 @@ artifacts:
   - {type: spec, path: openspec/changes/fuse-streaming-v1}
   - {type: adr, path: docs/adr/0126-fuse-streaming-v1.md}
   - {type: issue, id: "1414"}
-related: ["087-cleanup-should-follow-its-own-policy"]
+related: ["087-cleanup-should-follow-its-own-policy", "089-native-deadlines-that-respect-progress"]
 difficulty: "intermediate"
 pattern: "stream-through-spool"
 teaches:

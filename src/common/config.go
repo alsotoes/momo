@@ -470,6 +470,8 @@ func defaultServerConfig() ConfigurationServer {
 		HomeostasisIntervalSeconds:          10,
 		DialTimeoutSeconds:                  10,
 		IdleTimeoutSeconds:                  30,
+		NativeControlTimeoutSeconds:         5,
+		NativeOperationTimeoutSeconds:       10,
 		HomeostasisModerateWater:            80,
 		HomeostasisCriticalWater:            90,
 		HomeostasisModerateLimit:            50,
@@ -501,6 +503,19 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	if v, err := section.Key("idle_timeout").Int(); err == nil {
 		cfg.IdleTimeoutSeconds = v
 	}
+	for key, dst := range map[string]*int{
+		"native_control_timeout":   &cfg.NativeControlTimeoutSeconds,
+		"native_operation_timeout": &cfg.NativeOperationTimeoutSeconds,
+	} {
+		if !section.HasKey(key) {
+			continue
+		}
+		v, err := section.Key(key).Int()
+		if err != nil || v <= 0 {
+			return ConfigurationServer{}, fmt.Errorf("'%s' must be a positive integer: %w", key, syscall.EINVAL)
+		}
+		*dst = v
+	}
 	if v, err := section.Key("homeostasis_moderate_water").Int(); err == nil {
 		cfg.HomeostasisModerateWater = v
 	}
@@ -531,8 +546,8 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 // validateServerConfig enforces the positive deadlines and the ordered
 // homeostatic watermarks/limits.
 func validateServerConfig(cfg ConfigurationServer) error {
-	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 || cfg.HomeostasisIntervalSeconds <= 0 || cfg.DialTimeoutSeconds <= 0 || cfg.IdleTimeoutSeconds <= 0 {
-		return fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections, homeostasis_interval, dial_timeout and idle_timeout must be positive: %w", syscall.EINVAL)
+	if cfg.HandshakeTimeout <= 0 || cfg.MetadataDeadline <= 0 || cfg.MaxConcurrentConnections <= 0 || cfg.HomeostasisIntervalSeconds <= 0 || cfg.DialTimeoutSeconds <= 0 || cfg.IdleTimeoutSeconds <= 0 || cfg.NativeControlTimeoutSeconds <= 0 || cfg.NativeOperationTimeoutSeconds <= 0 {
+		return fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections, homeostasis_interval, dial_timeout, idle_timeout, native_control_timeout and native_operation_timeout must be positive: %w", syscall.EINVAL)
 	}
 	if cfg.HomeostasisModerateWater <= 0 || cfg.HomeostasisCriticalWater > 100 ||
 		cfg.HomeostasisModerateWater >= cfg.HomeostasisCriticalWater {

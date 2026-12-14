@@ -29,6 +29,7 @@ Decision rules (from #1403):
 | Replication wait | `forward-deadline-v1` | Size-aware forwarding deadline (base + size/rate, capped). |
 | P2P transport | `p2p-timeouts-v1` | `[p2p] write_timeout` / `read_timeout`; QUIC honours `dial_timeout`. |
 | Housekeeping | `housekeeping-cadence-v1` | Audit prune = retention/2 (10m–24h); multipart reap = TTL/2 (1m–10m). |
+| Native protocol deadlines | `native-control-timeouts-v1` | `[server] native_control_timeout` / `native_operation_timeout` for `momo-tcp`/`momo-quic`; native copy uses progress-aware `idle_timeout` instead of the `5 s + 1 s/MB` heuristic. |
 
 ---
 
@@ -36,15 +37,7 @@ Decision rules (from #1403):
 
 Ordered by expected operational impact, not effort.
 
-### 2.1 QUIC control-message deadlines (5 s / 10 s)
-
-- **Where:** `src/transport/momo_quic.go` — metadata, status, and control reads/writes use fixed 5 s (or 10 s) stream deadlines; the stream copy uses `5s + 1s/MB`.
-- **Risk:** WAN QUIC control operations can false-timeout while the server is still working; the copy timeout is a crude size proxy rather than a progress bound.
-- **Precedent:** HTTP/2 and gRPC separate keepalive, per-stream, and header timeouts; database drivers separate socket read/write from connect.
-- **Recommendation:** introduce one QUIC control timeout (config or derived from the server deadlines) and replace the copy heuristic with a progress-aware bound. Do not make protocol framing bounds adaptive.
-- **Trigger:** first WAN/QUIC deployment report, or when QUIC becomes the default transport.
-
-### 2.2 Metadata-hint replay interval (5 min)
+### 2.1 Metadata-hint replay interval (5 min)
 
 - **Where:** `src/server/version_replication.go`.
 - **Risk:** after a lost hint, convergence waits up to five minutes regardless of how short the metadata cache TTL is.
@@ -52,7 +45,7 @@ Ordered by expected operational impact, not effort.
 - **Recommendation:** derive from the metadata cache TTL once it is implemented, or expose `[momofs] metadata_hint_replay` with the current default. Keep a floor to avoid a busy loop.
 - **Trigger:** metadata cache/TTL work (#1323 follow-up).
 
-### 2.3 Replication clock-skew guard (10 min)
+### 2.2 Replication clock-skew guard (10 min)
 
 - **Where:** `src/server/replication_state.go`.
 - **Risk:** nodes with poor NTP reject otherwise valid mode changes; loosening it accepts stale updates.
@@ -60,7 +53,7 @@ Ordered by expected operational impact, not effort.
 - **Recommendation:** keep it fixed; expose the observed skew and refusal count as telemetry so operators can fix time sources instead of weakening the guard.
 - **Trigger:** observability work, not a config change.
 
-### 2.4 S3 request-header timeout (10 s)
+### 2.3 S3 request-header timeout (10 s)
 
 - **Where:** `src/transport/s3_communicator.go` (`s3ReadHeaderTimeout`).
 - **Risk:** slow external clients or high-latency links can fail before the body starts; a longer value weakens slowloris protection.
@@ -68,7 +61,7 @@ Ordered by expected operational impact, not effort.
 - **Recommendation:** add a bounded `[s3] read_header_timeout` (for example 1–60 s) or derive from the handshake timeout. Never remove the deadline.
 - **Trigger:** external-client compatibility report.
 
-### 2.5 Connection-capacity model (4 MiB per connection, 10k clamp)
+### 2.4 Connection-capacity model (4 MiB per connection, 10k clamp)
 
 - **Where:** `src/server/concurrency.go` (`EstimatedPerConnRAMBytes`, `MaxConcurrentConnections`).
 - **Risk:** memory-rich hosts are under-provisioned; buffer-heavy workloads can exceed the estimate. The configured `max_concurrent_connections` currently bounds replication, not admission.
@@ -76,7 +69,7 @@ Ordered by expected operational impact, not effort.
 - **Recommendation:** derive the estimate from the actual streaming buffer configuration and expose the probe result (capacity and basis) as telemetry. Do not silently raise the clamp without measurement.
 - **Trigger:** admission-capacity tuning request or measured mis-provisioning.
 
-### 2.6 Runtime gossip/SWIM reconfiguration (Phase 4)
+### 2.5 Runtime gossip/SWIM reconfiguration (Phase 4)
 
 - **Where:** `src/p2p/gossip.go` reads `cfg` from every loop; values are fixed at boot.
 - **Risk:** changing heartbeat/suspicion/fanout requires a restart and a full membership re-convergence.
@@ -84,10 +77,10 @@ Ordered by expected operational impact, not effort.
 - **Recommendation:** introduce an atomic tunables snapshot with clamps, then allow reload; keep intervals and suspicion multipliers bounded and observable.
 - **Trigger:** Phase 4 of #1403.
 
-### 2.7 Explicitly not adaptive
+### 2.6 Explicitly not adaptive
 
 - `MaxPeersInHeartbeat`, protocol payload/field sizes, signature and hash lengths: security and wire-format bounds.
-- `maxReplicationClockSkew`: correctness guard (see 2.3).
+- `maxReplicationClockSkew`: correctness guard (see 2.2).
 - Durability barriers (`fsync` semantics): never traded for throughput automatically.
 - Replication quorum: operator intent, not a learned value.
 
