@@ -13,11 +13,9 @@
 - [x] Metadata replication (separate from data replication, quorum writes)
 - [x] Vector clocks for metadata versioning + read repair
 - [ ] Merkle tree for replica divergence detection — tracked by #1440
-- [ ] Inline small files (Data-on-MDT) — draft spec only
-  (`openspec/changes/inline-small-files-v1/spec.md`); not implemented
-- [ ] Object pinning — draft spec only
-  (`openspec/changes/object-pinning-v1/spec.md`); reconcile with R10 Object Lock
-  before implementation
+- [ ] Inline small files (Data-on-MDT) — #1462
+- [ ] Object pinning (GC pinning reconciled with R10 Object Lock) — #1464
+- [ ] Progressive file layout / large-object striping — #1463
 
 ### Phase 2: Self-Healing
 - [x] Integrity scrub (R2; `src/storage/integrity.go`)
@@ -47,7 +45,7 @@
   (`docs/momofs/AI_SEARCH.md`); not scheduled
 
 ### Phase 6: Fast Search & Recovery
-- [ ] Metadata search/filtering and secondary indexes — candidate (design only)
+- [ ] Metadata search/filtering and secondary indexes — #1465
 - [ ] Write-ahead log / scheduled PITR — #1457
 - [ ] Merkle/incremental sync and prioritized parallel recovery — #1440/#1439
 
@@ -59,6 +57,7 @@
 - [ ] Cluster expansion / shard splitting — #1452
 - [ ] Cluster contraction / auto-drain — #1450
 - [ ] Cross-cluster/geo replication — #1455
+- [ ] Cooperative peer cache and persistent client cache — #1466
 
 ---
 

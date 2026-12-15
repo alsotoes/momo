@@ -32,5 +32,5 @@
 | Metadata shard count fixed at 256 | Scale ceiling | #1452 |
 | No compression / erasure coding / physical tiers | Capacity and repair cost | #1426, #1427, #1453 |
 | No full CRUSH tree or geo-stretch/multisite | Large/uneven/geo deployments limited | #1454, #1455 |
-| Inline small files and object pinning specs are drafts only | Not implemented; require reconciliation with R10 Object Lock and current metadata | `openspec/changes/inline-small-files-v1/spec.md`, `openspec/changes/object-pinning-v1/spec.md` |
-| No search/AI indexes | Metadata/content/semantic search not implemented | `docs/momofs/AI_SEARCH.md` (design only) |
+| Inline small files, progressive layout, GC pinning, metadata search, cooperative cache | Specified/planned; not implemented | #1462, #1463, #1464, #1465, #1466 |
+| No semantic/AI search | Vector embeddings/content classification not implemented | `docs/momofs/AI_SEARCH.md` (design only; #1465 covers metadata filters first) |
