@@ -1,10 +1,10 @@
 # 0131-s3-quic-timeouts-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 `native-control-timeouts-v1` unfroze the native `momo-tcp`/`momo-quic`
@@ -29,14 +29,14 @@ remain finite (slowloris protection); only the bound becomes configurable.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
-- **Blog post**: 
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
+- **Blog post**: docs/blog/posts/090-http-headers-and-quic-accepts-need-bounds.md
 
 ## References
 - Issue: #1436
 - PR: 
 - Spec: `openspec/changes/s3-quic-timeouts-v1/`
-- Blog: 
+- Blog: docs/blog/posts/090-http-headers-and-quic-accepts-need-bounds.md
 

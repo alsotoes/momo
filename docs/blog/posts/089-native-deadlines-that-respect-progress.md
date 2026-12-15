@@ -14,7 +14,7 @@ artifacts:
   - {type: spec, path: openspec/changes/native-control-timeouts-v1}
   - {type: adr, path: docs/adr/0128-native-control-timeouts-v1.md}
   - {type: issue, id: "1434"}
-related: ["088-fuse-writes-should-not-fit-in-ram", "086-gossip-needs-its-own-timeouts"]
+related: ["088-fuse-writes-should-not-fit-in-ram", "086-gossip-needs-its-own-timeouts", "090-http-headers-and-quic-accepts-need-bounds"]
 difficulty: "intermediate"
 pattern: "configurable-deadline-with-progress-bound"
 teaches:

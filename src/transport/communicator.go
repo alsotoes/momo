@@ -242,11 +242,28 @@ func (l *TCPListener) Accept() (Communicator, error) {
 // It accepts a stream on each connection and adapts it into a Communicator.
 type QUICListener struct {
 	*quic.Listener
-	factory *ProtocolFactory
+	factory       *ProtocolFactory
+	acceptTimeout time.Duration
+}
+
+func (l *QUICListener) acceptTimeoutOrDefault() time.Duration {
+	if l.acceptTimeout > 0 {
+		return l.acceptTimeout
+	}
+	if l.factory != nil {
+		return l.factory.cfg.QUICAcceptTimeout()
+	}
+	return common.DefaultQUICAcceptTimeout
+}
+
+func (l *QUICListener) s3HeaderTimeout() time.Duration {
+	if l.factory != nil {
+		return l.factory.cfg.S3ReadHeaderTimeout()
+	}
+	return common.DefaultS3ReadHeaderTimeout
 }
 
 const (
-	quicAcceptTimeout = 30 * time.Second
 	// quicCloseGracePeriod gives the peer time to drain stream data before the
 	// underlying QUIC connection is torn down (issue #623). It runs synchronously
 	// in Close so it always executes, unlike the previous fire-and-forget goroutine.
@@ -256,13 +273,14 @@ const (
 // Accept waits for and returns the next Momo connection, adapting the
 // accepted QUIC stream into a Communicator.
 func (l *QUICListener) Accept() (Communicator, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), quicAcceptTimeout)
+	acceptTimeout := l.acceptTimeoutOrDefault()
+	ctx, cancel := context.WithTimeout(context.Background(), acceptTimeout)
 	defer cancel()
 	conn, err := l.Listener.Accept(ctx)
 	if err != nil {
 		return nil, err
 	}
-	streamCtx, streamCancel := context.WithTimeout(context.Background(), quicAcceptTimeout)
+	streamCtx, streamCancel := context.WithTimeout(context.WithoutCancel(ctx), acceptTimeout)
 	defer streamCancel()
 	stream, err := conn.AcceptStream(streamCtx)
 	if err != nil {
@@ -270,7 +288,7 @@ func (l *QUICListener) Accept() (Communicator, error) {
 		return nil, err
 	}
 	if l.factory.cfg.Global.Protocol == "s3-quic" {
-		return NewS3Communicator(NewQUICNetConn(stream, conn)), nil
+		return newS3Communicator(NewQUICNetConn(stream, conn), l.s3HeaderTimeout()), nil
 	}
 	m := newMomoQUICCommunicator(stream, conn, l.factory.cfg.NativeControlTimeout(), l.factory.cfg.NativeOperationTimeout(), l.factory.cfg.IdleTimeout())
 	m.SetChallengeResponse(l.factory.useChallengeResp)

@@ -472,6 +472,7 @@ func defaultServerConfig() ConfigurationServer {
 		IdleTimeoutSeconds:                  30,
 		NativeControlTimeoutSeconds:         5,
 		NativeOperationTimeoutSeconds:       10,
+		QUICAcceptTimeoutSeconds:            30,
 		HomeostasisModerateWater:            80,
 		HomeostasisCriticalWater:            90,
 		HomeostasisModerateLimit:            50,
@@ -486,7 +487,7 @@ func defaultServerConfig() ConfigurationServer {
 func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	cfg := defaultServerConfig()
 	applyServerInts(section, &cfg)
-	if err := parseNativeTimeouts(section, &cfg); err != nil {
+	if err := parseServerTimeouts(section, &cfg); err != nil {
 		return ConfigurationServer{}, err
 	}
 	if err := validateServerConfig(cfg); err != nil {
@@ -520,21 +521,30 @@ func applyServerInts(section *ini.Section, cfg *ConfigurationServer) {
 	}
 }
 
-// parseNativeTimeouts applies the optional native protocol deadlines; an
-// explicitly present key must be a positive integer.
-func parseNativeTimeouts(section *ini.Section, cfg *ConfigurationServer) error {
-	for key, dst := range map[string]*int{
-		"native_control_timeout":   &cfg.NativeControlTimeoutSeconds,
-		"native_operation_timeout": &cfg.NativeOperationTimeoutSeconds,
-	} {
+// parseServerTimeouts applies the optional native and QUIC deadlines; an
+// explicitly present key must be an integer within its bounded range (a zero
+// max means no upper bound beyond positive).
+func parseServerTimeouts(section *ini.Section, cfg *ConfigurationServer) error {
+	specs := map[string]struct {
+		dst      *int
+		min, max int
+	}{
+		"native_control_timeout":   {&cfg.NativeControlTimeoutSeconds, 1, 0},
+		"native_operation_timeout": {&cfg.NativeOperationTimeoutSeconds, 1, 0},
+		"quic_accept_timeout":      {&cfg.QUICAcceptTimeoutSeconds, 1, 300},
+	}
+	for key, spec := range specs {
 		if !section.HasKey(key) {
 			continue
 		}
 		v, err := section.Key(key).Int()
-		if err != nil || v <= 0 {
+		if err != nil || v < spec.min || (spec.max > 0 && v > spec.max) {
+			if spec.max > 0 {
+				return fmt.Errorf("'%s' must be an integer in [%d,%d]: %w", key, spec.min, spec.max, syscall.EINVAL)
+			}
 			return fmt.Errorf("'%s' must be a positive integer: %w", key, syscall.EINVAL)
 		}
-		*dst = v
+		*spec.dst = v
 	}
 	return nil
 }
@@ -542,14 +552,15 @@ func parseNativeTimeouts(section *ini.Section, cfg *ConfigurationServer) error {
 func serverDeadlinesPositive(cfg ConfigurationServer) bool {
 	return cfg.HandshakeTimeout > 0 && cfg.MetadataDeadline > 0 && cfg.MaxConcurrentConnections > 0 &&
 		cfg.HomeostasisIntervalSeconds > 0 && cfg.DialTimeoutSeconds > 0 && cfg.IdleTimeoutSeconds > 0 &&
-		cfg.NativeControlTimeoutSeconds > 0 && cfg.NativeOperationTimeoutSeconds > 0
+		cfg.NativeControlTimeoutSeconds > 0 && cfg.NativeOperationTimeoutSeconds > 0 &&
+		cfg.QUICAcceptTimeoutSeconds > 0
 }
 
 // validateServerConfig enforces the positive deadlines and the ordered
 // homeostatic watermarks/limits.
 func validateServerConfig(cfg ConfigurationServer) error {
 	if !serverDeadlinesPositive(cfg) {
-		return fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections, homeostasis_interval, dial_timeout, idle_timeout, native_control_timeout and native_operation_timeout must be positive: %w", syscall.EINVAL)
+		return fmt.Errorf("handshake_timeout, metadata_deadline, max_concurrent_connections, homeostasis_interval, dial_timeout, idle_timeout, native_control_timeout, native_operation_timeout and quic_accept_timeout must be positive: %w", syscall.EINVAL)
 	}
 	if cfg.HomeostasisModerateWater <= 0 || cfg.HomeostasisCriticalWater > 100 ||
 		cfg.HomeostasisModerateWater >= cfg.HomeostasisCriticalWater {
@@ -618,7 +629,8 @@ func loadMomofsConfig(section *ini.Section) (ConfigurationMomofs, error) {
 // defaultS3Config returns the default [s3] gateway tuning configuration.
 func defaultS3Config() ConfigurationS3 {
 	return ConfigurationS3{
-		NotificationRetryMax: 3,
+		NotificationRetryMax:     3,
+		ReadHeaderTimeoutSeconds: 10,
 	}
 }
 
@@ -632,6 +644,14 @@ func loadS3Config(section *ini.Section) (ConfigurationS3, error) {
 	s3Cfg.NotificationRetryMax = section.Key("notification_retry_max").MustInt(3)
 	if s3Cfg.NotificationRetryMax < 1 {
 		return ConfigurationS3{}, fmt.Errorf("'notification_retry_max' must be >= 1: %w", syscall.EINVAL)
+	}
+	s3Cfg.ReadHeaderTimeoutSeconds = defaultS3Config().ReadHeaderTimeoutSeconds
+	if section.HasKey("read_header_timeout") {
+		v, err := section.Key("read_header_timeout").Int()
+		if err != nil || v < 1 || v > 60 {
+			return ConfigurationS3{}, fmt.Errorf("'read_header_timeout' must be an integer in [1,60]: %w", syscall.EINVAL)
+		}
+		s3Cfg.ReadHeaderTimeoutSeconds = v
 	}
 	return s3Cfg, nil
 }

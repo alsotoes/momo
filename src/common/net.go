@@ -214,6 +214,12 @@ const DefaultNativeControlTimeout = 5 * time.Second
 // DefaultNativeOperationTimeout is the native protocol longer operation deadline.
 const DefaultNativeOperationTimeout = 10 * time.Second
 
+// DefaultS3ReadHeaderTimeout is the S3 HTTP header/response deadline when config is absent.
+const DefaultS3ReadHeaderTimeout = 10 * time.Second
+
+// DefaultQUICAcceptTimeout is the QUIC listener accept bound when config is absent.
+const DefaultQUICAcceptTimeout = 30 * time.Second
+
 // DialTimeout returns the configured outbound dial timeout or the default.
 func (c Configuration) DialTimeout() time.Duration {
 	if c.Server.DialTimeoutSeconds > 0 {
@@ -244,6 +250,22 @@ func (c Configuration) NativeOperationTimeout() time.Duration {
 		return time.Duration(c.Server.NativeOperationTimeoutSeconds) * time.Second
 	}
 	return DefaultNativeOperationTimeout
+}
+
+// S3ReadHeaderTimeout returns the configured S3 header timeout or the default.
+func (c Configuration) S3ReadHeaderTimeout() time.Duration {
+	if c.S3.ReadHeaderTimeoutSeconds > 0 {
+		return time.Duration(c.S3.ReadHeaderTimeoutSeconds) * time.Second
+	}
+	return DefaultS3ReadHeaderTimeout
+}
+
+// QUICAcceptTimeout returns the configured QUIC accept timeout or the default.
+func (c Configuration) QUICAcceptTimeout() time.Duration {
+	if c.Server.QUICAcceptTimeoutSeconds > 0 {
+		return time.Duration(c.Server.QUICAcceptTimeoutSeconds) * time.Second
+	}
+	return DefaultQUICAcceptTimeout
 }
 
 // DialSocket connects to the given address.

@@ -2060,10 +2060,6 @@ func TestS3Communicator_HandshakeClient_CRLFInjection(t *testing.T) {
 func TestS3Communicator_HandshakeClient_ReadDeadline(t *testing.T) {
 	defer verifyNoLeaks(t)
 
-	origTimeout := s3ReadHeaderTimeout
-	s3ReadHeaderTimeout = 50 * time.Millisecond
-	defer func() { s3ReadHeaderTimeout = origTimeout }()
-
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	defer serverConn.Close()
@@ -2079,7 +2075,7 @@ func TestS3Communicator_HandshakeClient_ReadDeadline(t *testing.T) {
 		}
 	}()
 
-	comm := NewS3Communicator(serverConn)
+	comm := newS3Communicator(serverConn, 50*time.Millisecond)
 	start := time.Now()
 	_, err := comm.HandshakeClient("valid-token", 12345, 1)
 	elapsed := time.Since(start)
@@ -2095,10 +2091,6 @@ func TestS3Communicator_HandshakeClient_ReadDeadline(t *testing.T) {
 func TestS3Communicator_SendMetadata_ReadDeadline(t *testing.T) {
 	defer verifyNoLeaks(t)
 
-	origTimeout := s3ReadHeaderTimeout
-	s3ReadHeaderTimeout = 50 * time.Millisecond
-	defer func() { s3ReadHeaderTimeout = origTimeout }()
-
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	defer serverConn.Close()
@@ -2112,7 +2104,7 @@ func TestS3Communicator_SendMetadata_ReadDeadline(t *testing.T) {
 		}
 	}()
 
-	comm := NewS3Communicator(serverConn)
+	comm := newS3Communicator(serverConn, 50*time.Millisecond)
 	meta := &common.FileMetadata{Name: "test-file.txt", Hash: "hash1", Size: 100}
 	start := time.Now()
 	_, err := comm.SendMetadata(meta)
@@ -2129,15 +2121,11 @@ func TestS3Communicator_SendMetadata_ReadDeadline(t *testing.T) {
 func TestS3Communicator_ReceiveACK_ReadDeadline(t *testing.T) {
 	defer verifyNoLeaks(t)
 
-	origTimeout := s3ReadHeaderTimeout
-	s3ReadHeaderTimeout = 50 * time.Millisecond
-	defer func() { s3ReadHeaderTimeout = origTimeout }()
-
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	defer serverConn.Close()
 
-	comm := NewS3Communicator(serverConn)
+	comm := newS3Communicator(serverConn, 50*time.Millisecond)
 	start := time.Now()
 	err := comm.ReceiveACK()
 	elapsed := time.Since(start)

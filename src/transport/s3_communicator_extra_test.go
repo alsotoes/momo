@@ -147,10 +147,6 @@ func TestS3Communicator_Methods(t *testing.T) {
 func TestS3Communicator_SlowlorisMitigation(t *testing.T) {
 	defer verifyNoLeaks(t)
 
-	originalTimeout := s3ReadHeaderTimeout
-	s3ReadHeaderTimeout = 150 * time.Millisecond
-	defer func() { s3ReadHeaderTimeout = originalTimeout }()
-
 	authToken := "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a1b2c3d4e5f6" // notsecret
 	expectedAuthToken := []byte(common.PadString(authToken, common.AuthTokenLength))
 
@@ -168,7 +164,7 @@ func TestS3Communicator_SlowlorisMitigation(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		comm := NewS3Communicator(conn)
+		comm := newS3Communicator(conn, 150*time.Millisecond)
 		_, _, err = comm.HandshakeServer(expectedAuthToken)
 		errChan <- err
 	}()
