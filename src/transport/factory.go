@@ -68,7 +68,7 @@ func (f *ProtocolFactory) NewCommunicator(conn net.Conn) (Communicator, error) {
 		m.SetChallengeResponse(f.useChallengeResp)
 		return m, nil
 	case "s3-tcp":
-		return NewS3Communicator(conn), nil
+		return f.newS3Communicator(conn), nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol for raw connection: %q", f.cfg.Global.Protocol)
 	}
@@ -104,7 +104,7 @@ func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 			return nil, err
 		}
 		if f.cfg.Global.Protocol == "s3-quic" {
-			return NewS3Communicator(NewQUICNetConn(stream, conn)), nil
+			return f.newS3Communicator(NewQUICNetConn(stream, conn)), nil
 		}
 		m := newMomoQUICCommunicator(stream, conn, f.cfg.NativeControlTimeout(), f.cfg.NativeOperationTimeout(), f.cfg.IdleTimeout())
 		m.SetChallengeResponse(f.useChallengeResp)
@@ -165,10 +165,14 @@ func (f *ProtocolFactory) Listen(address string) (MomoListener, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &QUICListener{Listener: l, factory: f}, nil
+		return &QUICListener{Listener: l, factory: f, acceptTimeout: f.cfg.QUICAcceptTimeout()}, nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol for listening: %q", f.cfg.Global.Protocol)
 	}
+}
+
+func (f *ProtocolFactory) newS3Communicator(conn net.Conn) *S3Communicator {
+	return newS3Communicator(conn, f.cfg.S3ReadHeaderTimeout())
 }
 
 // GetDaemons returns the list of daemons from the configuration.

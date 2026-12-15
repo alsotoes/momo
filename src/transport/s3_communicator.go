@@ -33,11 +33,6 @@ import (
 	"github.com/alsotoes/momo/src/storage"
 )
 
-// s3ReadHeaderTimeout is the maximum time to read an HTTP request header on
-// the S3 gateway. It prevents slowloris attacks where a client sends headers
-// one byte at a time to keep the connection alive indefinitely (issue #592).
-var s3ReadHeaderTimeout = 10 * time.Second
-
 // LimitedConnReader wraps a net.Conn with an optional read limit used to
 // enforce a bounded read window (e.g. while parsing an HTTP request header,
 // Rule 24). All mutating methods are synchronized so the limiter can be driven
@@ -108,6 +103,10 @@ type S3Communicator struct {
 
 	// maxObjectSize is the configured object limit; 0 uses the default.
 	maxObjectSize int64
+
+	// readHeaderTimeout bounds every HTTP request/response header read so a
+	// slowloris client cannot hold the connection open indefinitely (#592).
+	readHeaderTimeout time.Duration
 
 	// Server state
 	meta common.FileMetadata
@@ -190,14 +189,26 @@ type S3Communicator struct {
 
 // NewS3Communicator wraps a net.Conn as an S3 gateway communicator.
 func NewS3Communicator(conn net.Conn) *S3Communicator {
+	return newS3Communicator(conn, common.DefaultS3ReadHeaderTimeout)
+}
+
+func newS3Communicator(conn net.Conn, readHeaderTimeout time.Duration) *S3Communicator {
 	connReader := &LimitedConnReader{r: conn}
 	return &S3Communicator{
-		conn:        conn,
-		connReader:  connReader,
-		reader:      bufio.NewReader(connReader),
-		remoteAddr:  conn.RemoteAddr(),
-		denialAudit: newDenialAuditLimiter(),
+		conn:              conn,
+		connReader:        connReader,
+		reader:            bufio.NewReader(connReader),
+		remoteAddr:        conn.RemoteAddr(),
+		denialAudit:       newDenialAuditLimiter(),
+		readHeaderTimeout: readHeaderTimeout,
 	}
+}
+
+func (m *S3Communicator) headerTimeoutOrDefault() time.Duration {
+	if m.readHeaderTimeout > 0 {
+		return m.readHeaderTimeout
+	}
+	return common.DefaultS3ReadHeaderTimeout
 }
 
 // SetStore attaches the storage backend used for S3 object operations.
@@ -364,7 +375,7 @@ func (m *S3Communicator) SendOPRFEval(authToken string, timestamp int64, blinded
 		return nil, fmt.Errorf("oprf: failed to write blinded tag: %v: %w", werr, syscall.EPIPE)
 	}
 
-	m.conn.SetReadDeadline(time.Now().Add(s3ReadHeaderTimeout))
+	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault()))
 	resp, rerr := http.ReadResponse(m.reader, nil)
 	m.conn.SetReadDeadline(time.Time{})
 	if rerr != nil {
@@ -585,7 +596,7 @@ func (m *S3Communicator) HandshakeClient(authToken string, timestamp int64, requ
 
 	// 🛡️ Zero-Crash: Set a read deadline before reading the handshake response to
 	// prevent the client from blocking indefinitely on an unresponsive server (issue #620).
-	m.conn.SetReadDeadline(time.Now().Add(s3ReadHeaderTimeout))
+	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault()))
 	resp, err := http.ReadResponse(m.reader, nil)
 	m.conn.SetReadDeadline(time.Time{})
 	if err != nil {
@@ -622,9 +633,9 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		}
 	}()
 
-	m.connReader.SetLimit(65536)                                // 🛡️ Bounded Network Loop/Read (Rule 24)
-	defer m.connReader.ClearLimit()                             // 🛡️ Always clear, even if ReadRequest panics (issue #653)
-	m.conn.SetReadDeadline(time.Now().Add(s3ReadHeaderTimeout)) // 🛡️ Slowloris mitigation (issue #592)
+	m.connReader.SetLimit(65536)                                           // 🛡️ Bounded Network Loop/Read (Rule 24)
+	defer m.connReader.ClearLimit()                                        // 🛡️ Always clear, even if ReadRequest panics (issue #653)
+	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault())) // 🛡️ Slowloris mitigation (issue #592)
 	req, err := http.ReadRequest(m.reader)
 	m.conn.SetReadDeadline(time.Time{})
 	m.connReader.ClearLimit() // clear immediately so body streaming is never limited (issue #653 regression)
@@ -2177,7 +2188,7 @@ func (m *S3Communicator) SendMetadata(meta *common.FileMetadata) (status int, er
 	// ⚡ Bolt: Read the response immediately to get the metadata status.
 	// 🛡️ Zero-Crash: Set a read deadline to prevent the client from blocking
 	// indefinitely on an unresponsive server (issue #620).
-	m.conn.SetReadDeadline(time.Now().Add(s3ReadHeaderTimeout))
+	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault()))
 	resp, err := http.ReadResponse(m.reader, nil)
 	m.conn.SetReadDeadline(time.Time{})
 	if err != nil {
@@ -2203,9 +2214,9 @@ func (m *S3Communicator) ReceiveMetadata() (meta common.FileMetadata, err error)
 	// is the NEXT HTTP request on the same connection!
 	// Let's read the next request if we haven't got metadata yet.
 	if !m.metaParsed {
-		m.connReader.SetLimit(65536)                                // 🛡️ Bounded Network Loop/Read (Rule 24)
-		defer m.connReader.ClearLimit()                             // 🛡️ Always clear, even if ReadRequest panics (issue #653)
-		m.conn.SetReadDeadline(time.Now().Add(s3ReadHeaderTimeout)) // 🛡️ Slowloris mitigation (issue #592)
+		m.connReader.SetLimit(65536)                                           // 🛡️ Bounded Network Loop/Read (Rule 24)
+		defer m.connReader.ClearLimit()                                        // 🛡️ Always clear, even if ReadRequest panics (issue #653)
+		_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault())) // 🛡️ Slowloris mitigation (issue #592)
 		req, err := http.ReadRequest(m.reader)
 		m.conn.SetReadDeadline(time.Time{})
 		m.connReader.ClearLimit() // clear immediately so body streaming is never limited (issue #653 regression)
@@ -2344,7 +2355,7 @@ func (m *S3Communicator) ReceiveACK() (err error) {
 	defer common.RecoverErr("S3 ReceiveACK", &err)
 	// 🛡️ Zero-Crash: Set a read deadline before reading the ACK response to
 	// prevent the client from blocking indefinitely on an unresponsive server (issue #620).
-	m.conn.SetReadDeadline(time.Now().Add(s3ReadHeaderTimeout))
+	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault()))
 	resp, err := http.ReadResponse(m.reader, nil)
 	m.conn.SetReadDeadline(time.Time{})
 	if err != nil {

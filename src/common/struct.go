@@ -186,6 +186,10 @@ type ConfigurationS3 struct {
 	// notification rule, with exponential backoff between attempts. Default 3;
 	// validated at config load to be >= 1.
 	NotificationRetryMax int
+	// ReadHeaderTimeoutSeconds bounds every S3 HTTP request and response header
+	// read, in seconds. Default 10; valid range 1..60 (keeps slowloris
+	// protection finite).
+	ReadHeaderTimeoutSeconds int
 }
 
 // ConfigurationMetrics holds the metrics configuration for the application.
@@ -530,6 +534,9 @@ type ConfigurationServer struct {
 	// deadline (OPRF evaluation/read, delete lease acquisition), in seconds.
 	// Default 10.
 	NativeOperationTimeoutSeconds int
+	// QUICAcceptTimeoutSeconds bounds QUIC listener connection and stream
+	// acceptance, in seconds. Default 30; valid range 1..300.
+	QUICAcceptTimeoutSeconds int
 	// HomeostasisModerateWater is the CPU/memory percentage above which the
 	// admission limit drops to HomeostasisModerateLimit. Default 80.
 	HomeostasisModerateWater int

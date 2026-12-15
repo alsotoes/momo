@@ -262,6 +262,7 @@ This section controls the behavior of the decentralized polymorphic system and t
 | `dial_timeout` | `10` (s) | Outbound TCP dial timeout for peer and replication connections. Raise for high-latency WAN links; lower to fail over faster. |
 | `native_control_timeout` | `5` (s) | Read/write deadline for short native (`momo-tcp` / `momo-quic`) control operations. Raise for high-latency WAN links. Must be positive; absent keeps 5 s. |
 | `native_operation_timeout` | `10` (s) | Deadline for longer native operations (OPRF evaluation/read, delete lease acquisition). Must be positive; absent keeps 10 s. |
+| `quic_accept_timeout` | `30` (s) | Bound for `QUICListener.Accept` connection and stream acceptance on native and S3 QUIC listeners. Valid range 1–300; absent keeps 30 s. Lower rejects slow handshakes sooner; higher holds listener resources longer on idle accepts. |
 | `idle_timeout` | `30` (s) | Rolling idle timeout on outbound connections and native communicators, and the progress-aware bound for payload copies. Lower detects dead peers sooner; raise for long quiet streams. |
 
 Zero or absent values keep the historical defaults, so an existing config is
@@ -803,6 +804,7 @@ key in it are optional.
 |-----|----------|-------------|
 | `lifecycle_worker_interval` | no | Interval for the lifecycle background worker, e.g. `1h`. It applies the configured bucket lifecycle rules (expiration → delete or, on a versioned bucket, a delete marker; transition → storage class). `0` (default) disables the worker. |
 | `notification_retry_max` | no | Maximum delivery attempts per webhook notification rule, with exponential backoff between attempts. Default `3`; must be ≥ 1. Network errors and 5xx responses are retried; a 4xx is returned immediately. |
+| `read_header_timeout` | no | Maximum seconds to read an S3 HTTP request or response header (default `10`, valid range `1`–`60`). Applies to `s3-tcp` and `s3-quic`; raise for slow external clients or high-latency links, but keep finite to bound slowloris exposure. |
 
 ## Example Configurations
 
