@@ -1,3 +1,5 @@
+> **Status: unimplemented draft (updated 2026-12-15).** No proposal.md, tasks.md, or tracking issue exists yet; reconcile with current metadata limits/GC/encryption/EC before implementation.
+
 # Inline Small Files (Data-on-MDT)
 
 ## Change ID

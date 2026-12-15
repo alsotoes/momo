@@ -1,3 +1,5 @@
+> **Status (updated 2026-12-15):** This file is the original design baseline. The implemented architecture is documented in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) §4f–§4m; see [`CURRENT_ARCHITECTURE.md`](CURRENT_ARCHITECTURE.md), [`LIMITATIONS.md`](LIMITATIONS.md), and [`ROADMAP.md`](ROADMAP.md) for current status. Some original gaps (R2/R6/R8/R10) are implemented; remaining work is tracked by the linked issues.
+
 # Implementation Design — The Four Pillars
 
 ## 2.5 The Four Pillars — Implementation Design
@@ -1376,7 +1378,7 @@ Phase 1 is the foundation: it enables "Read From Any Node" by making metadata di
 | 4. BlobProxy | `src/storage/blob_proxy.go` (new) | `FetchBlob(ctx, hash, replicas) → io.ReadCloser`. Connects to replica node via existing `client.Connect`, streams blob. Tries replicas in RTT order (RTT from P2P peer map). Failover on timeout. |
 | 5. ReadCache | `src/storage/read_cache.go` (new) | Two-level LRU: metadata cache (string→ResolvedMeta, TTL) + blob cache (string→[]byte, memory-bounded). Uses `sync.Map` for metadata, `container/list` for LRU blob. |
 | 6. DistributedStore | `src/storage/distributed_store.go` (new) | Implements existing `Store` interface. Composes `CASStore` + `MetadataResolver` + `BlobProxy` + `ReadCache`. `Get()` does resolve→local-check→proxy. `Put()` does CRUSH→replicate→metadata-write. |
-| 7. Metadata replication | `src/storage/metadata_resolver.go` (extend) | Shard owner writes metadata to local BoltDB + sync RPCs to M-1 metadata replicas. Quorum ack. Reuses existing lease consensus for quorum. |
+| 7. Metadata replication | `src/p2p/metadata_rpc.go` / `metadata_ring.go` (R6 v2; storage resolver seam lives under `src/storage/`) | Shard owner writes metadata to local BoltDB + sync RPCs to M-1 metadata replicas. Quorum ack. Reuses existing lease consensus for quorum. |
 | 8. Config parsing | `src/common/struct.go`, `src/common/config.go` | Add `ConfigurationMomoFS`, `ConfigurationReadCache`, `ConfigurationStriping` structs. Parse `[momofs]`, `[read_cache]`, `[striping]` sections. |
 | 9. Store factory | `src/storage/factory.go` (extend) | `NewStore()` checks `cfg.MomoFS.Enabled`. If true, wraps `CASStore` in `DistributedStore`. If false, returns `CASStore` as before. |
 | 10. Wire hash ring | `src/server/server.go` (extend) | On startup, build `HashRing` from cluster map. Pass to `DistributedStore`. Update ring on cluster membership changes (existing gossip callback). |

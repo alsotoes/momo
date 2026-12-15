@@ -41,18 +41,15 @@ This document outlines the high-level roadmap for the Momo project, tracking maj
 | **Namespace Collision Fix** | [#548](https://github.com/alsotoes/momo/issues/548) | ✅ Merged | Namespace bucket keyed by full virtual path instead of base filename — prevents silent overwrite. |
 | **E2E Encryption** | [#152](https://github.com/alsotoes/momo/issues/152) | ✅ Merged | Client-side zero-knowledge AES-GCM-256 encryption for all stored files (envelope E2EE, Phase 4). Native transports plus S3 `s3enc`/`s3dec`; covered by `.github/scripts/test-e2e-encryption.sh` and reworked for envelope (`e2ee_key`) in issue #780. |
 
-## 🟡 In Progress / Upcoming
+## 🟡 Planned / Tracked Follow-ups
 
-Nothing from the production-readiness roadmap is open. Follow-ups deliberately
-deferred (each documented in its OpenSpec change):
+The production-readiness roadmap below is complete; closed items are no longer listed as open.
 
-| Item | Tracking | Why deferred |
+| Item | Tracking | Notes |
 | :--- | :--- | :--- |
-| Multi-node integration harness (metadata, rebalance, adaptive) | OpenSpec task lists | The unit suites drive the same code paths with in-process transports; a real multi-node harness is a project of its own. |
-| Failure-domain migration during rebalance | [#1260](https://github.com/alsotoes/momo/issues/1260) | Needs per-blob replica-location records; R1 spreads new writes and R2 repair prefers another domain meanwhile. |
-| Handshake/propagation adaptive timeouts | `openspec/changes/adaptive-thresholds-v1/tasks.md` | Fixed protocol deadlines both peers rely on; adapting them needs a cross-version compatibility plan. |
-| Remaining singleton phases | [#1149](https://github.com/alsotoes/momo/issues/1149) | Phase 3 (the last replication-state globals) only buys test isolation and embedded/multi-daemon safety; the router and payload-pool singletons are gone. |
-| Multi-node integration harness | [#1144](https://github.com/alsotoes/momo/issues/1144) | The control-plane unit suites drive the same code with real sockets; a reusable multi-node harness is a project of its own. |
+| Adaptive maturity phases + new hardening features | #1403, #1425, #1426, #1427, #1438–#1461 | See open issues for specs and sequencing |
+| Multi-node integration harness | OpenSpec task lists | Unit suites drive the same code paths with in-process transports; a real multi-node harness remains a separate project |
+| Remaining adaptive/hardening work | `docs/REFERENCE/ADAPTIVE_GAPS.md`, `docs/momofs/LIMITATIONS.md` | Inventory of implemented and pending resilience/adaptive work |
 
 ## 🔴 Future Explorations
 
@@ -114,4 +111,4 @@ configurable (`[server]`, `[coordination]`), and `/health/detailed` reports what
 node learned at runtime. See `docs/ARCHITECTURE.md` for the mechanics.
 
 ---
-*Last Updated: 2026-11-09*
+*Last Updated: 2026-12-15*

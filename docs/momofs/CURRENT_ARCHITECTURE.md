@@ -1,70 +1,83 @@
 # Current Database Architecture
 
-## 1. Current Database Architecture
+> Updated 2026-12-15 to match the implemented R2/R6/R8/R10 system. See
+> [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) §4f–§4m for the authoritative
+> behavior; this document summarizes where state lives.
 
-### 1.1 Two Local BoltDB Databases Per Node
+## 1. Metadata Storage
 
-BoltDB is an embedded key-value store. Each node in the cluster has its own isolated databases. **Metadata is never shared across nodes.**
+### 1.1 Local BoltDB databases
+
+Each node keeps local embedded BoltDB files under its data directory:
 
 | Database | File | Owner | Scope |
 |----------|------|-------|-------|
-| Metadata DB | `<dataDir>/momo.db` | `CASStore` | Local node only |
-| Raw Allocation DB | `<dataDir>/raw_alloc.db` | `RawBlobStore` | Local node only (raw backend only) |
+| Metadata DB | `<dataDir>/momo.db` | `CASStore` | Node-local fast path; replicated metadata catalog may also hold shard replicas when enabled |
+| Key registry | `<dataDir>/keys.db` | `KeyRegistry` | Local key versions/status (`src/common/` R9) |
+| Raw allocation DB | `<dataDir>/raw_alloc.db` | `RawBlobStore` | Local only, raw backend only |
 
-### 1.2 Metadata DB Schema (`momo.db`)
+### 1.2 `momo.db` buckets (`src/storage/storage.go`)
 
-Four buckets, all local to the node:
+The store creates the buckets needed by the enabled features:
 
-#### Bucket: `objects`
-- **Key**: content hash (SHA-256 hex string)
-- **Value**: 24-byte big-endian binary `[Size(8B)][RefCount(8B)][DeletedAt(8B)]`
-- **Purpose**: Per-blob metadata. Tracks size, deduplication reference count, and soft-delete timestamp.
-- **Lifecycle**: Created on `Put` (RefCount=1). RefCount incremented on dedup hit, decremented on `Delete`. GC removes entries with RefCount=0.
+- Core CAS: `objects` (content hash → metadata), `namespace` (full virtual path → hash), `paths`, `modtimes`, `tombstones`.
+- Integrity/lifecycle: `quarantine` (R2), `versioning`, `object_versions`, `lifecycle`, `object_lock`, `object_lock_state`, `notification`.
+- Tenancy/audit: `tenant_meta`, `tenant_usage`, `acl`, `audit_log`, `audit_meta`.
+- S3 metadata: `s3meta` (content type, user metadata, tags).
+- Metadata HA: `metadata_hints` (R6 v2 hinted handoff).
 
-#### Bucket: `namespace`
-- **Key**: file name (UTF-8 string)
-- **Value**: content hash (UTF-8 string)
-- **Purpose**: Maps user-facing file names to content-addressed hashes. The primary lookup index for `Get(name)`.
-- **Lifecycle**: Created on `Put`. Deleted on `Delete` or `ApplyTombstone`. Multiple names can point to the same hash (deduplication).
+`raw_alloc` in `raw_alloc.db` maps raw-blob hashes to `[offset, length]`; deleted
+raw space is not yet reclaimed (see #1460).
 
-#### Bucket: `paths`
-- **Key**: file name (UTF-8 string)
-- **Value**: normalized virtual remote path (UTF-8 string, max 64 bytes)
-- **Purpose**: Stores the virtual directory/folder path associated with a file. Only written when `remotePath != ""`.
-- **Lifecycle**: Created on `Put` with remotePath. Deleted on `Delete` or `ApplyTombstone`.
+### 1.3 Distributed metadata catalog (R6 v2)
 
-#### Bucket: `tombstones`
-- **Key**: file name (UTF-8 string)
-- **Value**: 8-byte big-endian uint64 unix-nano deletion timestamp
-- **Purpose**: Soft-delete marker. Hides deleted files from `Get`/`List`/`GetBlobPath`. Enables resurrection (re-Put clears tombstone). Propagated via P2P gossip for eventual consistency.
-- **Lifecycle**: Created on `Delete`. Cleared on resurrection (`Put`). Expired by GC after `TombstoneRetention` (default 24h).
+When `[momofs] enabled = true` and `metadata_replication > 1`, namespace and
+metadata writes use the distributed catalog (`src/p2p/metadata_ring.go`,
+`src/p2p/metadata_rpc.go`):
 
-### 1.3 Raw Allocation DB Schema (`raw_alloc.db`)
+- **Placement**: 256 shards over a 150-vnode-per-node consistent hash ring;
+  every node computes shard owners from the cluster map — no coordinator.
+- **Writes**: `PutMetadata`/`DeleteMetadata` fan out to shard replicas and ack
+  at `W = M/2 + 1` (configurable `metadata_quorum`); partial success fails with
+  `EIO` so the idempotent retry advances the vector clock.
+- **Reads**: any replica may answer; dominating vector clock wins, concurrent
+  clocks break deterministically (modtime, then hash) with an audit log, stale
+  replicas are repaired, and tombstoned names are never resurrected.
+- **Hints**: missed replica writes/deletes are kept in `metadata_hints`
+  (bounded/expiring) and replayed when peers recover (#1142).
+- **Version records**: `MsgReplicateVersion` follows the object's data replica
+  set (#1233).
+- **Backup/restore**: `momo backup`/`restore` wraps BoltDB snapshot I/O;
+  scheduled snapshots/PITR/restore verification are tracked by #1457.
 
-#### Bucket: `raw_alloc`
-- **Key**: content hash (UTF-8 string)
-- **Value**: 16-byte big-endian binary `[offset(8B)][length(8B)]`
-- **Purpose**: Bump-allocator table for raw block device backend. Maps each blob to its physical offset and length on the device.
-- **Lifecycle**: Created on `PutBlob`. Deleted on `DeleteBlob` (space not reclaimed — no compaction). Scanned on restart to recover `nextOffset`.
+With metadata replication disabled each node keeps metadata local (single-node
+behavior unchanged).
 
-### 1.4 What IS Shared Across Nodes
+## 2. Data Placement and Shared State
 
-| Mechanism | What it syncs | How |
-|-----------|--------------|-----|
-| CRUSH placement | Data location (which nodes hold which blobs) | Deterministic computation from cluster map + content hash — no shared state needed |
-| Replication (Chain/Splay) | Blob bytes | Active push from primary to secondaries during write |
-| P2P gossip | Tombstones (deletes) only | `GetTombstones` / `ApplyTombstone` via scatter-gather |
-| P2P gossip | Cluster membership (alive/suspect/dead) | SWIM-style heartbeats |
-| Lease consensus | Coordinated operations | Quorum-based leases for brief operations |
+CRUSH-lite (`src/common/crush.go`) deterministically places blobs with failure
+domains (R1) and capacity weights/drain controls; no central location registry
+is required. R11 probes live holders via `HasBlob` and migrates/drops replicas;
+R2 rebuild restores verified survivors; R3 enforces write durability mode.
 
-### 1.5 What is NOT Shared (The Gap)
+| Mechanism | What is shared | How |
+|-----------|----------------|-----|
+| Data placement | Which nodes own each blob | Deterministic CRUSH-lite from hash + cluster map (R1); R11 live holder probing |
+| Replication | Blob bytes (None/Chain/Splay/Primary-Splay) | Server-side forwarding / client replication |
+| Distributed metadata | Namespace/metadata records (when enabled) | Sharded quorum writes, vector clocks, read repair, hints |
+| P2P membership | SWIM alive/suspect/dead, lease election | Gossip over the P2P port |
+| Listing | Global S3 list | Scatter-gather `GlobalList` fallback when no shard-scoped path |
 
-| Missing | Impact |
-|---------|--------|
-| **Global namespace** | If client writes `foo.txt` to node A, node B doesn't know it exists unless B is a replica target |
-| **Global directory tree** | No cluster-wide `List("/")` — each node only lists its own local files |
-| **Metadata replication** | Namespace mappings, refcounts, paths are local-only — no metadata replication strategy |
-| **Cluster-wide object index** | No way to find which node holds a given object without asking all nodes (scatter-gather) |
-| **Consistent cluster state** | No distributed transaction or consensus on metadata writes |
-| **Placement metadata** | CRUSH computes placement, but there's no record of *actual* placement (which nodes actually have the data) |
+## 3. Remaining Architecture Gaps
 
+| Gap | Impact | Tracking |
+|-----|--------|----------|
+| No metadata WAL/scheduled PITR | Snapshot recovery is manual; no verified restore drill | #1457 |
+| Metadata shard count fixed at 256 | Scale ceiling for metadata ownership | #1452 |
+| No cross-replica metadata/data anti-entropy | Silent divergence is only repaired on access/scrub | #1440 |
+| No global placement identity/fingerprint | Mixed configs can compute different placements silently | #1438 |
+| FUSE mmap/byte-range/POSIX locks | Concurrent POSIX clients not fully coherent | #1458 |
+| Per-tenant key wiring and rotation | Encryption keys are node-wide; rotation refused | #1444, #1445 |
+| Raw backend space not reclaimed | Deleted blobs fragment the device | #1460 |
+| No physical tiering/compression/EC yet | Capacity/efficiency opportunities | #1426, #1427, #1453 |
+| No portable export archive/erasure workflow | GDPR portability/erasure needs manual work | #1461 |

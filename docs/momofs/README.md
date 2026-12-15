@@ -2,7 +2,7 @@
 
 MomoFS is a **distributed masterless ring architecture** supporting multi-region replication and fault tolerance. No external database cluster is required — the Momo nodes themselves form the ring.
 
-The momofs core (CAS inode/metadata layer) and FUSE transport (`momo -imp fs`) are **implemented** (openspec/changes/r4-momofs/, #932 → #963); see [MOUNT_USER_GUIDE.md](MOUNT_USER_GUIDE.md). The remaining design docs below cover the full roadmap and future phases.
+The momofs core (CAS inode/metadata layer) and FUSE transport (`momo -imp fs`) are **implemented** (openspec/changes/r4-momofs/, #932 → #963); see [MOUNT_USER_GUIDE.md](MOUNT_USER_GUIDE.md). The design docs below are updated to the implemented R2/R6/R8/R10 baseline and mark remaining work with tracking issues; see `docs/ARCHITECTURE.md` for the authoritative subsystem behavior.
 
 ## Elevated Foundational Principles
 

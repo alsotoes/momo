@@ -1,3 +1,5 @@
+> **Status: unimplemented draft (updated 2026-12-15).** No proposal.md, tasks.md, or tracking issue exists yet; reconcile with R10 Object Lock/versioning and GC/quota semantics before implementation.
+
 # Object Pinning
 
 ## Change ID

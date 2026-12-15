@@ -1,78 +1,65 @@
 # Fast Recovery, Erasure Coding & Directory Operations
 
+> Updated 2026-12-15. Metadata replication, hints, read repair, backup/restore,
+> momofs directory operations, and FUSE transport are implemented. WAL/PITR,
+> erasure coding, and Merkle incremental sync remain tracked work.
+
 ## 9. Fast Recovery
 
 ### 9.1 Current State
 
-- No journaling — BoltDB provides ACID transactions but no write-ahead log for replication recovery
-- Node restart requires full BoltDB scan for raw_alloc recovery
-- No incremental sync — a node rejoining the cluster has no way to catch up on missed writes
+- **Metadata durability**: R6 v2 quorum metadata writes, vector clocks, read
+  repair, hinted handoff, and version-record replication (`src/p2p/`).
+- **Backup/restore**: manual `momo backup`/`restore` wraps BoltDB snapshot I/O
+  (`src/storage/storage.go`, `src/momo.go`); no scheduled snapshot scheduler,
+  retention policy, WAL, or verified PITR drill yet (#1457).
+- **Data recovery**: R2 degraded reads and verified rebuild restore missing or
+  quarantined blobs from survivors.
+- **Incremental sync**: hinted metadata replay exists; Merkle-based divergence
+  detection/incremental metadata sync is part of #1440.
+- **Restart**: node restarts reopen local BoltDB/raw alloc state and resume
+  persisted mode/adaptive state (`docs/ARCHITECTURE.md` §7b).
 
-### 9.2 Target: Fast Recovery
+### 9.2 Target Work
 
-#### Journaling
-- **Write-ahead log (WAL)**: Every metadata write is appended to a durable WAL before applying to BoltDB
-- **WAL replication**: WAL entries are replicated to M-1 metadata replica nodes
-- **Crash recovery**: Replay WAL from last checkpoint — sub-second recovery for typical workloads
-
-#### Incremental Sync
-- **Vector clocks**: Each metadata entry tagged with vector clock for version tracking
-- **Merkle tree**: Per-shard Merkle tree root for fast divergence detection between replicas
-- **Sync protocol**: On rejoin, compare Merkle roots, exchange only divergent entries
-
-#### Parallel Rebuild
-- **Sharded recovery**: Each metadata shard recovers independently in parallel
-- **Prioritized recovery**: Hot/frequently-accessed objects recovered first
-- **Background rebuild**: Node serves reads immediately from other replicas while rebuilding locally
-
-#### Recovery Architecture
-
-```
-Node Rejoin Sequence:
-1. Contact cluster via P2P gossip
-2. Get current cluster map + metadata shard assignments
-3. For each assigned shard:
-   a. Compare local Merkle root with replica's root
-   b. If divergent: exchange divergent entries (incremental sync)
-   c. If empty: full copy from replica (parallel, sharded)
-4. Replay local WAL for any writes after last sync point
-5. Mark self as READY, start serving requests
-6. Background: deep scrub to verify consistency
-```
-
----
+- **Scheduled snapshots + PITR + restore verification**: #1457.
+- **Merkle/anti-entropy incremental sync**: #1440.
+- **Prioritized parallel recovery** and bounded rate shaping: #1439.
+- **WAL** remains an open design question in #1457; add only if snapshots +
+  verification are insufficient for the required RPO.
 
 ## 10. Erasure Coding
 
 ### 10.1 Current State
 
-- Only full replicas (Chain, Splay) — no erasure coding
-- Storage overhead = N×replication_factor
+- Only full-replica modes are implemented: None, Chain, Splay, Primary-Splay.
+- Erasure coding is specified as **mode 4** in
+  `openspec/changes/erasure-coding-v1/` (issue #1427), not mode 3. It is not
+  implemented yet; it depends on placement identity (#1438), recovery QoS
+  (#1439), and invariants in that spec.
 
-### 10.2 Target: Erasure Coding as a Replication Strategy
+### 10.2 Target
 
-- **Reed-Solomon (k, m)**: Split object into k data chunks + m parity chunks
-- **Placement**: Each chunk on a different node (CRUSH ensures rack/zone awareness)
-- **Storage efficiency**: (k+m)/k overhead vs. N× for full replicas
-- **Reads**: Read any k chunks to reconstruct — parallel reads from k nodes
-- **Mode code**: `3` (alongside Chain=1, Splay=2)
-- **Integration**: Implement as a new `Replicator` in `src/server/replication.go`
-
----
+- Reed-Solomon `(k, m)` shards placed across failure domains using CRUSH-lite
+  rules; any `k` verified shards reconstruct; read/write quorum semantics
+  documented (K read; K/K+1 write rules) in #1427.
+- Shard lifecycle integrated with scrub/GC/rebuild/version records, bounded
+  repair via #1439, and explicit mixed-mode compatibility floor.
 
 ## 11. Cluster-Wide List and Directory Operations
 
 ### 11.1 Current State
 
-- `List()` returns only local files — no cluster-wide listing
-- No directory operations (mkdir, rmdir, rename)
-- No recursive listing, no prefix-based listing
+- S3 `ListObjectsV2` supports prefix/delimiter/pagination, and `GlobalList`
+  scatter-gather merges peer listings when no shard-scoped path exists.
+- momofs implements directories, `Mkdir`/`Rmdir`, atomic `Rename`, hardlinks,
+  `ReadDir`, and FUSE mount operations (`src/momofs/`); directory manifests are
+  content-addressed blobs and path-keyed files preserve POSIX rename/link
+  semantics (see `docs/ARCHITECTURE.md` §4i).
+- Remaining POSIX gaps are byte-range/mmap writes, advisory/distributed locks,
+  and scrub/GC coexistence (#1458). Metadata shard dynamic splitting is #1452.
 
-### 11.2 Target: Distributed Directory Service
+### 11.2 Target
 
-- **Virtual filesystem**: Hierarchical namespace with `/`-delimited paths
-- **Directory entries**: Stored in metadata shards (consistent hashing on path)
-- **Cluster-wide List**: Scatter-gather query across all metadata shard owners
-- **Pagination**: Cursor-based pagination for large listings
-- **Operations**: mkdir, rmdir, rename (atomic, via lease consensus on the shard owner)
-
+- Complete POSIX coherence (#1458) and dynamic shard ownership scaling
+  (#1452); keep global listing scoped/efficient as metadata sharding grows.

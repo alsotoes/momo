@@ -1,122 +1,94 @@
 # Implementation Roadmap, BoltDB Evolution & SPOF Checklist
 
-> **Status**: The momofs core (CAS inode/metadata layer, atomic rename, hardlink refcounts) and the FUSE transport (`momo -imp fs`, hanwen/go-fuse/v2) are implemented (openspec/changes/r4-momofs/, #932 → #963). Phases below are the remaining future roadmap.
+> **Status (updated 2026-12-15)**: The momofs CAS inode/metadata layer and FUSE
+> transport are implemented (`openspec/changes/r4-momofs/`, #932 → #963), as are
+> R2 scrub/rebuild, R6 v2 distributed metadata, R8 tenancy/audit, R10 S3 breadth
+> and R11 rebalance. See `docs/ARCHITECTURE.md` §4f–§4m for the implemented
+> baseline and #1426–#1461 for planned work.
 
 ## 12. Implementation Roadmap
 
-### Phase 1: Foundation (Current → Distributed Metadata)
-- [x] Metadata partitioning via consistent hashing  ✓ (already)
-- [x] Metadata replication (separate from data replication)  ✓ (OpenSpec: distributed-metadata-v1)
-- [x] Vector clocks for metadata versioning  ✓ (OpenSpec: distributed-metadata-v1)
-- [ ] Merkle tree for replica divergence detection  [can be added later]
-- [x] Inline small files (Data-on-MDT)  ✓ (OpenSpec: inline-small-files-v1)
-- [x] Object pinning  ✓ (OpenSpec: object-pinning-v1)
-- [ ] Throttled background recovery  [Phase 2 item]
-- [ ] Shallow scrub thread  [Phase 2 item]
-- [ ] Deep scrub thread  [Phase 2 item]
+### Phase 1: Foundation (implemented)
+- [x] Metadata partitioning via consistent hashing (R6 v2, 256 shards)
+- [x] Metadata replication (separate from data replication, quorum writes)
+- [x] Vector clocks for metadata versioning + read repair
+- [ ] Merkle tree for replica divergence detection — tracked by #1440
+- [ ] Inline small files (Data-on-MDT) — draft spec only
+  (`openspec/changes/inline-small-files-v1/spec.md`); not implemented
+- [ ] Object pinning — draft spec only
+  (`openspec/changes/object-pinning-v1/spec.md`); reconcile with R10 Object Lock
+  before implementation
 
 ### Phase 2: Self-Healing
-- [ ] Shallow scrub thread (replica count, existence check)
-- [ ] Deep scrub thread (bitrot, cross-replica comparison)
-- [ ] Repair queue + worker pool
-- [ ] Under-replication detection and auto-repair
-- [ ] Orphan cleanup (cross-node)
+- [x] Integrity scrub (R2; `src/storage/integrity.go`)
+- [x] Quarantine + verified degraded reads + rebuild (`src/storage/rebuild.go`)
+- [x] Repair worker path for missing/corrupt replicas
+- [ ] Shallow/deep scrub split and cross-replica anti-entropy — #1440
+- [ ] Unified throttled background recovery (scrub/rebuild/rebalance/EC) — #1439
+- [ ] Raw backend space reclamation — #1460
+- [ ] FUSE POSIX byte-range/mmap/locks and scrub coexistence — #1458
 
 ### Phase 3: Multi-Tenancy
-- [ ] Tenant model + per-tenant auth (API keys)
-- [ ] Tenant-aware BoltDB keys
-- [ ] Per-tenant quotas and rate limiting
-- [ ] Per-tenant encryption (KMS integration)
-- [ ] Audit log per tenant
+- [x] Declarative tenant model, tenant credentials, per-tenant auth
+- [x] Tenant-aware metadata/quota/audit buckets (`tenant_*`, `acl`, `audit_log`)
+- [x] Per-tenant quotas (enforced pre-write) and hash-chained audit log
+- [ ] Per-tenant encryption key wiring — #1444
+- [ ] Rotation + external secret providers — #1445
+- [ ] Portable export / verifiable erasure — #1461
 
 ### Phase 4: GDPR
-- [ ] Right to erasure (tenant delete, object delete + all replicas)
-- [ ] Crypto-shredding support
-- [ ] Data residency (region pinning in CRUSH)
-- [ ] Right to portability (export API)
-- [ ] Legal holds
+- [x] Object lock/retention/legal hold (R10) and audit trail (R8)
+- [ ] Right to erasure orchestration/crypto-shredding across replicas/backups — #1461
+- [ ] Data residency/region-pinning placement — part of #1455
+- [ ] Right to portability export archive — #1461
 
 ### Phase 5: AI-Ready
-- [ ] Vector embeddings on ingest (configurable per tenant)
-- [ ] HNSW index for semantic search
-- [ ] Content classification (PII detection, content type)
-- [ ] Intelligent tiering (access pattern tracking + ML)
-- [ ] Semantic deduplication
+- [ ] Vector embeddings, semantic search, content classification — design only
+  (`docs/momofs/AI_SEARCH.md`); not scheduled
 
 ### Phase 6: Fast Search & Recovery
-- [ ] Inverted index for full-text search
-- [ ] Bloom filters for fast Has() across cluster
-- [ ] Write-ahead log (WAL) for metadata
-- [ ] Incremental sync via Merkle trees
-- [ ] Parallel shard recovery on node rejoin
+- [ ] Metadata search/filtering and secondary indexes — candidate (design only)
+- [ ] Write-ahead log / scheduled PITR — #1457
+- [ ] Merkle/incremental sync and prioritized parallel recovery — #1440/#1439
 
 ### Phase 7: Erasure Coding
-- [ ] Reed-Solomon implementation
-- [ ] Erasure coding as replication mode 3
-- [ ] Rack/zone-aware chunk placement
-- [ ] Parallel chunk reconstruction for reads
+- [ ] Reed-Solomon mode 4 and shard lifecycle — #1427
 
 ### Phase 8: Scale
-- [ ] Tiered storage (hot/warm/cold auto-tiering)
-- [ ] Cluster expansion (add nodes, rebalance shards)
-- [ ] Cluster contraction (remove nodes, evacuate data)
-- [ ] Cross-cluster replication (geo-replication for DR)
+- [ ] Access-driven physical tiering and capability tags — #1453
+- [ ] Cluster expansion / shard splitting — #1452
+- [ ] Cluster contraction / auto-drain — #1450
+- [ ] Cross-cluster/geo replication — #1455
 
 ---
 
 ## 13. BoltDB Evolution Summary
 
-### Current Buckets (Local Only)
-
-| Bucket | Key | Value | Scope |
-|--------|-----|-------|-------|
-| `objects` | content hash | 24B ObjectMeta | Local |
-| `namespace` | full virtual path | content hash | Local |
-| `paths` | full virtual path | remote path | Local |
-| `tombstones` | full virtual path | 8B timestamp | Local (+P2P sync) |
-| `raw_alloc` | content hash | 16B [offset][len] | Local |
-
-### Target Buckets (Distributed + Multi-Tenant)
-
-| Bucket | Key | Value | Scope | Phase |
-|--------|-----|-------|-------|-------|
-| `objects` | content hash | ObjectMeta + TenantIDs + VectorClock | Distributed (sharded + replicated) | 1 |
-| `namespace` | `tenantID:path` | content hash | Distributed (sharded + replicated) | 1, 3 |
-| `paths` | `tenantID:name` | normalized path | Distributed (sharded + replicated) | 1, 3 |
-| `tombstones` | `tenantID:name` | 8B timestamp + VectorClock | Distributed (sharded + replicated) | 1, 3 |
-| `raw_alloc` | content hash | 16B [offset][len] | Local (raw backend only) | — |
-| `tenants` | tenantID | tenant config (JSON) | Distributed (full replica on all nodes) | 3 |
-| `quotas` | tenantID | quota usage counters | Distributed (sharded) | 3 |
-| `audit` | `tenantID:ts:op` | audit entry (JSON) | Distributed (sharded, TTL-expired) | 3, 4 |
-| `embeddings` | content hash | float32[] vector | Distributed (sharded + replicated) | 5 |
-| `classifications` | content hash | JSON classification | Distributed (sharded + replicated) | 5 |
-| `access_stats` | content hash | access pattern stats | Distributed (sharded) | 5 |
-| `ann_index` | shard ID | HNSW graph snapshot | Distributed (sharded) | 5 |
-| `wal` | sequence number | WAL entry | Distributed (replicated) | 6 |
-| `scrub_reports` | `ts:shard:type` | scrub findings (JSON) | Local | 2 |
-| `merkle_roots` | shard ID | Merkle root hash | Distributed (gossip-exchanged) | 1, 6 |
-
----
+Current `momo.db` buckets are defined in `src/storage/storage.go`: core CAS
+(`objects`, `namespace`, `paths`, `modtimes`, `tombstones`), integrity/S3
+metadata (`quarantine`, `s3meta`, versioning/lifecycle/lock/notification),
+tenancy/audit (`tenant_meta`, `tenant_usage`, `acl`, `audit_log`, `audit_meta`),
+and metadata hints (`metadata_hints`). `raw_alloc.db` is local to the raw
+backend. Distributed metadata shards and vector clocks replicate through the
+R6 catalog; future buckets are tracked by their feature issues above.
 
 ## 14. No Single Point of Failure Checklist
 
-| Requirement | Current | Target | How |
-|-------------|---------|--------|-----|
-| No metadata server | Local BoltDB (no sharing) | Distributed sharded BoltDB | Consistent hashing + metadata replication |
-| No coordinator | CRUSH (data placement) | CRUSH (data + metadata placement) | Extend CRUSH to metadata shards |
-| No master node | P2P gossip membership | Same | Already satisfied |
-| No shared storage requirement | Each node has local storage | Same | Blob backends can be local or shared |
-| No external dependency for metadata | BoltDB (embedded) | BoltDB (embedded) | No etcd/consul needed — metadata in BoltDB |
-| Tolerates node failure | Data replication (N copies) | Data + metadata replication | Separate replication factors for data and metadata |
-| Tolerates network partition | Partial (gossip continues) | Lease-based quorum for writes | Quorum = (metadataReplicas/2)+1 |
-| Tolerates disk failure | No (local disk = data loss) | Data + metadata replicas on different nodes | CRUSH rack/zone awareness |
-
----
+| Requirement | Current | Remaining gap |
+|-------------|---------|---------------|
+| No metadata server | Sharded BoltDB catalog + consistent hash ring (R6 v2) | Scale/split ceiling #1452; anti-entropy #1440 |
+| No coordinator | CRUSH-lite data placement; shard ring metadata placement | Placement fingerprint #1438 |
+| No master node | P2P SWIM membership + lease election | Phi-accrual evaluation #1459 |
+| No shared storage requirement | Local/blob backends per node | — |
+| No external dependency for metadata | Embedded BoltDB + local key registry | External providers #1445 |
+| Tolerates node failure | Data replication + R2 rebuild + metadata quorum | Shallow/deep anti-entropy #1440 |
+| Tolerates network partition | Lease quorum; split-brain-safe coordination | Geo/stretch design #1455 |
+| Tolerates disk failure | Checksums, quarantine, rebuild, failure domains (R1/R2) | Raw compaction #1460; FUSE locks #1458 |
 
 ## References
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Current system architecture
-- [REPLICATION_STRATEGIES.md](../REFERENCE/REPLICATION_STRATEGIES.md) — Chain and Splay replication
-- [P2P.md](../REFERENCE/P2P.md) — Gossip membership, SWIM, lease consensus
-- [CRUSH.md](../REFERENCE/CRUSH.md) — Data placement algorithm
-- [ROADMAP.md](ROADMAP.md) — Existing roadmap
+- [ARCHITECTURE.md](ARCHITECTURE.md) — implemented subsystem architecture (authoritative)
+- [CURRENT_ARCHITECTURE.md](CURRENT_ARCHITECTURE.md) — storage layout and buckets
+- [LIMITATIONS.md](LIMITATIONS.md) — remaining gaps and tracking issues
+- [../ARCHITECTURE.md](../ARCHITECTURE.md) — current Momo system architecture
+- [IMPLEMENTATION.md](IMPLEMENTATION.md) — original design baseline (see status banner)
