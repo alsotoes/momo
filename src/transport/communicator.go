@@ -280,7 +280,7 @@ func (l *QUICListener) Accept() (Communicator, error) {
 	if err != nil {
 		return nil, err
 	}
-	streamCtx, streamCancel := context.WithTimeout(context.Background(), acceptTimeout)
+	streamCtx, streamCancel := context.WithTimeout(context.WithoutCancel(ctx), acceptTimeout)
 	defer streamCancel()
 	stream, err := conn.AcceptStream(streamCtx)
 	if err != nil {
