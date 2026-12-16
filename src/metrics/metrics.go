@@ -435,37 +435,42 @@ func (c *metricsController) aggregatePeerDigests() {
 	if c.tracker == nil || !c.cfg.ReplicationOrder.GossipAggregation {
 		return
 	}
+	if c.peerSeen == nil {
+		c.peerSeen = make(map[int32]int64)
+	}
+	if c.peerDigestLast == nil {
+		c.peerDigestLast = make(map[int32]map[int]replication_order.ModeDigest)
+	}
 	for _, peer := range currentPeerDigests() {
-		if c.peerSeen == nil {
-			c.peerSeen = make(map[int32]int64)
-		}
 		if peer.UpdatedUnixNano <= c.peerSeen[peer.PeerID] {
 			continue
 		}
-		if c.peerDigestLast == nil {
-			c.peerDigestLast = make(map[int32]map[int]replication_order.ModeDigest)
-		}
-		prev := c.peerDigestLast[peer.PeerID]
-		next := make(map[int]replication_order.ModeDigest, len(peer.Entries))
-		deltas := make([]replication_order.ModeDigest, 0, len(peer.Entries))
-		for _, e := range peer.Entries {
-			d := replication_order.ModeDigest(e)
-			delta := d
-			if old, ok := prev[d.Mode]; ok && d.Samples >= old.Samples {
-				delta.Samples = d.Samples - old.Samples
-			} else if old, ok := prev[d.Mode]; ok && d.Samples < old.Samples {
-				// Counter reset: treat the new cumulative snapshot as the delta.
-				delta.Samples = d.Samples
-			}
-			if delta.Samples > 0 {
-				deltas = append(deltas, delta)
-			}
-			next[d.Mode] = d
-		}
+		deltas, next := peerDigestDeltas(c.peerDigestLast[peer.PeerID], peer.Entries)
 		c.tracker.MergeModeDigests(deltas)
 		c.peerSeen[peer.PeerID] = peer.UpdatedUnixNano
 		c.peerDigestLast[peer.PeerID] = next
 	}
+}
+
+func peerDigestDeltas(prev map[int]replication_order.ModeDigest, entries []replication_order.ModeDigest) ([]replication_order.ModeDigest, map[int]replication_order.ModeDigest) {
+	next := make(map[int]replication_order.ModeDigest, len(entries))
+	deltas := make([]replication_order.ModeDigest, 0, len(entries))
+	for _, d := range entries {
+		delta := d
+		if old, ok := prev[d.Mode]; ok {
+			if d.Samples >= old.Samples {
+				delta.Samples = d.Samples - old.Samples
+			} else {
+				// Counter reset: treat the new cumulative snapshot as the delta.
+				delta.Samples = d.Samples
+			}
+		}
+		if delta.Samples > 0 {
+			deltas = append(deltas, delta)
+		}
+		next[d.Mode] = d
+	}
+	return deltas, next
 }
 
 func (c *metricsController) applyDecay(now time.Time) {
