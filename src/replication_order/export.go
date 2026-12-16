@@ -1,12 +1,19 @@
 package replication_order
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // ModeScore is one mode's ranking state, exported as Prometheus gauges (#1146).
 type ModeScore struct {
-	Mode    int
-	Score   float64
-	Samples int
+	Mode        int
+	Score       float64
+	Samples     int
+	LatencyNs   int64
+	Throughput  float64
+	ErrorRate   float64
+	SuccessRate float64
 }
 
 // exportMu guards exportSnapshot: the scrape path and the controller tick run
@@ -14,7 +21,46 @@ type ModeScore struct {
 var (
 	exportMu       sync.RWMutex
 	exportSnapshot *Reorderer
+	activeMode     int64 = -1
+	modeSwitches   atomic.Uint64
+	orderChanges   atomic.Uint64
 )
+
+// SetActiveMode publishes the mode currently applied by the controller.
+func SetActiveMode(mode int) {
+	exportMu.Lock()
+	activeMode = int64(mode)
+	exportMu.Unlock()
+}
+
+// ClearActiveMode marks no active mode.
+func ClearActiveMode() {
+	exportMu.Lock()
+	activeMode = -1
+	exportMu.Unlock()
+}
+
+// ActiveMode returns the currently applied mode, or ok=false when unset.
+func ActiveMode() (mode int, ok bool) {
+	exportMu.RLock()
+	m := activeMode
+	exportMu.RUnlock()
+	if m < 0 {
+		return 0, false
+	}
+	return int(m), true
+}
+
+// RecordModeSwitch increments the live replication-mode switch counter.
+func RecordModeSwitch() { modeSwitches.Add(1) }
+
+// ModeSwitchesTotal returns the number of controller mode switches.
+func ModeSwitchesTotal() uint64 { return modeSwitches.Load() }
+
+func recordOrderChange() { orderChanges.Add(1) }
+
+// OrderChangesTotal returns accepted dynamic order changes.
+func OrderChangesTotal() uint64 { return orderChanges.Load() }
 
 // SetExportSnapshot publishes the active reorderer for metrics export, or nil
 // when ordering is disabled. The exporter then reports nothing rather than a
@@ -41,6 +87,10 @@ func Scores() (scores []ModeScore, ok bool) {
 		if st := r.Stats(mode); st != nil {
 			entry.Score = st.Score
 			entry.Samples = st.Samples
+			entry.LatencyNs = st.LatencyNs
+			entry.Throughput = st.Throughput
+			entry.ErrorRate = st.ErrorRate
+			entry.SuccessRate = st.SuccessRate
 		}
 		scores = append(scores, entry)
 	}

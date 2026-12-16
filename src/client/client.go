@@ -322,6 +322,7 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 
 	// Send the file to all established connections concurrently
 	requireAck := !isGatewayProtocol(cfg.Global.Protocol)
+	uploadStart := time.Now()
 	var (
 		uploadMu sync.Mutex
 		uploaded int
@@ -348,6 +349,12 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 		}
 	}
 
+	// #1474: report cluster-wide PrimarySplay outcome from the trusted native
+	// client; the tracker compares it with server-coordinated mode observations.
+	if shouldReportPrimarySplayFeedback(cfg, replicationMode, len(communicators)) {
+		sendPrimarySplayFeedback(cfg, factory, authToken, timestamp, uploadStart,
+			meta.Size, uploaded, len(communicators))
+	}
 	if outcomeErr := uploadOutcome(len(communicators), uploaded); outcomeErr != nil {
 		return outcomeErr
 	}
@@ -759,4 +766,51 @@ func tryReplicaDownloads(cfg common.Configuration, encryptedName, contentHash st
 	}
 
 	return fmt.Errorf("all %d replica downloads failed (last error: %v): %w", len(candidates), lastErr, syscall.EHOSTUNREACH)
+}
+
+// shouldReportPrimarySplayFeedback reports whether this native upload should
+// send trusted PrimarySplay end-to-end feedback (#1474).
+func shouldReportPrimarySplayFeedback(cfg common.Configuration, replicationMode, replicas int) bool {
+	if replicationMode != common.ReplicationPrimarySplay || replicas <= 0 {
+		return false
+	}
+	ro := cfg.ReplicationOrder
+	return ro.Enabled && ro.ObservationSource == common.ObservationSourceDataPath
+}
+
+func sendPrimarySplayFeedback(cfg common.Configuration, factory *transport.ProtocolFactory, authToken string, timestamp int64, start time.Time, size int64, acked, replicas int) {
+	latency := time.Since(start).Nanoseconds()
+	if latency <= 0 {
+		latency = 1
+	}
+	fb := common.UploadFeedback{
+		Mode:      common.ReplicationPrimarySplay,
+		Success:   acked == replicas,
+		LatencyNs: latency,
+		Bytes:     size,
+		Replicas:  replicas,
+		Acked:     acked,
+	}
+	sendUploadFeedbackToDaemons(cfg, factory.Dial, authToken, timestamp, fb)
+}
+
+// sendUploadFeedbackToDaemons dials each daemon and reports feedback through
+// any communicator exposing the trusted feedback sender. Best-effort: failures
+// never affect the upload result.
+func sendUploadFeedbackToDaemons(cfg common.Configuration, dial func(string) (transport.Communicator, error), authToken string, timestamp int64, fb common.UploadFeedback) {
+	for _, d := range cfg.Daemons {
+		comm, err := dial(d.Host)
+		if err != nil {
+			log.Printf("PrimarySplay feedback dial %s failed: %v", d.Host, common.SanitizeLog(err.Error()))
+			continue
+		}
+		if sender, ok := comm.(interface {
+			SendUploadFeedback(string, int64, common.UploadFeedback) error
+		}); ok {
+			if err := sender.SendUploadFeedback(authToken, timestamp, fb); err != nil {
+				log.Printf("PrimarySplay feedback to %s failed: %v", d.Host, common.SanitizeLog(err.Error()))
+			}
+		}
+		_ = comm.Close()
+	}
 }

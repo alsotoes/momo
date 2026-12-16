@@ -136,6 +136,18 @@ func (m *MomoQUICCommunicator) SetOPRFService(s OPRFService) {
 	m.oprfService = s
 }
 
+// SetUploadFeedbackSink attaches the trusted feedback sink for PrimarySplay
+// end-to-end observations (#1474).
+func (m *MomoQUICCommunicator) SetUploadFeedbackSink(sink UploadFeedbackSink) {
+	m.feedbackSink = sink
+}
+
+// SendUploadFeedback reports a trusted native-client PrimarySplay upload
+// outcome over a fresh feedback control request (#1474).
+func (m *MomoQUICCommunicator) SendUploadFeedback(authToken string, timestamp int64, fb common.UploadFeedback) error {
+	return sendNativeUploadFeedback(m, authToken, timestamp, fb, m.useChallengeResp)
+}
+
 // SendOPRFEval performs a threshold-OPRF evaluation request over Momo-QUIC.
 // It sends a handshake with mode 'O', the blinded dedup tag, then reads the
 // share evaluations returned by the daemon quorum. It never reveals the
@@ -342,7 +354,7 @@ func (m *MomoQUICCommunicator) HandshakeServer(expectedAuthToken []byte) (reques
 			return 0, 0, fmt.Errorf("failed to parse timestamp: %v: %w", err, syscall.EBADMSG)
 		}
 
-		if requestedModeByte == 'L' || requestedModeByte == 'D' || requestedModeByte == 'G' || requestedModeByte == 'O' {
+		if requestedModeByte == 'L' || requestedModeByte == 'D' || requestedModeByte == 'G' || requestedModeByte == 'O' || requestedModeByte == 'F' {
 			requestedMode = int(requestedModeByte)
 		} else {
 			requestedMode = int(requestedModeByte - '0')
@@ -385,7 +397,7 @@ func (m *MomoQUICCommunicator) HandshakeServer(expectedAuthToken []byte) (reques
 			return 0, 0, fmt.Errorf("handshake timestamp is not fresh: %w", syscall.EACCES)
 		}
 
-		if requestedModeByte == 'L' || requestedModeByte == 'D' || requestedModeByte == 'G' || requestedModeByte == 'O' {
+		if requestedModeByte == 'L' || requestedModeByte == 'D' || requestedModeByte == 'G' || requestedModeByte == 'O' || requestedModeByte == 'F' {
 			requestedMode = int(requestedModeByte)
 		} else {
 			requestedMode = int(requestedModeByte - '0')
@@ -396,7 +408,7 @@ func (m *MomoQUICCommunicator) HandshakeServer(expectedAuthToken []byte) (reques
 	}
 
 	// 🛡️ Sentinel: Handle non-replication API queries (LIST, DELETE, GET) natively on Momo-QUIC.
-	if requestedMode == common.ModeList || requestedMode == common.ModeDelete || requestedMode == common.ModeGet || requestedMode == common.ModeOPRFEval {
+	if requestedMode == common.ModeList || requestedMode == common.ModeDelete || requestedMode == common.ModeGet || requestedMode == common.ModeOPRFEval || requestedMode == common.ModeReplicationFeedback {
 		return 0, 0, serveNativeControl(m, &m.nativeControlDeps, requestedMode)
 	}
 

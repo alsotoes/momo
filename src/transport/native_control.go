@@ -23,6 +23,7 @@ type nativeControlDeps struct {
 	deletePropagator DeletePropagator
 	metricsHook      MetricsHook
 	oprfService      OPRFService
+	feedbackSink     UploadFeedbackSink
 	isPeer           bool
 }
 
@@ -48,6 +49,8 @@ func serveNativeControl(conn nativeControlConn, deps *nativeControlDeps, mode in
 		return serveNativeGet(conn, deps)
 	case common.ModeOPRFEval:
 		return serveNativeOPRF(conn, deps)
+	case common.ModeReplicationFeedback:
+		return serveNativeFeedback(conn, deps)
 	default:
 		return fmt.Errorf("unsupported native control mode: %d: %w", mode, syscall.EBADMSG)
 	}

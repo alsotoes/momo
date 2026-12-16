@@ -257,6 +257,14 @@ func (t *Tracker) Order() []int {
 	return applyConstraints(ordered)
 }
 
+// IsReliable reports whether mode has at least minSamples observations.
+func (t *Tracker) IsReliable(mode int) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	s, ok := t.stats[mode]
+	return ok && s.Samples >= t.minSamples
+}
+
 // Score returns the latest composite score for mode, or 0 if never observed.
 func (t *Tracker) Score(mode int) float64 {
 	t.mu.RLock()

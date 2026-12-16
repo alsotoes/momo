@@ -32,18 +32,22 @@ Momo utilizes a decentralized polymorphic engine. The **metrics/polymorphic cont
 > `<data_dir>/adaptive.db` and are exported as `momo_adaptive_*` gauges. With
 > adaptive disabled (default) the static behaviour described above is unchanged.
 
-> **Dynamic replication order** (#1146, `[replication_order] enabled=true`) ranks
-> the mode sequence by the observed success rate, latency, throughput
-> (bytes/second), and error rate, reshaping it once per stability window
-> (default 10 min). Failed (including partial) broadcasts record failure, p99
-> decays via EWMA with `alpha`, the best latency/throughput extrema are
-> recomputed dynamically, and `ReplicationNone` is always kept last after every
-> replicated mode (`Chain`, `Splay`, `PrimarySplay`). The durability floor still
-> applies. With `observation_source = data_path` (opt-in; default
-> `control_plane`), controller-local completed `Chain`/`Splay` uploads also feed
-> the tracker; `PrimarySplay`/`ReplicationNone` are excluded from comparable
-> data-path latency (#1474/#1475 follow-ups). Disabled by default: the operator
-> sequence is then used verbatim, with only threshold crossings moving the index.
+> **Dynamic replication order** (#1146/#1474, `[replication_order] mode=warn|auto`)
+> ranks the mode sequence by observed success rate, latency, throughput
+> (bytes/second), and error rate, reshaping once per stability window (default
+> 10 min). `warn`/`observe_only` computes and exports rankings without mutating
+> the live switch order; legacy `enabled=true` maps to `auto`. Configurable
+> `min_score_delta` hysteresis and `max_order_changes` per
+> `order_change_window_seconds` bound reorders; `sample_every_n` bounds
+> observation cost. Failed (including partial) broadcasts record failure, p99
+> decays via EWMA with `alpha`, extrema recompute dynamically, and
+> `ReplicationNone` stays last after every replicated mode. The durability floor
+> still applies. With `observation_source = data_path` (opt-in; default
+> `control_plane`), controller-local `Chain`/`Splay` uploads and trusted native
+> `PrimarySplay` end-to-end feedback feed the tracker; external S3 clients cannot
+> inject scores, and cross-node aggregation is #1475. Disabled by default: the
+> operator sequence is used verbatim, with only threshold crossings moving the
+> index.
     *   **Under high load:** Switch to a *less* robust strategy (e.g., Splay -> Chain).
     *   **Under low load:** After a `fallback_interval`, switch to a *more* robust strategy (e.g., Chain -> Splay).
 

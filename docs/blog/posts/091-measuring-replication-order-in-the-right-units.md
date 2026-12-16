@@ -12,7 +12,7 @@ categories:
   - metrics
 summary: "The dynamic replication-order tracker compiled and exported beautiful gauges, but its scoring math compared raw bytes instead of throughput, treated unmeasured latency as perfect, and discarded peer broadcast failures. Fixing the units and the observation path made the adaptive order trustworthy."
 artifacts: [{type: spec, path: openspec/changes/replication-order-correctness-v1}, {type: adr, path: docs/adr/0129-replication-order-correctness-v1.md}, {type: issue, id: "1425"}]
-related: ["075-dynamic-replication-order", "064-failing-over-coordination-in-seconds", "090-http-headers-and-quic-accepts-need-bounds", "092-an-older-write-should-not-win"]
+related: ["075-dynamic-replication-order", "064-failing-over-coordination-in-seconds", "090-http-headers-and-quic-accepts-need-bounds", "092-an-older-write-should-not-win", "093-warn-before-you-rewire"]
 difficulty: "intermediate"
 pattern: "measure-the-right-unit"
 teaches:

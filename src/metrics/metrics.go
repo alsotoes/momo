@@ -291,6 +291,9 @@ func GetMetrics(ctx context.Context, cfg common.Configuration, serverId int, mod
 		tracker:      tracker,
 	}
 	leader := IsControllerNode(serverId)
+	if c.currentIndex >= 0 && c.currentIndex < len(c.order) {
+		replication_order.SetActiveMode(c.order[c.currentIndex])
+	}
 	announceReplicationMode(cfg, c, modeStore, serverId)
 
 	ticker := time.NewTicker(time.Duration(cfg.Metrics.Interval) * time.Millisecond)
@@ -341,10 +344,17 @@ func newReplicationOrderTracker(cfg common.Configuration) *replication_order.Reo
 			cfg.ReplicationOrder.MinSamples, weights,
 			replication_order.WithUnmeasuredLatencyPrior(cfg.ReplicationOrder.UnmeasuredLatencyPrior)),
 		time.Duration(cfg.ReplicationOrder.ReevaluateSeconds)*time.Second,
+		replication_order.WithReorderMinScoreDelta(cfg.ReplicationOrder.MinScoreDelta),
+		replication_order.WithReorderMaxChanges(cfg.ReplicationOrder.MaxOrderChanges,
+			time.Duration(cfg.ReplicationOrder.OrderChangeWindowSeconds)*time.Second),
 	)
 	// Publish for the Prometheus scrape (#1146): per-mode score and samples.
 	replication_order.SetExportSnapshot(tracker)
-	log.Printf("ADAPTIVE-ORDER: self-tuning replication-mode order enabled (reevaluate=%ds)", cfg.ReplicationOrder.ReevaluateSeconds)
+	mode := cfg.ReplicationOrder.Mode
+	if mode == "" {
+		mode = common.ReplicationOrderModeAuto
+	}
+	log.Printf("ADAPTIVE-ORDER: self-tuning replication-mode order active (mode=%s reevaluate=%ds)", mode, cfg.ReplicationOrder.ReevaluateSeconds)
 	return tracker
 }
 
@@ -376,6 +386,39 @@ type metricsController struct {
 	start            time.Time
 	adaptive         *AdaptiveThresholds
 	tracker          *replication_order.Reorderer // nil: static config order (zero behavioral change)
+	shadowOrder      []int                        // warn-mode last proposed order
+}
+
+// refreshOrder updates the controller order from the tracker. In warn mode the
+// proposal is logged but the live switch order is left unchanged (#1474).
+func (c *metricsController) refreshOrder() {
+	if c.tracker == nil {
+		return
+	}
+	proposed := c.tracker.Order()
+	if c.cfg.ReplicationOrder.IsWarn() {
+		if !sameOrder(c.shadowOrder, proposed) {
+			log.Printf("ADAPTIVE-ORDER [warn]: proposed order %v (live order unchanged %v)", proposed, c.order)
+			c.shadowOrder = proposed
+		}
+		return
+	}
+	c.order = proposed
+	if c.currentIndex >= len(c.order) {
+		c.currentIndex = len(c.order) - 1
+	}
+}
+
+func sameOrder(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // step evaluates one tick: a metric-driven switch first, then the timeout
@@ -383,13 +426,8 @@ type metricsController struct {
 func (c *metricsController) step() {
 	// #1146: refresh the order from the tracker each tick so the controller
 	// converges to better-performing modes. A nil tracker leaves c.order as
-	// the static config order.
-	if c.tracker != nil {
-		c.order = c.tracker.Order()
-		if c.currentIndex >= len(c.order) {
-			c.currentIndex = len(c.order) - 1
-		}
-	}
+	// the static config order; warn mode only logs proposals (#1474).
+	c.refreshOrder()
 	maxPct, minPct := c.thresholds()
 	if idx, changed := checkMetricsAndSwap(c.sm, c.currentIndex, c.order, maxPct, minPct); changed {
 		if shouldSwitchMode(c.minFloor, c.order, idx, c.cfg.Global.ReplicationFactor, c.clusterSize) {
@@ -421,6 +459,8 @@ func (c *metricsController) thresholds() (maxPct, minPct float64) {
 func (c *metricsController) switchTo(idx int) {
 	c.currentIndex = idx
 	mode := c.order[idx]
+	replication_order.RecordModeSwitch()
+	replication_order.SetActiveMode(mode)
 	persistMode(c.order, idx, c.store)
 	// The broadcast is synchronous (it waits for peer ACKs, bounded by the
 	// propagation timeout), so its duration is the mode's real propagation
