@@ -276,40 +276,16 @@ func GetMetrics(ctx context.Context, cfg common.Configuration, serverId int, mod
 	}
 
 	tracker := newReplicationOrderTracker(cfg)
-	var orderStore *replication_order.Store
-	if tracker != nil && cfg.ReplicationOrder.PersistIntervalSeconds > 0 {
-		storePath := filepath.Join(dataDirFor(cfg.Daemons, serverId), "replication_order.db")
-		if st, sErr := replication_order.OpenStore(storePath); sErr != nil {
-			log.Printf("ADAPTIVE-ORDER: persistence disabled: %v", common.SanitizeLog(sErr.Error()))
-		} else {
-			orderStore = st
-			defer func() { _ = orderStore.Close() }()
-			if stats, lErr := orderStore.Load(); lErr != nil {
-				log.Printf("ADAPTIVE-ORDER: failed to restore stats: %v", common.SanitizeLog(lErr.Error()))
-			} else if len(stats) > 0 {
-				tracker.Restore(stats)
-				log.Printf("ADAPTIVE-ORDER: restored %d persisted mode stat(s)", len(stats))
-			}
-		}
+	orderStore := openReplicationOrderStore(cfg, serverId, tracker)
+	if orderStore != nil {
+		defer func() { _ = orderStore.Close() }()
 	}
-
-	var adaptive *AdaptiveThresholds
-	if cfg.Adaptive.Enabled {
-		a, aErr := NewAdaptiveThresholds(cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples,
-			cfg.Metrics.MaxThreshold*100, cfg.Metrics.MinThreshold*100,
-			time.Duration(cfg.Adaptive.PersistInterval)*time.Second,
-			dataDirFor(cfg.Daemons, serverId))
-		if aErr != nil {
-			log.Printf("ADAPTIVE: thresholds disabled: %v", common.SanitizeLog(aErr.Error()))
-		} else {
-			adaptive = a
-			setAdaptiveSnapshot(a)
-			defer func() {
-				setAdaptiveSnapshot(nil)
-				_ = a.Close()
-			}()
-			log.Printf("ADAPTIVE: self-tuning thresholds enabled (alpha=%.2f, min_samples=%d)", cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples)
-		}
+	adaptive := initAdaptiveThresholds(cfg, serverId)
+	if adaptive != nil {
+		defer func() {
+			setAdaptiveSnapshot(nil)
+			_ = adaptive.Close()
+		}()
 	}
 
 	c := &metricsController{
@@ -612,4 +588,43 @@ func (c *metricsController) applyFallback() {
 	}
 	log.Printf("Replication fallback because of timeout")
 	c.switchTo(c.currentIndex - 1)
+}
+
+func openReplicationOrderStore(cfg common.Configuration, serverId int, tracker *replication_order.Reorderer) *replication_order.Store {
+	if tracker == nil || cfg.ReplicationOrder.PersistIntervalSeconds <= 0 {
+		return nil
+	}
+	storePath := filepath.Join(dataDirFor(cfg.Daemons, serverId), "replication_order.db")
+	st, err := replication_order.OpenStore(storePath)
+	if err != nil {
+		log.Printf("ADAPTIVE-ORDER: persistence disabled: %v", common.SanitizeLog(err.Error()))
+		return nil
+	}
+	stats, err := st.Load()
+	if err != nil {
+		log.Printf("ADAPTIVE-ORDER: failed to restore stats: %v", common.SanitizeLog(err.Error()))
+		return st
+	}
+	if len(stats) > 0 {
+		tracker.Restore(stats)
+		log.Printf("ADAPTIVE-ORDER: restored %d persisted mode stat(s)", len(stats))
+	}
+	return st
+}
+
+func initAdaptiveThresholds(cfg common.Configuration, serverId int) *AdaptiveThresholds {
+	if !cfg.Adaptive.Enabled {
+		return nil
+	}
+	a, err := NewAdaptiveThresholds(cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples,
+		cfg.Metrics.MaxThreshold*100, cfg.Metrics.MinThreshold*100,
+		time.Duration(cfg.Adaptive.PersistInterval)*time.Second,
+		dataDirFor(cfg.Daemons, serverId))
+	if err != nil {
+		log.Printf("ADAPTIVE: thresholds disabled: %v", common.SanitizeLog(err.Error()))
+		return nil
+	}
+	setAdaptiveSnapshot(a)
+	log.Printf("ADAPTIVE: self-tuning thresholds enabled (alpha=%.2f, min_samples=%d)", cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples)
+	return a
 }
