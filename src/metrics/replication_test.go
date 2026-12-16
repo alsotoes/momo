@@ -60,7 +60,10 @@ func TestPushNewReplicationMode(t *testing.T) {
 	}
 
 	paddedAuthToken := []byte(common.PadString(authToken, common.AuthTokenLength))
-	pushNewReplicationMode(cfg, paddedAuthToken, 5)
+	succeeded, failed := pushNewReplicationMode(cfg, paddedAuthToken, 5)
+	if succeeded != 1 || failed != 0 {
+		t.Fatalf("expected succeeded=1 failed=0, got %d/%d", succeeded, failed)
+	}
 
 	// Give the server time to process the request
 	time.Sleep(100 * time.Millisecond)

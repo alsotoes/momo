@@ -13,6 +13,9 @@ github_pr_id:
 - https://github.com/alsotoes/momo/issues/1425 (business brief)
 - https://github.com/alsotoes/momo/issues/1146 (original dynamic replication order)
 - https://github.com/alsotoes/momo/issues/1403 (adaptive systems umbrella)
+- https://github.com/alsotoes/momo/issues/1473 (authoritative finalTs overwrite ordering)
+- https://github.com/alsotoes/momo/issues/1474 (trusted PrimarySplay feedback, shadow mode, guardrails, telemetry)
+- https://github.com/alsotoes/momo/issues/1475 (decentralized SWIM-gossip observation, exploration, contextual sizing)
 
 This split isolates the correctness audit from the remaining feature phases in
 `dynamic-replication-order-v2` (persistence, tenant overrides, margins). Both
@@ -38,11 +41,15 @@ audit found correctness and observation defects:
 
 - Correct constraint handling for all replicated modes.
 - Propagate per-peer broadcast outcomes into mode observation.
-- Correct scoring: bytes/second throughput, neutral unmeasured latency, and a
-  non-monotonic p99 estimate.
-- Observe completed data-path uploads with mode, success, latency, and bytes,
-  with an explicit source policy so controller-only and data-path observation
-  cannot double-count.
+- Correct scoring: bytes/second throughput, configurable neutral unmeasured
+  latency prior (default 0.5), decaying EWMA p99 estimate, and dynamic
+  recomputation of the best latency/throughput extrema across tracked modes.
+- Add `[replication_order] observation_source = control_plane | data_path`
+  (default `control_plane` when enabled) and observe completed controller-local
+  data-path uploads for server-coordinated modes (`Chain`, `Splay`), with mode,
+  success, latency, and bytes. `PrimarySplay` and `ReplicationNone` stay out of
+  the comparable data-path latency signal; cross-node aggregation is deferred
+  to #1475 and trusted PrimarySplay end-to-end feedback to #1474.
 - Resolve external-client downgrade from the active dynamic order.
 - Keep `[replication_order] enabled=false` byte-for-byte behavior-preserving.
 
@@ -51,3 +58,6 @@ audit found correctness and observation defects:
 - Persistence, tenant overrides, promotion/demotion margins, and multi-node
   integration harness (remain in `dynamic-replication-order-v2`).
 - Changing the default score weights or enabling the feature by default.
+- Cross-node per-node observation and SWIM-gossip aggregation (#1475),
+  trusted PrimarySplay end-to-end feedback / shadow mode / extended telemetry
+  (#1474), or authoritative `finalTs` overwrite ordering (#1473).

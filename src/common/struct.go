@@ -728,4 +728,11 @@ type ConfigurationReplicationOrder struct {
 	ThroughputWeight float64
 	// ErrorWeight is the weight of the error-rate component (0..1).
 	ErrorWeight float64
+	// ObservationSource selects whether the tracker ranks modes from controller
+	// switch broadcasts only ("control_plane", default) or also controller-local
+	// completed data-path uploads ("data_path").
+	ObservationSource string
+	// UnmeasuredLatencyPrior is the neutral latency score (0..1) used before a
+	// mode has latency samples. Default 0.5.
+	UnmeasuredLatencyPrior float64
 }

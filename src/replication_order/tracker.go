@@ -53,6 +53,24 @@ var DefaultWeights = Weights{
 	Error:      0.1,
 }
 
+// DefaultUnmeasuredLatencyPrior is the neutral latency component used before a
+// mode has latency observations.
+const DefaultUnmeasuredLatencyPrior = 0.5
+
+// TrackerOption configures optional Tracker behavior without changing existing
+// NewTracker call sites.
+type TrackerOption func(*Tracker)
+
+// WithUnmeasuredLatencyPrior sets the neutral latency score used while a mode
+// has no latency samples. Values outside [0,1] are ignored.
+func WithUnmeasuredLatencyPrior(prior float64) TrackerOption {
+	return func(t *Tracker) {
+		if prior >= 0 && prior <= 1 {
+			t.unmeasuredLatencyPrior = prior
+		}
+	}
+}
+
 // ewma updates an exponentially weighted moving average with smoothing factor
 // alpha (0 < alpha <= 1). A higher alpha reacts faster to new samples.
 func ewma(old, sample float64, alpha float64) float64 {
@@ -61,21 +79,19 @@ func ewma(old, sample float64, alpha float64) float64 {
 
 // Tracker observes per-mode performance and produces a score-ordered mode list.
 type Tracker struct {
-	mu         sync.RWMutex
-	modes      []int
-	stats      map[int]*ModeStats
-	weights    Weights
-	alpha      float64
-	minSamples int
-
-	bestLatencyNs  int64   // fastest latency observed across modes (for normalization)
-	bestThroughput float64 // highest throughput observed across modes (for normalization)
+	mu                     sync.RWMutex
+	modes                  []int
+	stats                  map[int]*ModeStats
+	weights                Weights
+	alpha                  float64
+	minSamples             int
+	unmeasuredLatencyPrior float64
 }
 
 // NewTracker builds a tracker over the given modes. modes must be non-empty.
 // alpha is the EWMA smoothing factor in (0, 1]; minSamples is the number of
 // observations after which a mode's score is considered reliable.
-func NewTracker(modes []int, alpha float64, minSamples int, weights Weights) *Tracker {
+func NewTracker(modes []int, alpha float64, minSamples int, weights Weights, opts ...TrackerOption) *Tracker {
 	if alpha <= 0 || alpha > 1 {
 		alpha = 0.2
 	}
@@ -86,13 +102,20 @@ func NewTracker(modes []int, alpha float64, minSamples int, weights Weights) *Tr
 	for _, m := range modes {
 		stats[m] = &ModeStats{Mode: m}
 	}
-	return &Tracker{
-		modes:      append([]int(nil), modes...),
-		stats:      stats,
-		weights:    weights,
-		alpha:      alpha,
-		minSamples: minSamples,
+	t := &Tracker{
+		modes:                  append([]int(nil), modes...),
+		stats:                  stats,
+		weights:                weights,
+		alpha:                  alpha,
+		minSamples:             minSamples,
+		unmeasuredLatencyPrior: DefaultUnmeasuredLatencyPrior,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
+	}
+	return t
 }
 
 // Observe records one measurement for mode and recomputes its score.
@@ -119,34 +142,60 @@ func (t *Tracker) Observe(mode int, r ModeResult) {
 
 	if r.LatencyNs > 0 {
 		s.LatencyNs = int64(ewma(float64(s.LatencyNs), float64(r.LatencyNs), t.alpha))
-		// Approximate p99 as mean * 3 (heavy-tailed network latencies).
+		// Approximate p99 as mean * 3 (heavy-tailed network latencies), decayed
+		// with the same EWMA alpha so transient spikes recover.
 		p99 := s.LatencyNs * 3
-		if p99 > s.LatencyP99 || s.LatencyP99 == 0 {
+		if s.LatencyP99 == 0 {
 			s.LatencyP99 = p99
-		}
-		if t.bestLatencyNs == 0 || s.LatencyNs < t.bestLatencyNs {
-			t.bestLatencyNs = s.LatencyNs
+		} else {
+			s.LatencyP99 = int64(ewma(float64(s.LatencyP99), float64(p99), t.alpha))
 		}
 	}
 
 	if r.Bytes > 0 {
-		// Throughput as bytes per observation window; approximate window as 1s
-		// when no duration is supplied, which is fine for relative ranking.
-		s.Throughput = ewma(s.Throughput, float64(r.Bytes), t.alpha)
-		if s.Throughput > t.bestThroughput {
-			t.bestThroughput = s.Throughput
+		rate := float64(r.Bytes)
+		if r.LatencyNs > 0 {
+			rate = float64(r.Bytes) / (float64(r.LatencyNs) / 1e9)
 		}
+		s.Throughput = ewma(s.Throughput, rate, t.alpha)
 	}
 
-	s.Score = t.score(s)
+	t.recomputeScores()
+}
+
+// extremes returns the current best latency and throughput across tracked modes.
+func (t *Tracker) extremes() (int64, float64) {
+	var bestLatency int64
+	var bestThroughput float64
+	for _, s := range t.stats {
+		if s.LatencyNs > 0 && (bestLatency == 0 || s.LatencyNs < bestLatency) {
+			bestLatency = s.LatencyNs
+		}
+		if s.Throughput > bestThroughput {
+			bestThroughput = s.Throughput
+		}
+	}
+	return bestLatency, bestThroughput
+}
+
+// recomputeScores refreshes every mode's score so normalization extrema always
+// reflect the current tracked stats rather than a historical min/max.
+func (t *Tracker) recomputeScores() {
+	bestLatency, bestThroughput := t.extremes()
+	for _, s := range t.stats {
+		s.Score = t.score(s, bestLatency, bestThroughput)
+	}
 }
 
 // score computes the composite weighted score for a mode. Each component is
 // normalized to [0, 1] so the weights are directly comparable.
-func (t *Tracker) score(s *ModeStats) float64 {
-	latencyScore := 1.0
-	if s.LatencyNs > 0 && t.bestLatencyNs > 0 {
-		latencyScore = float64(t.bestLatencyNs) / float64(s.LatencyNs)
+func (t *Tracker) score(s *ModeStats, bestLatency int64, bestThroughput float64) float64 {
+	if s.Samples == 0 {
+		return 0
+	}
+	latencyScore := t.unmeasuredLatencyPrior
+	if s.LatencyNs > 0 && bestLatency > 0 {
+		latencyScore = float64(bestLatency) / float64(s.LatencyNs)
 		if latencyScore > 1 {
 			latencyScore = 1
 		}
@@ -156,8 +205,8 @@ func (t *Tracker) score(s *ModeStats) float64 {
 	}
 
 	throughputScore := 0.0
-	if s.Throughput > 0 && t.bestThroughput > 0 {
-		throughputScore = s.Throughput / t.bestThroughput
+	if s.Throughput > 0 && bestThroughput > 0 {
+		throughputScore = s.Throughput / bestThroughput
 		if throughputScore > 1 {
 			throughputScore = 1
 		}
@@ -243,41 +292,14 @@ func (t *Tracker) Modes() []int {
 // mode, because degrading to None silently sacrifices durability. Chain and
 // Splay may appear in any relative order.
 func applyConstraints(order []int) []int {
-	out := append([]int(nil), order...)
-	noneIdx := -1
-	chainIdx := -1
-	splayIdx := -1
-	for i, m := range out {
-		switch m {
-		case common.ReplicationNone:
-			noneIdx = i
-		case common.ReplicationChain:
-			chainIdx = i
-		case common.ReplicationSplay:
-			splayIdx = i
+	out := make([]int, 0, len(order))
+	none := make([]int, 0, 1)
+	for _, m := range order {
+		if m == common.ReplicationNone {
+			none = append(none, m)
+			continue
 		}
+		out = append(out, m)
 	}
-	if noneIdx < 0 {
-		return out
-	}
-	lastReplicated := -1
-	if chainIdx > lastReplicated {
-		lastReplicated = chainIdx
-	}
-	if splayIdx > lastReplicated {
-		lastReplicated = splayIdx
-	}
-	if noneIdx >= lastReplicated {
-		return out
-	}
-	// Move None to just after the last replicated mode.
-	removed := append(out[:noneIdx], out[noneIdx+1:]...)
-	if lastReplicated >= len(removed) {
-		return append(removed, common.ReplicationNone)
-	}
-	result := make([]int, 0, len(removed)+1)
-	result = append(result, removed[:lastReplicated+1]...)
-	result = append(result, common.ReplicationNone)
-	result = append(result, removed[lastReplicated+1:]...)
-	return result
+	return append(out, none...)
 }

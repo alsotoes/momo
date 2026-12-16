@@ -1,10 +1,10 @@
 # 0129-replication-order-correctness-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 The dynamic replication order compiles and exports metrics, but a follow-up
@@ -24,9 +24,9 @@ audit found correctness and observation defects:
 ## Decision
 - All Replicated Modes Constrain None: The ordering constraint SHALL treat every mode other than `ReplicationNone` as replicated, including `ReplicationPrimarySplay`.
 - Broadcast Failures Are Observed: A mode switch SHALL record failure when peer mode propagation fails, and SHALL distinguish full success from partial success.
-- Scoring Uses Real Units: Throughput SHALL be bytes per second, unmeasured latency SHALL use a neutral prior rather than a perfect score, and p99 SHALL decay instead of only ratcheting upward.
-- Steady-State Observation: Completed data-path uploads SHALL contribute observations with mode, success, latency, and byte count, under an explicit source policy that prevents double-counting with controller switch observations.
-- Dynamic Downgrade Order: External-client mode downgrade SHALL consult the active dynamic order, falling back to the static config order when the feature is disabled or unavailable.
+- Scoring Uses Real Units: Throughput SHALL be bytes per second, unmeasured latency SHALL use a configurable neutral prior (`[replication_order] unmeasured_latency_prior`, default `0.5`, validated in `[0, 1]`) rather than a perfect score, p99 SHALL decay via EWMA using the configured `alpha` instead of only ratcheting upward, and the best latency and throughput extrema SHALL be recomputed dynamically across tracked modes when scores are evaluated.
+- Steady-State Observation: Completed data-path uploads SHALL contribute observations with mode, success, latency, and byte count only under `[replication_order] observation_source = control_plane | data_path` (default `control_plane`; invalid values fail with `EINVAL`). Data-path observation is controller-local and records only `Chain`/`Splay` uploads on the controller node, excluding `PrimarySplay` and `ReplicationNone`, with no double-counting.
+- Dynamic Downgrade Order: External-client mode downgrade SHALL consult the active dynamic order, falling back to the static config order when the feature is disabled or unavailable. Cross-node order propagation remains deferred with #1475.
 - Compatibility: The change SHALL NOT enable the feature, alter default weights, or change observable behavior when `enabled=false`.
 
 ## Consequences
@@ -36,14 +36,14 @@ audit found correctness and observation defects:
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
-- **Blog post**: 
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
+- **Blog post**: docs/blog/posts/091-measuring-replication-order-in-the-right-units.md
 
 ## References
 - Issue: #1425
 - PR: 
 - Spec: `openspec/changes/replication-order-correctness-v1/`
-- Blog: 
+- Blog: docs/blog/posts/091-measuring-replication-order-in-the-right-units.md
 

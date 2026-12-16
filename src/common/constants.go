@@ -41,3 +41,12 @@ const (
 	// DummyEpoch is a placeholder epoch value for initialization.
 	DummyEpoch = 1557906926566451195
 )
+
+const (
+	// ObservationSourceControlPlane ranks replication modes from controller
+	// switch broadcasts only (default when replication_order is enabled).
+	ObservationSourceControlPlane = "control_plane"
+	// ObservationSourceDataPath additionally observes controller-local completed
+	// Chain/Splay uploads.
+	ObservationSourceDataPath = "data_path"
+)
