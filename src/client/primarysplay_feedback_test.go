@@ -44,53 +44,40 @@ func TestShouldReportPrimarySplayFeedback(t *testing.T) {
 	}
 }
 
-func TestSendUploadFeedbackToDaemons(t *testing.T) {
-	cfg := common.Configuration{Daemons: []*common.Daemon{{Host: "a:1"}, {Host: "b:2"}}}
-	fb := common.UploadFeedback{Mode: common.ReplicationPrimarySplay, Success: false, LatencyNs: 10, Bytes: 5, Replicas: 3, Acked: 2}
-	comms := map[string]*fakeFeedbackComm{}
-	dial := func(addr string) (transport.Communicator, error) {
-		if addr == "b:2" {
-			return nil, errors.New("dial fail")
-		}
-		c := &fakeFeedbackComm{}
-		comms[addr] = c
-		return c, nil
-	}
-	sendUploadFeedbackToDaemons(cfg, dial, "tok", 123, fb)
-	if comms["a:1"] == nil || comms["a:1"].got == nil || *comms["a:1"].got != fb {
-		t.Fatalf("feedback not sent to a:1: %+v", comms)
+func TestSendUploadFeedbackTargetDialError(t *testing.T) {
+	dial := func(string) (transport.Communicator, error) { return nil, errors.New("dial fail") }
+	sendUploadFeedbackToTarget(dial, "a:1", "tok", 123, common.UploadFeedback{Mode: common.ReplicationPrimarySplay, Success: true, LatencyNs: 1, Replicas: 1, Acked: 1})
+}
+
+func TestSendUploadFeedbackToTargetSkipsNonSenderAndLogsError(t *testing.T) {
+	plain := &plainComm{}
+	dial := func(string) (transport.Communicator, error) { return plain, nil }
+	sendUploadFeedbackToTarget(dial, "a:1", "tok", 1, common.UploadFeedback{Mode: common.ReplicationPrimarySplay, Success: true, LatencyNs: 1, Replicas: 1, Acked: 1})
+
+	errc := &fakeFeedbackComm{err: errors.New("denied")}
+	dial = func(string) (transport.Communicator, error) { return errc, nil }
+	sendUploadFeedbackToTarget(dial, "a:1", "tok", 1, common.UploadFeedback{Mode: common.ReplicationPrimarySplay, Success: true, LatencyNs: 1, Replicas: 1, Acked: 1})
+	if errc.got == nil {
+		t.Fatal("expected attempt to sender")
 	}
 }
 
 func TestSendPrimarySplayFeedbackBuildsPayload(t *testing.T) {
-	cfg := common.Configuration{Daemons: []*common.Daemon{{Host: "a:1"}}}
 	c := &fakeFeedbackComm{}
-	dial := func(string) (transport.Communicator, error) { return c, nil }
-	sendPrimarySplayFeedback(dial, cfg, "tok", 99, primarySplaySummary{
+	dialed := []string{}
+	dial := func(addr string) (transport.Communicator, error) { dialed = append(dialed, addr); return c, nil }
+	sendPrimarySplayFeedback(dial, "a:1", "tok", 99, primarySplaySummary{
 		start: time.Now().Add(-time.Millisecond), size: 42, acked: 2, replicas: 3,
 	})
+	if len(dialed) != 1 || dialed[0] != "a:1" {
+		t.Fatalf("feedback must dial only target, got %v", dialed)
+	}
 	if c.got == nil {
 		t.Fatal("feedback not sent")
 	}
 	fb := *c.got
 	if fb.Mode != common.ReplicationPrimarySplay || fb.Success || fb.Bytes != 42 || fb.Acked != 2 || fb.Replicas != 3 || fb.LatencyNs <= 0 {
 		t.Fatalf("unexpected feedback: %+v", fb)
-	}
-}
-
-func TestSendUploadFeedbackToDaemonsSkipsNonSenderAndLogsError(t *testing.T) {
-	cfg := common.Configuration{Daemons: []*common.Daemon{{Host: "a:1"}, {Host: "b:2"}}}
-	plain := &plainComm{}
-	errc := &fakeFeedbackComm{err: errors.New("denied")}
-	dial := func(addr string) (transport.Communicator, error) {
-		if addr == "a:1" {
-			return plain, nil
-		}
-		return errc, nil
-	}
-	sendUploadFeedbackToDaemons(cfg, dial, "tok", 1, common.UploadFeedback{Mode: common.ReplicationPrimarySplay, Success: true, LatencyNs: 1, Replicas: 1, Acked: 1})
-	if errc.got == nil {
-		t.Fatal("expected attempt to sender")
 	}
 }
 

@@ -226,6 +226,11 @@ func (r *Reorderer) Decay(factor float64) {
 	r.tracker.Decay(factor)
 }
 
+// DecayIdleAt decays only modes idle for at least idleFor (#1480).
+func (r *Reorderer) DecayIdleAt(factor float64, idleFor time.Duration, now time.Time) {
+	r.tracker.DecayIdleAt(factor, idleFor, now)
+}
+
 // Snapshot returns tracker stats for persistence.
 func (r *Reorderer) Snapshot() []ModeStats {
 	return r.tracker.Snapshot()

@@ -303,16 +303,20 @@ func GetMetrics(ctx context.Context, cfg common.Configuration, serverId int, mod
 		fallback:         time.Duration(cfg.Metrics.FallbackInterval) * time.Millisecond,
 		// Phase 4: resume the mode this node last observed (it receives every
 		// push), so a controller restart or takeover does not downgrade.
-		currentIndex: resumeMode(replicationOrder, modeStore),
-		start:        time.Now(),
-		tracker:      tracker,
-		peerSeen:     make(map[int32]int64),
-		persistStore: orderStore,
-		persistEvery: time.Duration(cfg.ReplicationOrder.PersistIntervalSeconds) * time.Second,
-		decayEvery:   time.Duration(cfg.ReplicationOrder.ScoreDecaySeconds) * time.Second,
-		decayFactor:  cfg.ReplicationOrder.ScoreDecayFactor,
-		lastDecay:    time.Now(),
-		lastPersist:  time.Now(),
+		currentIndex:   resumeMode(replicationOrder, modeStore),
+		start:          time.Now(),
+		tracker:        tracker,
+		peerSeen:       make(map[int32]int64),
+		peerDigestLast: make(map[int32]map[int]replication_order.ModeDigest),
+		persistStore:   orderStore,
+		persistEvery:   time.Duration(cfg.ReplicationOrder.PersistIntervalSeconds) * time.Second,
+		decayEvery:     time.Duration(cfg.ReplicationOrder.ScoreDecaySeconds) * time.Second,
+		decayFactor:    cfg.ReplicationOrder.ScoreDecayFactor,
+		lastDecay:      time.Now(),
+		lastPersist:    time.Now(),
+		canaryEvery:    time.Duration(cfg.ReplicationOrder.CanaryIntervalSeconds) * time.Second,
+		canaryMode:     cfg.ReplicationOrder.CanaryMode,
+		lastCanary:     time.Now(),
 	}
 	leader := IsControllerNode(serverId)
 	if c.currentIndex >= 0 && c.currentIndex < len(c.order) {
@@ -413,6 +417,10 @@ type metricsController struct {
 	tracker          *replication_order.Reorderer // nil: static config order (zero behavioral change)
 	shadowOrder      []int                        // warn-mode last proposed order
 	peerSeen         map[int32]int64
+	peerDigestLast   map[int32]map[int]replication_order.ModeDigest
+	canaryEvery      time.Duration
+	canaryMode       int
+	lastCanary       time.Time
 	persistStore     *replication_order.Store
 	persistEvery     time.Duration
 	lastPersist      time.Time
@@ -427,20 +435,42 @@ func (c *metricsController) aggregatePeerDigests() {
 	if c.tracker == nil || !c.cfg.ReplicationOrder.GossipAggregation {
 		return
 	}
+	if c.peerSeen == nil {
+		c.peerSeen = make(map[int32]int64)
+	}
+	if c.peerDigestLast == nil {
+		c.peerDigestLast = make(map[int32]map[int]replication_order.ModeDigest)
+	}
 	for _, peer := range currentPeerDigests() {
-		if c.peerSeen == nil {
-			c.peerSeen = make(map[int32]int64)
-		}
 		if peer.UpdatedUnixNano <= c.peerSeen[peer.PeerID] {
 			continue
 		}
-		entries := make([]replication_order.ModeDigest, 0, len(peer.Entries))
-		for _, e := range peer.Entries {
-			entries = append(entries, replication_order.ModeDigest(e))
-		}
-		c.tracker.MergeModeDigests(entries)
+		deltas, next := peerDigestDeltas(c.peerDigestLast[peer.PeerID], peer.Entries)
+		c.tracker.MergeModeDigests(deltas)
 		c.peerSeen[peer.PeerID] = peer.UpdatedUnixNano
+		c.peerDigestLast[peer.PeerID] = next
 	}
+}
+
+func peerDigestDeltas(prev map[int]replication_order.ModeDigest, entries []replication_order.ModeDigest) ([]replication_order.ModeDigest, map[int]replication_order.ModeDigest) {
+	next := make(map[int]replication_order.ModeDigest, len(entries))
+	deltas := make([]replication_order.ModeDigest, 0, len(entries))
+	for _, d := range entries {
+		delta := d
+		if old, ok := prev[d.Mode]; ok {
+			if d.Samples >= old.Samples {
+				delta.Samples = d.Samples - old.Samples
+			} else {
+				// Counter reset: treat the new cumulative snapshot as the delta.
+				delta.Samples = d.Samples
+			}
+		}
+		if delta.Samples > 0 {
+			deltas = append(deltas, delta)
+		}
+		next[d.Mode] = d
+	}
+	return deltas, next
 }
 
 func (c *metricsController) applyDecay(now time.Time) {
@@ -450,8 +480,38 @@ func (c *metricsController) applyDecay(now time.Time) {
 	if now.Sub(c.lastDecay) < c.decayEvery {
 		return
 	}
-	c.tracker.Decay(c.decayFactor)
+	c.tracker.DecayIdleAt(c.decayFactor, c.decayEvery, now)
 	c.lastDecay = now
+}
+
+// applyCanary periodically probes the configured canary mode when enabled
+// (#1480). It is disabled by default (CanaryMode < 0 or interval 0).
+func (c *metricsController) applyCanary(now time.Time) {
+	if c.tracker == nil || c.canaryEvery <= 0 || c.canaryMode < 0 || len(c.order) == 0 {
+		return
+	}
+	if now.Sub(c.lastCanary) < c.canaryEvery {
+		return
+	}
+	c.lastCanary = now
+	idx := indexOfMode(c.order, c.canaryMode)
+	if idx < 0 || idx == c.currentIndex {
+		return
+	}
+	if !shouldSwitchMode(c.minFloor, c.order, idx, c.cfg.Global.ReplicationFactor, c.clusterSize) {
+		return
+	}
+	log.Printf("ADAPTIVE-ORDER [canary]: probing mode %d", c.canaryMode)
+	c.switchTo(idx)
+}
+
+func indexOfMode(order []int, mode int) int {
+	for i, m := range order {
+		if m == mode {
+			return i
+		}
+	}
+	return -1
 }
 
 func (c *metricsController) maybePersist(now time.Time) {
@@ -481,7 +541,27 @@ func (c *metricsController) refreshOrder() {
 		}
 		return
 	}
+	active := -1
+	if c.currentIndex >= 0 && c.currentIndex < len(c.order) {
+		active = c.order[c.currentIndex]
+	}
 	c.order = proposed
+	if len(c.order) == 0 {
+		c.currentIndex = 0
+		return
+	}
+	if active >= 0 && c.order[0] != active && c.cfg.ReplicationOrder.PromotionPolicy != "follow_active" {
+		if shouldSwitchMode(c.minFloor, c.order, 0, c.cfg.Global.ReplicationFactor, c.clusterSize) {
+			c.switchTo(0)
+			return
+		}
+	}
+	if active >= 0 {
+		if idx := indexOfMode(c.order, active); idx >= 0 {
+			c.currentIndex = idx
+			return
+		}
+	}
 	if c.currentIndex >= len(c.order) {
 		c.currentIndex = len(c.order) - 1
 	}
@@ -510,6 +590,7 @@ func (c *metricsController) step() {
 	// converges to better-performing modes. A nil tracker leaves c.order as
 	// the static config order; warn mode only logs proposals (#1474).
 	c.refreshOrder()
+	c.applyCanary(now)
 	c.maybePersist(now)
 	maxPct, minPct := c.thresholds()
 	if idx, changed := checkMetricsAndSwap(c.sm, c.currentIndex, c.order, maxPct, minPct); changed {

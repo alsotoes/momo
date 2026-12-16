@@ -691,6 +691,7 @@ func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, rem
 func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) bool {
 	remoteAddr, fileName, storageKey := req.remoteAddr, req.fileName, req.storageKey
 	meta, mode, finalTs := req.meta, req.mode, req.finalTs
+	mode = rt.contextualMode(mode, meta.Size)
 	canDedup, ok := rt.announceMetadataStatus(comm, remoteAddr, meta, storageKey)
 	if !ok {
 		return false
@@ -740,6 +741,24 @@ func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) 
 		return false
 	}
 	return job.finalize(req.uploadStart)
+}
+
+// contextualMode applies configured size buckets to server-coordinated
+// uploads: Chain/Splay are chosen from OrderForSize(meta.Size). Client-driven
+// modes and configurations without buckets keep the negotiated mode (#1480).
+func (rt *daemonRuntime) contextualMode(mode int, size int64) int {
+	if !rt.cfg.ReplicationOrder.Enabled || len(rt.cfg.ReplicationOrder.SizeBuckets) == 0 {
+		return mode
+	}
+	if mode != common.ReplicationChain && mode != common.ReplicationSplay {
+		return mode
+	}
+	for _, candidate := range replication_order.OrderForSize(size) {
+		if candidate == common.ReplicationChain || candidate == common.ReplicationSplay {
+			return candidate
+		}
+	}
+	return mode
 }
 
 // replicationJob carries one accepted object through local storage and the

@@ -766,6 +766,14 @@ type ConfigurationReplicationOrder struct {
 	// SizeBuckets are ascending positive byte thresholds separating payload
 	// size buckets. Empty means one bucket for all sizes.
 	SizeBuckets []int64
+	// PromotionPolicy selects how refreshOrder reacts to a new order:
+	// "promote_top" (default) switches to the new top mode when allowed;
+	// "follow_active" only realigns currentIndex.
+	PromotionPolicy string
+	// CanaryIntervalSeconds probes CanaryMode periodically when > 0.
+	CanaryIntervalSeconds int
+	// CanaryMode is the mode probed when CanaryIntervalSeconds elapses; -1 disables.
+	CanaryMode int
 }
 
 // IsAuto reports whether computed order changes may mutate the live order.

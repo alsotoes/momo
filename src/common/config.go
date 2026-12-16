@@ -1259,6 +1259,8 @@ func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationO
 		OrderChangeWindowSeconds: 3600,
 		SampleEveryN:             1,
 		ScoreDecayFactor:         0.1,
+		PromotionPolicy:          "promote_top",
+		CanaryMode:               -1,
 	}
 	enabled, _ := section.Key("enabled").Bool()
 	mode, err := parseReplicationOrderMode(section, enabled)
@@ -1413,8 +1415,31 @@ func parseReplicationOrderGuardrails(section *ini.Section, cfg ConfigurationRepl
 		return ConfigurationReplicationOrder{}, err
 	}
 	cfg.SizeBuckets = buckets
+	cfg.PromotionPolicy = strings.TrimSpace(section.Key("promotion_policy").String())
+	if cfg.PromotionPolicy == "" {
+		cfg.PromotionPolicy = "promote_top"
+	}
+	if cfg.PromotionPolicy != "promote_top" && cfg.PromotionPolicy != "follow_active" {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'promotion_policy' must be promote_top or follow_active, got %q: %w", cfg.PromotionPolicy, syscall.EINVAL)
+	}
+	cfg.CanaryIntervalSeconds, err = optionalInt(section, "canary_interval_seconds", cfg.CanaryIntervalSeconds)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.CanaryIntervalSeconds < 0 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'canary_interval_seconds' must be >= 0, got %d: %w", cfg.CanaryIntervalSeconds, syscall.EINVAL)
+	}
+	cfg.CanaryMode, err = optionalInt(section, "canary_mode", cfg.CanaryMode)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.CanaryMode < -1 || cfg.CanaryMode > commonMaxReplicationMode {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'canary_mode' must be -1..%d, got %d: %w", commonMaxReplicationMode, cfg.CanaryMode, syscall.EINVAL)
+	}
 	return cfg, nil
 }
+
+const commonMaxReplicationMode = 3
 
 func parseSizeBuckets(raw string) ([]int64, error) {
 	raw = strings.TrimSpace(raw)

@@ -225,6 +225,7 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 		}
 	}
 
+	expectedReplicas := 1
 	if replicationMode == common.ReplicationPrimarySplay {
 		// ⚡ Bolt: Use CRUSH to find the specific replicas for PrimarySplay.
 		nodes := make([]*common.Node, len(daemons))
@@ -235,6 +236,8 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 		placement, err := cmap.Placement(fileHash, replicationFactor)
 		if err != nil {
 			log.Printf("WARNING: CRUSH placement failed for %s, replicating to initial daemon only: %v (errno=%d)", common.SanitizeLog(filePath), common.SanitizeLog(err.Error()), syscall.EHOSTUNREACH)
+		} else if len(placement) > 0 {
+			expectedReplicas = len(placement)
 		}
 
 		for _, node := range placement {
@@ -351,9 +354,9 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 
 	// #1474: report cluster-wide PrimarySplay outcome from the trusted native
 	// client; the tracker compares it with server-coordinated mode observations.
-	if shouldReportPrimarySplayFeedback(cfg, replicationMode, len(communicators)) {
-		sendPrimarySplayFeedback(factory.Dial, cfg, authToken, timestamp, primarySplaySummary{
-			start: uploadStart, size: meta.Size, acked: uploaded, replicas: len(communicators),
+	if shouldReportPrimarySplayFeedback(cfg, replicationMode, expectedReplicas) {
+		sendPrimarySplayFeedback(factory.Dial, daemons[serverId].Host, authToken, timestamp, primarySplaySummary{
+			start: uploadStart, size: meta.Size, acked: uploaded, replicas: expectedReplicas,
 		})
 	}
 	if outcomeErr := uploadOutcome(len(communicators), uploaded); outcomeErr != nil {
@@ -786,7 +789,7 @@ type primarySplaySummary struct {
 	replicas int
 }
 
-func sendPrimarySplayFeedback(dial func(string) (transport.Communicator, error), cfg common.Configuration, authToken string, timestamp int64, sum primarySplaySummary) {
+func sendPrimarySplayFeedback(dial func(string) (transport.Communicator, error), target, authToken string, timestamp int64, sum primarySplaySummary) {
 	latency := time.Since(sum.start).Nanoseconds()
 	if latency <= 0 {
 		latency = 1
@@ -799,26 +802,24 @@ func sendPrimarySplayFeedback(dial func(string) (transport.Communicator, error),
 		Replicas:  sum.replicas,
 		Acked:     sum.acked,
 	}
-	sendUploadFeedbackToDaemons(cfg, dial, authToken, timestamp, fb)
+	sendUploadFeedbackToTarget(dial, target, authToken, timestamp, fb)
 }
 
-// sendUploadFeedbackToDaemons dials each daemon and reports feedback through
-// any communicator exposing the trusted feedback sender. Best-effort: failures
-// never affect the upload result.
-func sendUploadFeedbackToDaemons(cfg common.Configuration, dial func(string) (transport.Communicator, error), authToken string, timestamp int64, fb common.UploadFeedback) {
-	for _, d := range cfg.Daemons {
-		comm, err := dial(d.Host)
-		if err != nil {
-			log.Printf("PrimarySplay feedback dial %s failed: %v", d.Host, common.SanitizeLog(err.Error()))
-			continue
-		}
-		if sender, ok := comm.(interface {
-			SendUploadFeedback(string, int64, common.UploadFeedback) error
-		}); ok {
-			if err := sender.SendUploadFeedback(authToken, timestamp, fb); err != nil {
-				log.Printf("PrimarySplay feedback to %s failed: %v", d.Host, common.SanitizeLog(err.Error()))
-			}
-		}
-		_ = comm.Close()
+// sendUploadFeedbackToTarget dials only the initial target daemon and reports
+// feedback through a communicator exposing the trusted sender. Best-effort:
+// failures never affect the upload result (#1480).
+func sendUploadFeedbackToTarget(dial func(string) (transport.Communicator, error), target, authToken string, timestamp int64, fb common.UploadFeedback) {
+	comm, err := dial(target)
+	if err != nil {
+		log.Printf("PrimarySplay feedback dial %s failed: %v", target, common.SanitizeLog(err.Error()))
+		return
 	}
+	if sender, ok := comm.(interface {
+		SendUploadFeedback(string, int64, common.UploadFeedback) error
+	}); ok {
+		if err := sender.SendUploadFeedback(authToken, timestamp, fb); err != nil {
+			log.Printf("PrimarySplay feedback to %s failed: %v", target, common.SanitizeLog(err.Error()))
+		}
+	}
+	_ = comm.Close()
 }

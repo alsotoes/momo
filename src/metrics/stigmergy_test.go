@@ -30,12 +30,26 @@ func TestControllerAggregatesPeerDigestsOncePerSnapshot(t *testing.T) {
 	digest[0].UpdatedUnixNano = 200
 	digest[0].Entries[0].Samples = 2
 	c.aggregatePeerDigests()
+	if st := tr.Stats(common.ReplicationChain); st == nil || st.Samples != 2 {
+		t.Fatalf("same cumulative samples must add no delta: %+v", st)
+	}
+	digest[0].UpdatedUnixNano = 300
+	digest[0].Entries[0].Samples = 3
+	c.aggregatePeerDigests()
+	if st := tr.Stats(common.ReplicationChain); st == nil || st.Samples != 3 {
+		t.Fatalf("delta aggregation must grow by one: %+v", st)
+	}
+
+	// Counter reset: peer restarted with 1 sample; treat as new snapshot delta.
+	digest[0].UpdatedUnixNano = 400
+	digest[0].Entries[0].Samples = 1
+	c.aggregatePeerDigests()
 	if st := tr.Stats(common.ReplicationChain); st == nil || st.Samples != 4 {
-		t.Fatalf("updated digest must merge again: %+v", st)
+		t.Fatalf("reset delta should add 1: %+v", st)
 	}
 
 	c.cfg.ReplicationOrder.GossipAggregation = false
-	digest[0].UpdatedUnixNano = 300
+	digest[0].UpdatedUnixNano = 500
 	c.aggregatePeerDigests()
 	if st := tr.Stats(common.ReplicationChain); st.Samples != 4 {
 		t.Fatalf("disabled aggregation changed stats: %+v", st)
@@ -48,13 +62,14 @@ func TestControllerDecayInterval(t *testing.T) {
 		tr.Observe(common.ReplicationChain, replication_order.ModeResult{Success: false, LatencyNs: 100})
 	}
 	reorderer := replication_order.NewReorderer(tr, 0)
+	time.Sleep(3 * time.Millisecond)
 	now := time.Now()
 	c := &metricsController{
-		tracker: reorderer, decayEvery: time.Second, decayFactor: 0.5, lastDecay: now.Add(-2 * time.Second),
+		tracker: reorderer, decayEvery: time.Millisecond, decayFactor: 0.5, lastDecay: now.Add(-2 * time.Second),
 	}
 	c.applyDecay(now)
 	if st := tr.Stats(common.ReplicationChain); st.Samples >= 4 {
-		t.Fatalf("decay did not run: %+v", st)
+		t.Fatalf("decay did not run for idle mode: %+v", st)
 	}
 	before := tr.Stats(common.ReplicationChain).Samples
 	c.applyDecay(now)
