@@ -691,7 +691,7 @@ func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, rem
 func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) bool {
 	remoteAddr, fileName, storageKey := req.remoteAddr, req.fileName, req.storageKey
 	meta, mode, finalTs := req.meta, req.mode, req.finalTs
-	mode = rt.contextualMode(mode, meta.Size)
+	mode = rt.ingestMode(comm, mode, meta.Size)
 	canDedup, ok := rt.announceMetadataStatus(comm, remoteAddr, meta, storageKey)
 	if !ok {
 		return false
@@ -741,6 +741,16 @@ func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) 
 		return false
 	}
 	return job.finalize(req.uploadStart)
+}
+
+// ingestMode applies contextual size routing only to primary uploads. Peer
+// forwards keep the mode negotiated by the primary so secondary Chain hops
+// cannot flip to Splay and silently drop replicas (#1483).
+func (rt *daemonRuntime) ingestMode(comm transport.Communicator, mode int, size int64) int {
+	if comm == nil || comm.IsPeer() {
+		return mode
+	}
+	return rt.contextualMode(mode, size)
 }
 
 // contextualMode applies configured size buckets to server-coordinated
@@ -883,7 +893,9 @@ func (j *replicationJob) finalize(uploadStart time.Time) (ok bool) {
 		if !j.canDedup {
 			bytes = j.meta.Size
 		}
-		j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: ok, LatencyNs: latencyNs, Bytes: bytes, SizeBytes: bytes})
+		if j.comm == nil || !j.comm.IsPeer() {
+			j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: ok, LatencyNs: latencyNs, Bytes: bytes, SizeBytes: bytes})
+		}
 	}()
 	if j.tracker.failedNow() {
 		log.Printf("AUDIT: Upload from %s stored locally but replication forwarding failed", j.remoteAddr)

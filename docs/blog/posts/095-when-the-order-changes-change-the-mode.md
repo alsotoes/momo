@@ -12,7 +12,7 @@ categories:
   - metrics
 summary: "A ranker that reorders its list without switching the live mode is just a dashboard. Five runtime fixes connect order changes to actual mode switches, stop gossip sample inflation, decay only idle modes, report PrimarySplay failures honestly, and route server uploads by size bucket."
 artifacts: [{type: spec, path: openspec/changes/replication-order-runtime-fixes-v1}, {type: adr, path: docs/adr/0143-replication-order-runtime-fixes-v1.md}, {type: issue, id: "1480"}]
-related: ["093-warn-before-you-rewire", "094-let-every-node-teach-the-order"]
+related: ["093-warn-before-you-rewire", "094-let-every-node-teach-the-order", "096-peer-hops-are-not-primary-uploads"]
 difficulty: "advanced"
 pattern: "reorder-must-act"
 teaches:

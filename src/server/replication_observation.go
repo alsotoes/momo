@@ -56,14 +56,21 @@ func (rt *daemonRuntime) observeDataPath(mode int, result replication_order.Mode
 }
 
 // RecordUploadFeedback records trusted native-client PrimarySplay end-to-end
-// feedback (#1474) on the controller under the data_path policy. Non-controllers
-// and control_plane configurations silently ignore it; malformed feedback is
-// rejected with EINVAL.
+// feedback (#1474) under the data_path policy on the controller, or locally on
+// non-controllers when NodeLocalObservation is enabled so gossip can forward
+// the digest (#1483). Control_plane configurations silently ignore it;
+// malformed feedback is rejected with EINVAL.
 func (rt *daemonRuntime) RecordUploadFeedback(fb common.UploadFeedback) error {
 	if err := fb.Validate(); err != nil {
 		return err
 	}
-	if !rt.dataPathActive() || !metrics.IsControllerNode(rt.serverId) || !rt.sampleAllowed() {
+	if !rt.dataPathActive() {
+		return nil
+	}
+	if !rt.cfg.ReplicationOrder.NodeLocalObservation && !metrics.IsControllerNode(rt.serverId) {
+		return nil
+	}
+	if !rt.sampleAllowed() {
 		return nil
 	}
 	if rt.orderObserver != nil {
