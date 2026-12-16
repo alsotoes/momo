@@ -118,7 +118,7 @@ func TestDeleteMetadataStoresTombstoneHint(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	p, tr, store := newHintProvider(t, map[int32]bool{1: true})
 
-	if err := store.PutWithMetadata("gone", "h", 0, "", nil, nil, "", nil); err != nil {
+	if err := store.PutWithMetadata("gone", "h", 0, "", nil, storage.MetadataFields{}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if err := p.DeleteMetadata("gone"); err != nil {

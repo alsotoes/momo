@@ -76,7 +76,7 @@ func TestResolveMetadataPrefersDominantVectorClock(t *testing.T) {
 		1: {Hash: "old", Size: 1, ModTime: 10, VectorClock: []uint64{1, 0, 0}},
 		2: {Hash: "new", Size: 2, ModTime: 20, VectorClock: []uint64{1, 1, 0}},
 	})
-	if err := p.store.PutWithMetadata("obj", "old", 1, "", nil, []uint64{1, 0, 0}, "s", []int32{0, 1, 2}); err != nil {
+	if err := p.store.PutWithMetadata("obj", "old", 1, "", nil, storage.MetadataFields{VectorClock: []uint64{1, 0, 0}, ShardKey: "s", MetadataReplicas: []int32{0, 1, 2}}); err != nil {
 		t.Fatalf("seed local: %v", err)
 	}
 	reply, err := p.ResolveMetadata(&ResolveMetadataArgs{Name: "obj"})

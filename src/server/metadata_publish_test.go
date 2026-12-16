@@ -136,7 +136,7 @@ func TestInstallMetadataDeletePropagationGate(t *testing.T) {
 	providerForHook := provider
 
 	installMetadataDeletePropagation(store, providerForHook, false)
-	if err := store.PutWithMetadata("a", "h1", 0, "", nil, nil, "", nil); err != nil {
+	if err := store.PutWithMetadata("a", "h1", 0, "", nil, storage.MetadataFields{}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if err := store.Delete("a"); err != nil {
@@ -149,7 +149,7 @@ func TestInstallMetadataDeletePropagationGate(t *testing.T) {
 	}
 
 	installMetadataDeletePropagation(store, nil, true) // no provider: no hook
-	if err := store.PutWithMetadata("b", "h2", 0, "", nil, nil, "", nil); err != nil {
+	if err := store.PutWithMetadata("b", "h2", 0, "", nil, storage.MetadataFields{}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if err := store.Delete("b"); err != nil {
@@ -168,7 +168,7 @@ func TestInstallMetadataDeletePropagationEnabled(t *testing.T) {
 	// locally (covers the enabled wiring and the success path).
 	provider := p2p.NewMetadataRPCProvider(0, nil, p2p.NewRing([]int32{0}, 1), store)
 	installMetadataDeletePropagation(store, provider, true)
-	if err := store.PutWithMetadata("del", "h9", 0, "", nil, nil, "", nil); err != nil {
+	if err := store.PutWithMetadata("del", "h9", 0, "", nil, storage.MetadataFields{}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if err := store.Delete("del"); err != nil {
@@ -204,7 +204,7 @@ func TestInstallMetadataResolverGate(t *testing.T) {
 	// Disabled and provider-less installs must clear/leave the resolver unset;
 	// an enabled install must resolve a name this node does not hold. Seed a
 	// record on the provider's own store to make the read observable.
-	if err := store.PutWithMetadata("seeded", "h-seed", 0, "", nil, []uint64{1}, "s", []int32{0}); err != nil {
+	if err := store.PutWithMetadata("seeded", "h-seed", 0, "", nil, storage.MetadataFields{VectorClock: []uint64{1}, ShardKey: "s", MetadataReplicas: []int32{0}}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	installMetadataResolver(store, nil, true)

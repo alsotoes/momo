@@ -398,16 +398,23 @@ func (s *CASStore) Close() error {
 // Put saves an object to the store.
 // If the hash already exists, it only updates the namespace mapping (deduplication).
 func (s *CASStore) Put(name string, hash string, size int64, remotePath string, content io.Reader) (err error) {
-	return s.PutWithMetadata(name, hash, size, remotePath, content, nil, "", nil)
+	return s.PutWithMetadata(name, hash, size, remotePath, content, MetadataFields{})
 }
 
-// PutWithMetadata is the internal implementation that accepts optional
-// distributed metadata fields (VectorClock, ShardKey, MetadataReplicas).
+// MetadataFields carries optional distributed metadata fields for
+// PutWithMetadata: VectorClock, ShardKey, and MetadataReplicas.
+type MetadataFields struct {
+	VectorClock      []uint64
+	ShardKey         string
+	MetadataReplicas []int32
+}
+
+// PutWithMetadata stores an object plus optional distributed metadata fields.
 // Used by the metadata RPC handler for quorum writes.
-func (s *CASStore) PutWithMetadata(name, hash string, size int64, remotePath string, content io.Reader, vectorClock []uint64, shardKey string, metadataReplicas []int32) (err error) {
+func (s *CASStore) PutWithMetadata(name, hash string, size int64, remotePath string, content io.Reader, fields MetadataFields) (err error) {
 	_, err = s.putWithMetadata(putRequest{
 		name: name, hash: hash, size: size, remotePath: remotePath, content: content,
-		vectorClock: vectorClock, shardKey: shardKey, metadataReplicas: metadataReplicas,
+		vectorClock: fields.VectorClock, shardKey: fields.ShardKey, metadataReplicas: fields.MetadataReplicas,
 	})
 	return err
 }
@@ -895,7 +902,7 @@ func (s *CASStore) loadMetaFromReplicas(name string) bool {
 		return false
 	}
 	// Metadata-only write: at-rest bytes are irrelevant here.
-	if perr := s.PutWithMetadata(name, dm.Hash, dm.Size, dm.RemotePath, nil, dm.VectorClock, dm.ShardKey, dm.MetadataReplicas); perr != nil {
+	if perr := s.PutWithMetadata(name, dm.Hash, dm.Size, dm.RemotePath, nil, MetadataFields{VectorClock: dm.VectorClock, ShardKey: dm.ShardKey, MetadataReplicas: dm.MetadataReplicas}); perr != nil {
 		log.Printf("AUDIT: failed to apply resolved metadata for %q: %v", name, perr)
 		return false
 	}

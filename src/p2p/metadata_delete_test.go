@@ -49,7 +49,7 @@ func TestDeleteMetadataQuorum(t *testing.T) {
 	tr.provider = p
 	p.RPCTimeout = 200 * time.Millisecond
 
-	if err := store.PutWithMetadata("gone", "h", 0, "", nil, nil, "", nil); err != nil {
+	if err := store.PutWithMetadata("gone", "h", 0, "", nil, storage.MetadataFields{}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if err := p.DeleteMetadata("gone"); err != nil {
@@ -94,7 +94,7 @@ func TestTombstoneReplicaDoesNotRepropagate(t *testing.T) {
 	fired := make(chan string, 1)
 	store.SetMetadataDeleteHook(func(name string) { fired <- name })
 
-	if err := store.PutWithMetadata("obj", "h2", 0, "", nil, nil, "", nil); err != nil {
+	if err := store.PutWithMetadata("obj", "h2", 0, "", nil, storage.MetadataFields{}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	// A replica-applied tombstone must not fire the propagation hook.
@@ -107,7 +107,7 @@ func TestTombstoneReplicaDoesNotRepropagate(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	// A normal delete still propagates.
-	if err := store.PutWithMetadata("obj2", "h3", 0, "", nil, nil, "", nil); err != nil {
+	if err := store.PutWithMetadata("obj2", "h3", 0, "", nil, storage.MetadataFields{}); err != nil {
 		t.Fatalf("seed2: %v", err)
 	}
 	if err := store.Delete("obj2"); err != nil {
