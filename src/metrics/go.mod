@@ -3,9 +3,10 @@ module github.com/alsotoes/momo/src/metrics
 go 1.26.2
 
 require (
-	github.com/alsotoes/momo/src/common v0.0.0-20260604213252-d8e9e90c2b38
+	github.com/alsotoes/momo v0.0.0-20261216005303-7f2c3fc7647f
+	github.com/alsotoes/momo/src/common v0.0.0-20260610224110-df9547453bcd
 	github.com/shirou/gopsutil/v3 v3.24.5
-	go.etcd.io/bbolt v1.5.0
+	go.etcd.io/bbolt v1.5.1
 	go.uber.org/goleak v1.3.0
 )
 
