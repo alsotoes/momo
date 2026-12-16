@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -393,6 +394,17 @@ func DecodeLeasePayload(data []byte) (*LeasePayload, error) {
 	}, nil
 }
 
+// ModeDigest is one bounded per-mode performance summary exchanged over SWIM
+// gossip load reports (#1475).
+type ModeDigest struct {
+	Mode        int
+	LatencyNs   int64
+	Throughput  float64
+	SuccessRate float64
+	ErrorRate   float64
+	Samples     int
+}
+
 // PeerLoad is the bounded load summary a node publishes to its gossip peers
 // (R11 step 1, #1261). It exists so a future redirect rule can compare nodes
 // using only the local gossip view — no coordinator, no query fan-out.
@@ -405,19 +417,53 @@ type PeerLoad struct {
 	ReplicationQueue uint32
 	// UpdatedUnixNano is when the reporting node sampled the values.
 	UpdatedUnixNano int64
+	// ModeDigestCount is the number of valid entries in ModeDigest (<= 8).
+	ModeDigestCount uint8
+	// ModeDigest is a bounded per-mode performance digest (max 8 entries).
+	ModeDigest [maxModeDigestEntries]ModeDigest
 }
 
 // LoadPayload is the wire form of MsgLoad.
 // Wire format: [1B disk%] [3B reserved] [4B inflight] [4B queue] [8B updated]
-const loadPayloadSize = 20
+// optionally followed by [1B count] [count * 37B mode digest entries].
+const (
+	loadPayloadSize      = 20
+	maxModeDigestEntries = 8
+	modeDigestEntrySize  = 37
+	modeDigestHeaderSize = 1
+)
 
-// Encode serializes a LoadPayload into its fixed 20-byte wire form.
+// Encode serializes a LoadPayload into its base 20-byte wire form, appending a
+// bounded mode digest section when present.
 func (l *PeerLoad) Encode() []byte {
-	buf := make([]byte, loadPayloadSize)
+	count := int(l.ModeDigestCount)
+	if count > maxModeDigestEntries {
+		count = maxModeDigestEntries
+	}
+	size := loadPayloadSize
+	if count > 0 {
+		size += modeDigestHeaderSize + count*modeDigestEntrySize
+	}
+	buf := make([]byte, size)
 	buf[0] = l.DiskUsedPercent
 	binary.BigEndian.PutUint32(buf[4:8], l.InflightRequests)
 	binary.BigEndian.PutUint32(buf[8:12], l.ReplicationQueue)
 	binary.BigEndian.PutUint64(buf[12:20], uint64(l.UpdatedUnixNano))
+	if count == 0 {
+		return buf
+	}
+	buf[loadPayloadSize] = byte(count)
+	off := loadPayloadSize + modeDigestHeaderSize
+	for i := 0; i < count; i++ {
+		e := l.ModeDigest[i]
+		buf[off] = byte(e.Mode)
+		binary.BigEndian.PutUint64(buf[off+1:off+9], uint64(e.LatencyNs))
+		binary.BigEndian.PutUint64(buf[off+9:off+17], math.Float64bits(e.Throughput))
+		binary.BigEndian.PutUint64(buf[off+17:off+25], math.Float64bits(e.SuccessRate))
+		binary.BigEndian.PutUint64(buf[off+25:off+33], math.Float64bits(e.ErrorRate))
+		binary.BigEndian.PutUint32(buf[off+33:off+37], uint32(e.Samples))
+		off += modeDigestEntrySize
+	}
 	return buf
 }
 
@@ -433,12 +479,37 @@ func DecodeLoadPayload(data []byte) (*PeerLoad, error) {
 	if data[0] > 100 {
 		return nil, fmt.Errorf("load payload disk percent out of range: %d: %w", data[0], syscall.EBADMSG)
 	}
-	return &PeerLoad{
+	load := &PeerLoad{
 		DiskUsedPercent:  data[0],
 		InflightRequests: binary.BigEndian.Uint32(data[4:8]),
 		ReplicationQueue: binary.BigEndian.Uint32(data[8:12]),
 		UpdatedUnixNano:  int64(binary.BigEndian.Uint64(data[12:20])),
-	}, nil
+	}
+	if len(data) == loadPayloadSize {
+		return load, nil
+	}
+	count := int(data[loadPayloadSize])
+	if count > maxModeDigestEntries {
+		return nil, fmt.Errorf("load payload digest count out of range: %d: %w", count, syscall.EBADMSG)
+	}
+	want := loadPayloadSize + modeDigestHeaderSize + count*modeDigestEntrySize
+	if len(data) != want {
+		return nil, fmt.Errorf("load payload digest length mismatch: %d != %d: %w", len(data), want, syscall.EBADMSG)
+	}
+	off := loadPayloadSize + modeDigestHeaderSize
+	load.ModeDigestCount = uint8(count)
+	for i := 0; i < count; i++ {
+		load.ModeDigest[i] = ModeDigest{
+			Mode:        int(data[off]),
+			LatencyNs:   int64(binary.BigEndian.Uint64(data[off+1 : off+9])),
+			Throughput:  math.Float64frombits(binary.BigEndian.Uint64(data[off+9 : off+17])),
+			SuccessRate: math.Float64frombits(binary.BigEndian.Uint64(data[off+17 : off+25])),
+			ErrorRate:   math.Float64frombits(binary.BigEndian.Uint64(data[off+25 : off+33])),
+			Samples:     int(binary.BigEndian.Uint32(data[off+33 : off+37])),
+		}
+		off += modeDigestEntrySize
+	}
+	return load, nil
 }
 
 // SetLoad stores the latest load report for the peer.

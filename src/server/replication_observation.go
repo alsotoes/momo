@@ -3,6 +3,7 @@ package server
 import (
 	"github.com/alsotoes/momo/src/common"
 	"github.com/alsotoes/momo/src/metrics"
+	"github.com/alsotoes/momo/src/p2p"
 	"github.com/alsotoes/momo/src/replication_order"
 )
 
@@ -45,7 +46,10 @@ func (rt *daemonRuntime) observeDataPath(mode int, result replication_order.Mode
 	if mode != common.ReplicationChain && mode != common.ReplicationSplay {
 		return
 	}
-	if !metrics.IsControllerNode(rt.serverId) || !rt.sampleAllowed() {
+	if !rt.cfg.ReplicationOrder.NodeLocalObservation && !metrics.IsControllerNode(rt.serverId) {
+		return
+	}
+	if !rt.sampleAllowed() {
 		return
 	}
 	rt.orderObserver.Observe(mode, result)
@@ -64,8 +68,62 @@ func (rt *daemonRuntime) RecordUploadFeedback(fb common.UploadFeedback) error {
 	}
 	if rt.orderObserver != nil {
 		rt.orderObserver.Observe(fb.Mode, replication_order.ModeResult{
-			Success: fb.Success, LatencyNs: fb.LatencyNs, Bytes: fb.Bytes,
+			Success: fb.Success, LatencyNs: fb.LatencyNs, Bytes: fb.Bytes, SizeBytes: fb.Bytes,
 		})
 	}
 	return nil
+}
+
+// withGossipModeDigest wraps a load sampler so the node's bounded per-mode
+// digest rides in the SWIM MsgLoad payload (#1475).
+func withGossipModeDigest(base func() p2p.PeerLoad) func() p2p.PeerLoad {
+	return func() p2p.PeerLoad {
+		load := base()
+		entries := replication_order.LocalDigest()
+		if len(entries) > 8 {
+			entries = entries[:8]
+		}
+		load.ModeDigestCount = uint8(len(entries))
+		for i, e := range entries {
+			load.ModeDigest[i] = p2p.ModeDigest{
+				Mode: e.Mode, LatencyNs: e.LatencyNs, Throughput: e.Throughput,
+				SuccessRate: e.SuccessRate, ErrorRate: e.ErrorRate, Samples: e.Samples,
+			}
+		}
+		return load
+	}
+}
+
+func peerDigestSnapshot(peers []*p2p.Peer) []replication_order.PeerModeDigest {
+	out := make([]replication_order.PeerModeDigest, 0, len(peers))
+	for _, peer := range peers {
+		load, ok := peer.Load()
+		if !ok || load.ModeDigestCount == 0 {
+			continue
+		}
+		count := int(load.ModeDigestCount)
+		entries := make([]replication_order.ModeDigest, 0, count)
+		for i := 0; i < count && i < len(load.ModeDigest); i++ {
+			e := load.ModeDigest[i]
+			entries = append(entries, replication_order.ModeDigest{
+				Mode: e.Mode, LatencyNs: e.LatencyNs, Throughput: e.Throughput,
+				SuccessRate: e.SuccessRate, ErrorRate: e.ErrorRate, Samples: e.Samples,
+			})
+		}
+		out = append(out, replication_order.PeerModeDigest{
+			PeerID: peer.ID, UpdatedUnixNano: load.UpdatedUnixNano, Entries: entries,
+		})
+	}
+	return out
+}
+
+// installPeerDigestSource publishes the gossip peer digest reader for the
+// metrics controller (#1475).
+func installPeerDigestSource(transport *p2p.TCPTransport) {
+	if transport == nil {
+		return
+	}
+	metrics.SetPeerDigestSource(func() []replication_order.PeerModeDigest {
+		return peerDigestSnapshot(transport.Peers().All())
+	})
 }

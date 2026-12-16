@@ -5,6 +5,26 @@ import (
 	"sync/atomic"
 )
 
+// ModeDigest is one bounded per-mode summary exchanged over SWIM gossip
+// (#1475).
+type ModeDigest struct {
+	Mode        int
+	LatencyNs   int64
+	Throughput  float64
+	SuccessRate float64
+	ErrorRate   float64
+	Samples     int
+}
+
+// PeerModeDigest is one peer's latest gossip digest snapshot.
+type PeerModeDigest struct {
+	PeerID          int32
+	UpdatedUnixNano int64
+	Entries         []ModeDigest
+}
+
+const maxModeDigestEntries = 8
+
 // ModeScore is one mode's ranking state, exported as Prometheus gauges (#1146).
 type ModeScore struct {
 	Mode        int
@@ -124,4 +144,24 @@ func ActiveOrder() (order []int, ok bool) {
 		return nil, false
 	}
 	return order, true
+}
+
+// LocalDigest returns this node's bounded per-mode digest from the published
+// tracker for gossip publication (#1475). Entries are capped at 8.
+func LocalDigest() []ModeDigest {
+	scores, ok := Scores()
+	if !ok {
+		return nil
+	}
+	if len(scores) > maxModeDigestEntries {
+		scores = scores[:maxModeDigestEntries]
+	}
+	out := make([]ModeDigest, 0, len(scores))
+	for _, sc := range scores {
+		out = append(out, ModeDigest{
+			Mode: sc.Mode, LatencyNs: sc.LatencyNs, Throughput: sc.Throughput,
+			SuccessRate: sc.SuccessRate, ErrorRate: sc.ErrorRate, Samples: sc.Samples,
+		})
+	}
+	return out
 }

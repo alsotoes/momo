@@ -273,7 +273,11 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	rt.cmap = common.NewClusterMap(rt.daemons)
 
 	if rt.cfg.P2P.Enabled {
-		rt.scatterGather, rt.leaseManager, rt.oprfProvider = bootstrapP2P(ctx, rt.cfg, rt.serverId, rt.daemons, rt.store, rt.rebuildSrc, newLoadSampler(rt.store, rt.metrics))
+		loadSampler := newLoadSampler(rt.store, rt.metrics)
+		if rt.cfg.ReplicationOrder.Enabled && rt.cfg.ReplicationOrder.GossipAggregation {
+			loadSampler = withGossipModeDigest(loadSampler)
+		}
+		rt.scatterGather, rt.leaseManager, rt.oprfProvider = bootstrapP2P(ctx, rt.cfg, rt.serverId, rt.daemons, rt.store, rt.rebuildSrc, loadSampler)
 	}
 	if rt.scatterGather != nil {
 		rt.metrics.SetClusterStats(newP2PClusterStats(rt.scatterGather, rt.leaseManager))
@@ -860,7 +864,7 @@ func (j *replicationJob) finalize(uploadStart time.Time) (ok bool) {
 		if !j.canDedup {
 			bytes = j.meta.Size
 		}
-		j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: ok, LatencyNs: latencyNs, Bytes: bytes})
+		j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: ok, LatencyNs: latencyNs, Bytes: bytes, SizeBytes: bytes})
 	}()
 	if j.tracker.failedNow() {
 		log.Printf("AUDIT: Upload from %s stored locally but replication forwarding failed", j.remoteAddr)
