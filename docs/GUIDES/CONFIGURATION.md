@@ -324,14 +324,25 @@ is never silently sacrificed. The durability floor
 `enabled=false` (the default), the static `[global] replication_order` is used
 verbatim — zero behavioural change.
 
+`mode` selects the rollout behaviour: `off` (default), `warn` (`observe_only`
+alias), or `auto`. `warn` computes rankings, logs proposals, and exports gauges
+without mutating the live switch order. Legacy `enabled=true` with no `mode`
+maps to `auto`; explicit `mode` wins. Invalid modes fail loading with `EINVAL`.
+
 `observation_source` selects what feeds the tracker. `control_plane` (default
 when enabled) observes only synchronous mode-switch broadcasts. `data_path`
 additionally observes completed controller-local uploads for the
-server-coordinated modes `Chain` and `Splay` (success, latency, bytes).
-`PrimarySplay` and `ReplicationNone` are excluded from the comparable
-data-path latency signal; cross-node observation and trusted `PrimarySplay`
-end-to-end feedback are tracked in #1475 and #1474. With `data_path`, the
-limitation to the controller node is intentional for this change.
+server-coordinated modes `Chain` and `Splay` (success, latency, bytes), plus
+trusted native-client `PrimarySplay` end-to-end feedback (latency, bytes,
+acked/replicas). External S3 clients cannot inject feedback. `ReplicationNone`
+is excluded; cross-node observation is tracked in #1475.
+
+Guardrails: `min_score_delta` (default `0.05`) is the hysteresis margin a
+challenger must exceed to overtake an incumbent (`0` disables).
+`max_order_changes` (default `3`) per `order_change_window_seconds` (default
+`3600`) bounds accepted order changes (`0` disables the breaker).
+`sample_every_n` (default `1`) records every Nth data-path observation; set to
+`1` for benchmarks.
 
 -   **`enabled`** — Boolean, default `false`.
 -   **`reevaluate_seconds`** — Seconds between reordering computations.
@@ -354,10 +365,23 @@ limitation to the controller node is intentional for this change.
 -   **`unmeasured_latency_prior`** — Neutral latency score (0..1) used before a
     mode has latency samples. Default `0.5`; values outside `[0,1]` fail
     loading with `EINVAL`.
+-   **`mode`** — Rollout mode: `off`, `warn` (`observe_only` alias), or `auto`.
+    Default `off`; legacy `enabled=true` maps to `auto`.
+-   **`min_score_delta`** — Hysteresis margin in `[0,1]`. Default `0.05`.
+-   **`max_order_changes`** — Accepted order changes per window (`>= 0`).
+    Default `3`; `0` disables.
+-   **`order_change_window_seconds`** — Circuit-breaker window in seconds.
+    Default `3600`.
+-   **`sample_every_n`** — Record every Nth data-path observation (`>= 1`).
+    Default `1`.
 
-When enabled, the tracker's state is exported as
-`momo_replication_mode_score{mode}` and `momo_replication_mode_samples{mode}`;
-both series are absent while ordering is disabled.
+When active, the tracker exports `momo_replication_mode_score`,
+`momo_replication_mode_samples`, `momo_replication_mode_latency_ns`,
+`momo_replication_mode_throughput_bps`, `momo_replication_mode_success_rate`,
+`momo_replication_mode_error_rate`, `momo_replication_mode_active`,
+`momo_replication_mode_rank`, `momo_replication_mode_switches_total`, and
+`momo_replication_order_changes_total`; these series are absent while ordering
+is off.
 
 ### [daemon.N]
 

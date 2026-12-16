@@ -1243,18 +1243,29 @@ func hasServerSideFanout(order []int) bool {
 // is used verbatim (zero behavioral change).
 func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationOrder, error) {
 	cfg := ConfigurationReplicationOrder{
-		Enabled:                false,
-		ReevaluateSeconds:      600, // 10 minutes
-		Alpha:                  0.2,
-		MinSamples:             30,
-		SuccessWeight:          0.4,
-		LatencyWeight:          0.3,
-		ThroughputWeight:       0.2,
-		ErrorWeight:            0.1,
-		ObservationSource:      ObservationSourceControlPlane,
-		UnmeasuredLatencyPrior: 0.5,
+		Enabled:                  false,
+		Mode:                     ReplicationOrderModeOff,
+		ReevaluateSeconds:        600, // 10 minutes
+		Alpha:                    0.2,
+		MinSamples:               30,
+		SuccessWeight:            0.4,
+		LatencyWeight:            0.3,
+		ThroughputWeight:         0.2,
+		ErrorWeight:              0.1,
+		ObservationSource:        ObservationSourceControlPlane,
+		UnmeasuredLatencyPrior:   0.5,
+		MinScoreDelta:            0.05,
+		MaxOrderChanges:          3,
+		OrderChangeWindowSeconds: 3600,
+		SampleEveryN:             1,
 	}
-	cfg.Enabled, _ = section.Key("enabled").Bool()
+	enabled, _ := section.Key("enabled").Bool()
+	mode, err := parseReplicationOrderMode(section, enabled)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	cfg.Mode = mode
+	cfg.Enabled = cfg.Mode != ReplicationOrderModeOff
 	if !cfg.Enabled {
 		return cfg, nil
 	}
@@ -1321,6 +1332,58 @@ func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationO
 		return ConfigurationReplicationOrder{}, fmt.Errorf("'unmeasured_latency_prior' must be in [0,1], got %v: %w", prior, syscall.EINVAL)
 	}
 	cfg.UnmeasuredLatencyPrior = prior
+	return parseReplicationOrderGuardrails(section, cfg)
+}
+
+func parseReplicationOrderMode(section *ini.Section, enabled bool) (string, error) {
+	mode := strings.TrimSpace(section.Key("mode").String())
+	if mode == "observe_only" {
+		mode = ReplicationOrderModeWarn
+	}
+	if mode == "" {
+		if enabled {
+			return ReplicationOrderModeAuto, nil
+		}
+		return ReplicationOrderModeOff, nil
+	}
+	switch mode {
+	case ReplicationOrderModeOff, ReplicationOrderModeWarn, ReplicationOrderModeAuto:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("'mode' must be off, warn, or auto, got %q: %w", mode, syscall.EINVAL)
+	}
+}
+
+func parseReplicationOrderGuardrails(section *ini.Section, cfg ConfigurationReplicationOrder) (ConfigurationReplicationOrder, error) {
+	var err error
+	cfg.MinScoreDelta, err = optionalFloat(section, "min_score_delta", cfg.MinScoreDelta)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.MinScoreDelta < 0 || cfg.MinScoreDelta > 1 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'min_score_delta' must be in [0,1], got %v: %w", cfg.MinScoreDelta, syscall.EINVAL)
+	}
+	cfg.MaxOrderChanges, err = optionalInt(section, "max_order_changes", cfg.MaxOrderChanges)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.MaxOrderChanges < 0 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'max_order_changes' must be >= 0, got %d: %w", cfg.MaxOrderChanges, syscall.EINVAL)
+	}
+	cfg.OrderChangeWindowSeconds, err = optionalInt(section, "order_change_window_seconds", cfg.OrderChangeWindowSeconds)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.OrderChangeWindowSeconds < 1 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'order_change_window_seconds' must be >= 1, got %d: %w", cfg.OrderChangeWindowSeconds, syscall.EINVAL)
+	}
+	cfg.SampleEveryN, err = optionalInt(section, "sample_every_n", cfg.SampleEveryN)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.SampleEveryN < 1 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'sample_every_n' must be >= 1, got %d: %w", cfg.SampleEveryN, syscall.EINVAL)
+	}
 	return cfg, nil
 }
 

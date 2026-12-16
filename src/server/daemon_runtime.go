@@ -47,7 +47,8 @@ type daemonRuntime struct {
 	concurrency AdaptiveConcurrencyController
 	cmap        *common.ClusterMap
 
-	orderObserver dataPathObserver
+	orderObserver    dataPathObserver
+	orderSampleCount atomic.Uint64
 
 	handlersWG sync.WaitGroup
 	closeOnce  sync.Once
@@ -456,6 +457,13 @@ func (rt *daemonRuntime) configureCommunicator(comm transport.Communicator) {
 	// Inject metrics hook for download/delete/error instrumentation
 	if mhComm, ok := comm.(interface{ SetMetricsHook(transport.MetricsHook) }); ok {
 		mhComm.SetMetricsHook(rt.metrics)
+	}
+	// #1474: only trusted native communicators receive the PrimarySplay
+	// feedback sink; external S3 clients cannot inject scores.
+	if fbComm, ok := comm.(interface {
+		SetUploadFeedbackSink(transport.UploadFeedbackSink)
+	}); ok && !comm.IsExternalClient() {
+		fbComm.SetUploadFeedbackSink(rt)
 	}
 	rt.configureCluster(comm)
 }

@@ -935,8 +935,38 @@ func writeReplicationOrderGauges(w io.Writer, scores []replication_order.ModeSco
 	fmt.Fprintf(w, "# TYPE momo_replication_mode_score gauge\n")                                          //nolint:errcheck
 	fmt.Fprintf(w, "# HELP momo_replication_mode_samples Observations collected per replication mode.\n") //nolint:errcheck
 	fmt.Fprintf(w, "# TYPE momo_replication_mode_samples gauge\n")                                        //nolint:errcheck
+	fmt.Fprintf(w, "# HELP momo_replication_mode_latency_ns EWMA latency per replication mode.\n")        //nolint:errcheck
+	fmt.Fprintf(w, "# TYPE momo_replication_mode_latency_ns gauge\n")                                     //nolint:errcheck
+	fmt.Fprintf(w, "# HELP momo_replication_mode_throughput_bps EWMA throughput per replication mode.\n") //nolint:errcheck
+	fmt.Fprintf(w, "# TYPE momo_replication_mode_throughput_bps gauge\n")                                 //nolint:errcheck
+	fmt.Fprintf(w, "# HELP momo_replication_mode_error_rate EWMA failure rate per replication mode.\n")   //nolint:errcheck
+	fmt.Fprintf(w, "# TYPE momo_replication_mode_error_rate gauge\n")                                     //nolint:errcheck
+	fmt.Fprintf(w, "# HELP momo_replication_mode_success_rate EWMA success rate per replication mode.\n") //nolint:errcheck
+	fmt.Fprintf(w, "# TYPE momo_replication_mode_success_rate gauge\n")                                   //nolint:errcheck
 	for _, sc := range scores {
-		fmt.Fprintf(w, "momo_replication_mode_score{mode=\"%d\"} %.4f\n", sc.Mode, sc.Score)   //nolint:errcheck
-		fmt.Fprintf(w, "momo_replication_mode_samples{mode=\"%d\"} %d\n", sc.Mode, sc.Samples) //nolint:errcheck
+		fmt.Fprintf(w, "momo_replication_mode_score{mode=\"%d\"} %.4f\n", sc.Mode, sc.Score)               //nolint:errcheck
+		fmt.Fprintf(w, "momo_replication_mode_samples{mode=\"%d\"} %d\n", sc.Mode, sc.Samples)             //nolint:errcheck
+		fmt.Fprintf(w, "momo_replication_mode_latency_ns{mode=\"%d\"} %d\n", sc.Mode, sc.LatencyNs)        //nolint:errcheck
+		fmt.Fprintf(w, "momo_replication_mode_throughput_bps{mode=\"%d\"} %.4f\n", sc.Mode, sc.Throughput) //nolint:errcheck
+		fmt.Fprintf(w, "momo_replication_mode_error_rate{mode=\"%d\"} %.4f\n", sc.Mode, sc.ErrorRate)      //nolint:errcheck
+		fmt.Fprintf(w, "momo_replication_mode_success_rate{mode=\"%d\"} %.4f\n", sc.Mode, sc.SuccessRate)  //nolint:errcheck
 	}
+	if mode, ok := replication_order.ActiveMode(); ok {
+		fmt.Fprintf(w, "# HELP momo_replication_mode_active Currently applied replication mode.\n") //nolint:errcheck
+		fmt.Fprintf(w, "# TYPE momo_replication_mode_active gauge\n")                               //nolint:errcheck
+		fmt.Fprintf(w, "momo_replication_mode_active{mode=\"%d\"} 1\n", mode)                       //nolint:errcheck
+	}
+	if order, ok := replication_order.ActiveOrder(); ok {
+		fmt.Fprintf(w, "# HELP momo_replication_mode_rank Rank of each replication mode.\n") //nolint:errcheck
+		fmt.Fprintf(w, "# TYPE momo_replication_mode_rank gauge\n")                          //nolint:errcheck
+		for rank, mode := range order {
+			fmt.Fprintf(w, "momo_replication_mode_rank{mode=\"%d\"} %d\n", mode, rank) //nolint:errcheck
+		}
+	}
+	fmt.Fprintf(w, "# HELP momo_replication_mode_switches_total Replication mode switches applied.\n")          //nolint:errcheck
+	fmt.Fprintf(w, "# TYPE momo_replication_mode_switches_total counter\n")                                     //nolint:errcheck
+	fmt.Fprintf(w, "momo_replication_mode_switches_total %d\n", replication_order.ModeSwitchesTotal())          //nolint:errcheck
+	fmt.Fprintf(w, "# HELP momo_replication_order_changes_total Dynamic replication order changes accepted.\n") //nolint:errcheck
+	fmt.Fprintf(w, "# TYPE momo_replication_order_changes_total counter\n")                                     //nolint:errcheck
+	fmt.Fprintf(w, "momo_replication_order_changes_total %d\n", replication_order.OrderChangesTotal())          //nolint:errcheck
 }

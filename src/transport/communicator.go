@@ -35,13 +35,26 @@ const (
 // raw byte so the server's letter-mode decoder can match them.
 func encodeRequestedModeByte(requestedMode int) (byte, error) {
 	switch requestedMode {
-	case common.ModeList, common.ModeDelete, common.ModeGet, common.ModeOPRFEval:
+	case common.ModeList, common.ModeDelete, common.ModeGet, common.ModeOPRFEval, common.ModeReplicationFeedback:
 		return byte(requestedMode), nil
 	}
 	if requestedMode < 0 || requestedMode > 9 {
 		return 0, fmt.Errorf("invalid requested mode %d: %w", requestedMode, syscall.EBADMSG)
 	}
 	return byte(requestedMode + '0'), nil
+}
+
+// UploadFeedbackSink records trusted native-client PrimarySplay end-to-end
+// upload feedback (#1474). It is attached only to authenticated native
+// communicators; S3/external surfaces never receive one.
+type UploadFeedbackSink interface {
+	RecordUploadFeedback(fb common.UploadFeedback) error
+}
+
+// UploadFeedbackSender is an optional Communicator capability for trusted
+// native clients to report a PrimarySplay upload outcome.
+type UploadFeedbackSender interface {
+	SendUploadFeedback(authToken string, timestamp int64, fb common.UploadFeedback) error
 }
 
 // GlobalLister enables scatter-gather list queries across the cluster.

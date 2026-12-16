@@ -37,6 +37,9 @@ const (
 	// sends a blinded dedup tag and receives share evaluations from the daemon
 	// quorum to derive a content key without revealing the tag to any server.
 	ModeOPRFEval = int('O')
+	// ModeReplicationFeedback is a trusted native-client upload feedback
+	// control request (#1474): it carries end-to-end PrimarySplay outcome.
+	ModeReplicationFeedback = int('F')
 
 	// DummyEpoch is a placeholder epoch value for initialization.
 	DummyEpoch = 1557906926566451195
@@ -49,4 +52,14 @@ const (
 	// ObservationSourceDataPath additionally observes controller-local completed
 	// Chain/Splay uploads.
 	ObservationSourceDataPath = "data_path"
+)
+
+const (
+	// ReplicationOrderModeOff disables self-tuning order (default).
+	ReplicationOrderModeOff = "off"
+	// ReplicationOrderModeWarn computes rankings and exports gauges/logs
+	// without mutating the live switch order.
+	ReplicationOrderModeWarn = "warn"
+	// ReplicationOrderModeAuto applies computed rankings to the live order.
+	ReplicationOrderModeAuto = "auto"
 )

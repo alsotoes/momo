@@ -735,4 +735,28 @@ type ConfigurationReplicationOrder struct {
 	// UnmeasuredLatencyPrior is the neutral latency score (0..1) used before a
 	// mode has latency samples. Default 0.5.
 	UnmeasuredLatencyPrior float64
+	// Mode is the rollout mode: off, warn (observe_only alias), or auto.
+	// Legacy enabled=true with no mode maps to auto.
+	Mode string
+	// MinScoreDelta is the hysteresis margin required before a challenger
+	// overtakes an incumbent. 0 disables hysteresis. Default 0.05.
+	MinScoreDelta float64
+	// MaxOrderChanges bounds accepted order changes per window. 0 disables.
+	// Default 3.
+	MaxOrderChanges int
+	// OrderChangeWindowSeconds is the circuit-breaker window in seconds.
+	// Default 3600.
+	OrderChangeWindowSeconds int
+	// SampleEveryN records only every Nth data-path observation. Default 1.
+	SampleEveryN int
+}
+
+// IsAuto reports whether computed order changes may mutate the live order.
+func (c ConfigurationReplicationOrder) IsAuto() bool {
+	return c.Enabled && (c.Mode == ReplicationOrderModeAuto || c.Mode == "")
+}
+
+// IsWarn reports whether rankings are computed in observe-only mode.
+func (c ConfigurationReplicationOrder) IsWarn() bool {
+	return c.Enabled && c.Mode == ReplicationOrderModeWarn
 }
