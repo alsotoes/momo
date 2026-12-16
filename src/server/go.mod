@@ -8,7 +8,7 @@ require (
 	github.com/alsotoes/momo/src/p2p v0.0.0-00010101000000-000000000000
 	github.com/alsotoes/momo/src/storage v0.0.0-20260708003031-b3e2d20e8156
 	github.com/alsotoes/momo/src/transport v0.0.0-00010101000000-000000000000
-	go.etcd.io/bbolt v1.5.0
+	go.etcd.io/bbolt v1.5.1
 	go.uber.org/goleak v1.3.0
 )
 
