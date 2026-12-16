@@ -47,7 +47,7 @@ func TestPutWithMetadataSurvivesNonEmptyShardKey(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 
-	if err := s.PutWithMetadata("obj", "hash-shard", 0, "", nil, []uint64{1}, "ê", []int32{0, 1}); err != nil {
+	if err := s.PutWithMetadata("obj", "hash-shard", 0, "", nil, MetadataFields{VectorClock: []uint64{1}, ShardKey: "ê", MetadataReplicas: []int32{0, 1}}); err != nil {
 		t.Fatalf("PutWithMetadata: %v", err)
 	}
 	if _, err := s.GetMeta("obj"); err != nil {

@@ -750,17 +750,28 @@ type replicationJob struct {
 // storeLocally writes the object (metadata only on a dedup hit) and applies the
 // S3-surface side effects.
 func (j *replicationJob) storeLocally() bool {
+	var applied bool
 	if j.canDedup {
 		// ⚡ Bolt: Deduplication hit. Just update metadata mapping without reading payload.
-		if err := j.rt.store.Put(j.storageKey, j.meta.Hash, j.meta.Size, j.remotePath, nil); err != nil {
+		var err error
+		applied, err = putWithTimestamp(j.rt.store, j.storageKey, j.meta.Hash, j.meta.Size, j.remotePath, nil, j.finalTs)
+		if err != nil {
 			log.Printf("AUDIT: Error updating metadata for %s from %s: %v", j.fileName, j.remoteAddr, common.SanitizeLog(err.Error()))
 			j.rt.metrics.IncErrors()
 			return false
 		}
-	} else if err := getFile(j.comm, j.rt.store, j.storageKey, j.meta.Hash, j.meta.Size, j.remotePath); err != nil {
-		log.Printf("AUDIT: Error getting file from %s: %v", j.remoteAddr, common.SanitizeLog(err.Error()))
-		j.rt.metrics.IncErrors()
-		return false
+	} else {
+		var err error
+		applied, err = getFileWithTimestamp(j.comm, j.rt.store, j.storageKey, j.meta.Hash, j.meta.Size, j.remotePath, j.finalTs)
+		if err != nil {
+			log.Printf("AUDIT: Error getting file from %s: %v", j.remoteAddr, common.SanitizeLog(err.Error()))
+			j.rt.metrics.IncErrors()
+			return false
+		}
+	}
+	if !applied {
+		log.Printf("AUDIT: Ignored stale overwrite for %s from %s (finalTs=%d)", common.SanitizeLog(j.storageKey), j.remoteAddr, j.finalTs)
+		return true
 	}
 	persistS3Meta(j.rt.store, j.storageKey, j.meta)
 	afterS3ObjectWrite(j.comm, j.rt.store, j.storageKey, j.meta.Hash, j.meta.Size, j.rt.cfg.S3.NotificationRetryMax)

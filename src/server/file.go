@@ -98,12 +98,26 @@ func getMetadata(r io.Reader) (metadata common.FileMetadata, err error) {
 }
 
 // getFile reads a file from a network connection and saves it to the storage store.
-func getFile(comm transport.Communicator, store storage.Store, fileName string, expectedHash string, fileSize int64, remotePath string) (err error) {
+func getFile(comm transport.Communicator, store storage.Store, fileName, expectedHash string, fileSize int64, remotePath string) error {
+	_, err := getFileWithTimestamp(comm, store, fileName, expectedHash, fileSize, remotePath, 0)
+	return err
+}
+
+// putWithTimestamp uses the optional authoritative timestamp capability when
+// present and finalTs is positive; legacy stores keep the zero-value fallback.
+func putWithTimestamp(store storage.Store, fileName, expectedHash string, fileSize int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error) {
+	if ts, ok := store.(storage.TimestampedStore); ok && finalTs > 0 {
+		return ts.PutWithTimestamp(fileName, expectedHash, fileSize, remotePath, content, finalTs)
+	}
+	return true, store.Put(fileName, expectedHash, fileSize, remotePath, content)
+}
+
+func getFileWithTimestamp(comm transport.Communicator, store storage.Store, fileName, expectedHash string, fileSize int64, remotePath string, finalTs int64) (applied bool, err error) {
 	// 🛡️ Zero-Crash: Recover from any unexpected panics in the storage backend or hash calculation.
 	defer common.RecoverErr("getFile", &err)
 
 	if store == nil {
-		return fmt.Errorf("storage error: store is not initialized: %w", syscall.EIO)
+		return false, fmt.Errorf("storage error: store is not initialized: %w", syscall.EIO)
 	}
 	// Create a TeeReader to compute SHA-256 while streaming to store. Additive
 	// integrity checksums (issue #903), if a surface supplies any, are computed
@@ -127,16 +141,17 @@ func getFile(comm transport.Communicator, store storage.Store, fileName string, 
 	// over-quota write is refused instead of consuming disk first.
 	releaseQuota, qerr := reserveTenantQuota(comm, store, fileName, fileSize)
 	if qerr != nil {
-		return qerr
+		return false, qerr
 	}
 
 	// Use store.Put which handles deduplication and atomicity.
-	if err := store.Put(fileName, expectedHash, fileSize, remotePath, io.LimitReader(reader, fileSize)); err != nil {
+	applied, err = putWithTimestamp(store, fileName, expectedHash, fileSize, remotePath, io.LimitReader(reader, fileSize), finalTs)
+	if err != nil {
 		releaseQuota()
 		if errors.Is(err, syscall.ENOSPC) {
 			reportStorageError(comm, fileName, err)
 		}
-		return fmt.Errorf("storage error: failed to put object %s: %w", fileName, err)
+		return false, fmt.Errorf("storage error: failed to put object %s: %w", fileName, err)
 	}
 
 	var buf [sha256.Size]byte
@@ -146,7 +161,11 @@ func getFile(comm transport.Communicator, store storage.Store, fileName string, 
 	hash := string(hexBuf[:])
 
 	if err = verifyStoredDigest(store, fileName, expectedHash, hash, releaseQuota); err != nil {
-		return err
+		return false, err
+	}
+	if !applied {
+		releaseQuota()
+		return false, nil
 	}
 
 	// Additive integrity checksums (#820 P2 / #903), protocol-agnostic: surfaces
@@ -156,22 +175,21 @@ func getFile(comm transport.Communicator, store storage.Store, fileName string, 
 		releaseQuota()
 	}
 	if err = verifyIngestChecksums(checksumSet, mismatchHook, undo, fileName); err != nil {
-		return err
+		return false, err
 	}
 
 	// Distributed metadata write (R6 v2, #1142): the record must reach a quorum
 	// of its replica set. Reporting failure lets the client retry; the local
 	// copy stays, and the next write is idempotent.
-	if perr := publishMetadataToQuorum(fileName, hash, fileSize, remotePath); perr != nil {
-		err = fmt.Errorf("metadata replication failed for %s: %w", fileName, syscall.EIO)
-		return err
+	if err = publishMetadataToQuorum(fileName, hash, fileSize, remotePath); err != nil {
+		return false, fmt.Errorf("metadata replication failed for %s: %w", fileName, syscall.EIO)
 	}
 
 	log.Printf("=> Expected Hash: %s", common.SanitizeLog(expectedHash))
 	log.Printf("=> Actual Hash:   %s", common.SanitizeLog(hash))
 	log.Printf("Received file completely!")
 	auditPut(comm, store, fileName)
-	return nil
+	return true, nil
 }
 
 // verifyStoredDigest refuses an object whose stored bytes do not hash to the

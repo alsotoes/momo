@@ -366,9 +366,11 @@ func (m *MetadataRPCProvider) handlePutMetadata(rpc *RPC) {
 		args.Size,
 		args.RemotePath,
 		nil, // content is nil for metadata-only RPC; blob written separately
-		args.VectorClock,
-		args.ShardKey,
-		args.MetadataReplicas,
+		storage.MetadataFields{
+			VectorClock:      args.VectorClock,
+			ShardKey:         args.ShardKey,
+			MetadataReplicas: args.MetadataReplicas,
+		},
 	)
 	reply := &PutMetadataReply{Success: err == nil}
 	if err != nil {
@@ -510,9 +512,11 @@ func (m *MetadataRPCProvider) handleReplicateMetadata(rpc *RPC) {
 		size,
 		remotePath,
 		nil,
-		vectorClock,
-		shardKey,
-		metadataReplicas,
+		storage.MetadataFields{
+			VectorClock:      vectorClock,
+			ShardKey:         shardKey,
+			MetadataReplicas: metadataReplicas,
+		},
 	)
 	reply := &ReplicateMetadataReply{RequestID: args.RequestID, Success: err == nil}
 	if err != nil {
@@ -1012,9 +1016,11 @@ func (m *MetadataRPCProvider) applyLocally(args *PutMetadataArgs) error {
 		args.Size,
 		args.RemotePath,
 		nil,
-		args.VectorClock,
-		args.ShardKey,
-		args.MetadataReplicas,
+		storage.MetadataFields{
+			VectorClock:      args.VectorClock,
+			ShardKey:         args.ShardKey,
+			MetadataReplicas: args.MetadataReplicas,
+		},
 	); err != nil {
 		return fmt.Errorf("apply metadata locally: %w", err)
 	}
@@ -1269,7 +1275,7 @@ func (m *MetadataRPCProvider) applyResolvedLocally(replicas []int32, name string
 		return
 	}
 	if err := m.store.PutWithMetadata(name, winner.Hash, winner.Size, winner.RemotePath, nil,
-		winner.VectorClock, shardKey, winner.MetadataReplicas); err != nil {
+		storage.MetadataFields{VectorClock: winner.VectorClock, ShardKey: shardKey, MetadataReplicas: winner.MetadataReplicas}); err != nil {
 		log.Printf("AUDIT: failed to cache resolved metadata for %q: %v", name, err)
 	}
 }
