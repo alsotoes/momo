@@ -374,6 +374,19 @@ challenger must exceed to overtake an incumbent (`0` disables).
     Default `3600`.
 -   **`sample_every_n`** — Record every Nth data-path observation (`>= 1`).
     Default `1`.
+-   **`node_local_observation`** — Boolean, default `false`. When true every
+    node records local `Chain`/`Splay` observations even if not the controller.
+-   **`gossip_aggregation`** — Boolean, default `false`. Publishes a bounded
+    per-mode digest in SWIM gossip load reports (max 8 entries) and merges each
+    peer's newest digest into the controller tracker once per snapshot.
+-   **`score_decay_seconds`** — Seconds between confidence decays; `0` disables.
+-   **`score_decay_factor`** — Fraction in `(0,1]` applied per decay toward the
+    neutral prior. Default `0.1`.
+-   **`persist_interval_seconds`** — Persist tracker stats to
+    `<data_dir>/replication_order.db` (`replication_mode_perf` bucket) at this
+    interval; `0` keeps them in memory only.
+-   **`size_buckets`** — Comma-separated strictly ascending positive byte
+    thresholds for contextual `OrderForSize(size)` ranking; empty = one bucket.
 
 When active, the tracker exports `momo_replication_mode_score`,
 `momo_replication_mode_samples`, `momo_replication_mode_latency_ns`,

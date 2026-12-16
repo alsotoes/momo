@@ -12,7 +12,7 @@ categories:
   - metrics
 summary: "PrimarySplay had no fair end-to-end signal and self-tuning order had no safe rollout mode. Trusted native-client feedback, warn mode, hysteresis, a circuit breaker, sampling, and richer gauges make adaptive replication order operable."
 artifacts: [{type: spec, path: openspec/changes/primarysplay-feedback-guardrails-v1}, {type: adr, path: docs/adr/0141-primarysplay-feedback-guardrails-v1.md}, {type: issue, id: "1474"}]
-related: ["091-measuring-replication-order-in-the-right-units", "092-an-older-write-should-not-win"]
+related: ["091-measuring-replication-order-in-the-right-units", "092-an-older-write-should-not-win", "094-let-every-node-teach-the-order"]
 difficulty: "intermediate"
 pattern: "observe-before-act"
 teaches:

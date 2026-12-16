@@ -1258,6 +1258,7 @@ func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationO
 		MaxOrderChanges:          3,
 		OrderChangeWindowSeconds: 3600,
 		SampleEveryN:             1,
+		ScoreDecayFactor:         0.1,
 	}
 	enabled, _ := section.Key("enabled").Bool()
 	mode, err := parseReplicationOrderMode(section, enabled)
@@ -1384,7 +1385,57 @@ func parseReplicationOrderGuardrails(section *ini.Section, cfg ConfigurationRepl
 	if cfg.SampleEveryN < 1 {
 		return ConfigurationReplicationOrder{}, fmt.Errorf("'sample_every_n' must be >= 1, got %d: %w", cfg.SampleEveryN, syscall.EINVAL)
 	}
+	cfg.NodeLocalObservation, _ = section.Key("node_local_observation").Bool()
+	cfg.GossipAggregation, _ = section.Key("gossip_aggregation").Bool()
+	cfg.ScoreDecaySeconds, err = optionalInt(section, "score_decay_seconds", cfg.ScoreDecaySeconds)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.ScoreDecaySeconds < 0 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'score_decay_seconds' must be >= 0, got %d: %w", cfg.ScoreDecaySeconds, syscall.EINVAL)
+	}
+	cfg.ScoreDecayFactor, err = optionalFloat(section, "score_decay_factor", cfg.ScoreDecayFactor)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.ScoreDecayFactor <= 0 || cfg.ScoreDecayFactor > 1 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'score_decay_factor' must be in (0,1], got %v: %w", cfg.ScoreDecayFactor, syscall.EINVAL)
+	}
+	cfg.PersistIntervalSeconds, err = optionalInt(section, "persist_interval_seconds", cfg.PersistIntervalSeconds)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if cfg.PersistIntervalSeconds < 0 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'persist_interval_seconds' must be >= 0, got %d: %w", cfg.PersistIntervalSeconds, syscall.EINVAL)
+	}
+	buckets, err := parseSizeBuckets(section.Key("size_buckets").String())
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	cfg.SizeBuckets = buckets
 	return cfg, nil
+}
+
+func parseSizeBuckets(raw string) ([]int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]int64, 0, len(parts))
+	var prev int64
+	for _, part := range parts {
+		v, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+		if err != nil || v <= 0 {
+			return nil, fmt.Errorf("'size_buckets' thresholds must be positive integers: %w", syscall.EINVAL)
+		}
+		if v <= prev {
+			return nil, fmt.Errorf("'size_buckets' thresholds must be strictly ascending: %w", syscall.EINVAL)
+		}
+		prev = v
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // optionalFloat reads a float key, returning fallback when absent.

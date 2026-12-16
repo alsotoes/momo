@@ -45,9 +45,13 @@ Momo utilizes a decentralized polymorphic engine. The **metrics/polymorphic cont
 > still applies. With `observation_source = data_path` (opt-in; default
 > `control_plane`), controller-local `Chain`/`Splay` uploads and trusted native
 > `PrimarySplay` end-to-end feedback feed the tracker; external S3 clients cannot
-> inject scores, and cross-node aggregation is #1475. Disabled by default: the
-> operator sequence is used verbatim, with only threshold crossings moving the
-> index.
+> inject scores. With `node_local_observation=true` every node records local
+> observations, `gossip_aggregation=true` carries a bounded per-mode digest in
+> SWIM load reports and merges each peer's newest snapshot once,
+> `score_decay_seconds` avoids stale-metric starvation, `size_buckets` provides
+> contextual `OrderForSize` ranking, and `persist_interval_seconds` persists
+> stats in BoltDB. Disabled by default: the operator sequence is used verbatim,
+> with only threshold crossings moving the index.
     *   **Under high load:** Switch to a *less* robust strategy (e.g., Splay -> Chain).
     *   **Under low load:** After a `fallback_interval`, switch to a *more* robust strategy (e.g., Chain -> Splay).
 

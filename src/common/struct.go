@@ -749,6 +749,23 @@ type ConfigurationReplicationOrder struct {
 	OrderChangeWindowSeconds int
 	// SampleEveryN records only every Nth data-path observation. Default 1.
 	SampleEveryN int
+	// NodeLocalObservation lets every node record local observations even
+	// when not the controller. Default false.
+	NodeLocalObservation bool
+	// GossipAggregation merges newer peer mode digests from SWIM gossip into
+	// the controller tracker. Default false.
+	GossipAggregation bool
+	// ScoreDecaySeconds is the interval for decaying stale sample confidence
+	// toward the neutral prior. 0 disables decay.
+	ScoreDecaySeconds int
+	// ScoreDecayFactor is the fraction in (0,1] applied per decay step.
+	ScoreDecayFactor float64
+	// PersistIntervalSeconds persists tracker stats to BoltDB at this interval.
+	// 0 keeps stats in memory only.
+	PersistIntervalSeconds int
+	// SizeBuckets are ascending positive byte thresholds separating payload
+	// size buckets. Empty means one bucket for all sizes.
+	SizeBuckets []int64
 }
 
 // IsAuto reports whether computed order changes may mutate the live order.

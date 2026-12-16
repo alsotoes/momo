@@ -21,6 +21,7 @@ type ModeResult struct {
 	Success   bool  // whether the mode's write/propagation succeeded
 	LatencyNs int64 // observed end-to-end latency (0 = not measured)
 	Bytes     int64 // bytes transferred (0 = not measured)
+	SizeBytes int64 // payload size used for contextual bucket selection
 }
 
 // ModeStats holds exponentially-weighted moving-average statistics for one mode.
@@ -71,6 +72,27 @@ func WithUnmeasuredLatencyPrior(prior float64) TrackerOption {
 	}
 }
 
+// WithSizeBuckets sets ascending payload-size thresholds for contextual
+// ordering. Empty or invalid thresholds leave a single bucket.
+func WithSizeBuckets(thresholds []int64) TrackerOption {
+	return func(t *Tracker) {
+		valid := true
+		var prev int64
+		for _, v := range thresholds {
+			if v <= 0 || v <= prev {
+				valid = false
+				break
+			}
+			prev = v
+		}
+		if !valid {
+			return
+		}
+		t.bucketThresholds = append([]int64(nil), thresholds...)
+		t.bucketStats = make(map[int]map[int]*ModeStats)
+	}
+}
+
 // ewma updates an exponentially weighted moving average with smoothing factor
 // alpha (0 < alpha <= 1). A higher alpha reacts faster to new samples.
 func ewma(old, sample float64, alpha float64) float64 {
@@ -86,6 +108,8 @@ type Tracker struct {
 	alpha                  float64
 	minSamples             int
 	unmeasuredLatencyPrior float64
+	bucketThresholds       []int64
+	bucketStats            map[int]map[int]*ModeStats
 }
 
 // NewTracker builds a tracker over the given modes. modes must be non-empty.
@@ -130,25 +154,44 @@ func (t *Tracker) Observe(mode int, r ModeResult) {
 		t.modes = append(t.modes, mode)
 	}
 
+	applyObservation(s, r, t.alpha, time.Now())
+	if len(t.bucketThresholds) > 0 {
+		b := bucketIndex(r.SizeBytes, t.bucketThresholds)
+		m := t.bucketStats[b]
+		if m == nil {
+			m = make(map[int]*ModeStats)
+			t.bucketStats[b] = m
+		}
+		bs := m[mode]
+		if bs == nil {
+			bs = &ModeStats{Mode: mode}
+			m[mode] = bs
+		}
+		applyObservation(bs, r, t.alpha, time.Now())
+		t.recomputeStatsScores(m)
+	}
+
+	t.recomputeScores()
+}
+
+func applyObservation(s *ModeStats, r ModeResult, alpha float64, now time.Time) {
 	s.Samples++
-	s.LastUpdated = time.Now()
+	s.LastUpdated = now
 
 	successSample := 0.0
 	if r.Success {
 		successSample = 1.0
 	}
-	s.SuccessRate = ewma(s.SuccessRate, successSample, t.alpha)
-	s.ErrorRate = ewma(s.ErrorRate, 1.0-successSample, t.alpha)
+	s.SuccessRate = ewma(s.SuccessRate, successSample, alpha)
+	s.ErrorRate = ewma(s.ErrorRate, 1.0-successSample, alpha)
 
 	if r.LatencyNs > 0 {
-		s.LatencyNs = int64(ewma(float64(s.LatencyNs), float64(r.LatencyNs), t.alpha))
-		// Approximate p99 as mean * 3 (heavy-tailed network latencies), decayed
-		// with the same EWMA alpha so transient spikes recover.
+		s.LatencyNs = int64(ewma(float64(s.LatencyNs), float64(r.LatencyNs), alpha))
 		p99 := s.LatencyNs * 3
 		if s.LatencyP99 == 0 {
 			s.LatencyP99 = p99
 		} else {
-			s.LatencyP99 = int64(ewma(float64(s.LatencyP99), float64(p99), t.alpha))
+			s.LatencyP99 = int64(ewma(float64(s.LatencyP99), float64(p99), alpha))
 		}
 	}
 
@@ -157,10 +200,17 @@ func (t *Tracker) Observe(mode int, r ModeResult) {
 		if r.LatencyNs > 0 {
 			rate = float64(r.Bytes) / (float64(r.LatencyNs) / 1e9)
 		}
-		s.Throughput = ewma(s.Throughput, rate, t.alpha)
+		s.Throughput = ewma(s.Throughput, rate, alpha)
 	}
+}
 
-	t.recomputeScores()
+func bucketIndex(size int64, thresholds []int64) int {
+	for i, threshold := range thresholds {
+		if size < threshold {
+			return i
+		}
+	}
+	return len(thresholds)
 }
 
 // extremes returns the current best latency and throughput across tracked modes.
@@ -181,8 +231,21 @@ func (t *Tracker) extremes() (int64, float64) {
 // recomputeScores refreshes every mode's score so normalization extrema always
 // reflect the current tracked stats rather than a historical min/max.
 func (t *Tracker) recomputeScores() {
-	bestLatency, bestThroughput := t.extremes()
-	for _, s := range t.stats {
+	t.recomputeStatsScores(t.stats)
+}
+
+func (t *Tracker) recomputeStatsScores(stats map[int]*ModeStats) {
+	var bestLatency int64
+	var bestThroughput float64
+	for _, s := range stats {
+		if s.LatencyNs > 0 && (bestLatency == 0 || s.LatencyNs < bestLatency) {
+			bestLatency = s.LatencyNs
+		}
+		if s.Throughput > bestThroughput {
+			bestThroughput = s.Throughput
+		}
+	}
+	for _, s := range stats {
 		s.Score = t.score(s, bestLatency, bestThroughput)
 	}
 }
@@ -225,20 +288,37 @@ func (t *Tracker) score(s *ModeStats, bestLatency int64, bestThroughput float64)
 func (t *Tracker) Order() []int {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	return t.orderForStats(t.stats)
+}
 
+// OrderForSize returns the score order for the payload size bucket. With no
+// configured buckets it falls back to the global order.
+func (t *Tracker) OrderForSize(size int64) []int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.bucketThresholds) == 0 {
+		return t.orderForStats(t.stats)
+	}
+	stats := t.bucketStats[bucketIndex(size, t.bucketThresholds)]
+	if len(stats) == 0 {
+		return t.orderForStats(t.stats)
+	}
+	return t.orderForStats(stats)
+}
+
+func (t *Tracker) orderForStats(stats map[int]*ModeStats) []int {
 	ordered := make([]int, len(t.modes))
 	copy(ordered, t.modes)
 
-	// Only re-rank modes that have been observed enough to be reliable.
 	reliable := make(map[int]bool)
 	for _, m := range t.modes {
-		if s, ok := t.stats[m]; ok && s.Samples >= t.minSamples {
+		if s, ok := stats[m]; ok && s.Samples >= t.minSamples {
 			reliable[m] = true
 		}
 	}
 
 	sort.SliceStable(ordered, func(i, j int) bool {
-		si, sj := t.stats[ordered[i]], t.stats[ordered[j]]
+		si, sj := stats[ordered[i]], stats[ordered[j]]
 		ri, rj := reliable[ordered[i]], reliable[ordered[j]]
 		switch {
 		case ri && !rj:
@@ -250,10 +330,8 @@ func (t *Tracker) Order() []int {
 				return si.Score > sj.Score
 			}
 		}
-		// Neither reliable (or both): preserve config order via stable sort.
 		return false
 	})
-
 	return applyConstraints(ordered)
 }
 
@@ -310,4 +388,115 @@ func applyConstraints(order []int) []int {
 		out = append(out, m)
 	}
 	return append(out, none...)
+}
+
+// Decay reduces sample confidence and moves rates toward neutral so stale
+// metrics cannot starve a mode forever (#1475). factor must be in (0,1].
+func (t *Tracker) Decay(factor float64) {
+	if factor <= 0 || factor > 1 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	decayStatsMap(t.stats, factor)
+	t.recomputeScores()
+	for _, m := range t.bucketStats {
+		decayStatsMap(m, factor)
+		t.recomputeStatsScores(m)
+	}
+}
+
+func decayStatsMap(stats map[int]*ModeStats, factor float64) {
+	for _, s := range stats {
+		if s.Samples == 0 {
+			continue
+		}
+		s.Samples = int(float64(s.Samples) * (1 - factor))
+		if s.Samples < 0 {
+			s.Samples = 0
+		}
+		s.SuccessRate = ewma(s.SuccessRate, 0.5, factor)
+		s.ErrorRate = ewma(s.ErrorRate, 0.5, factor)
+		if s.SuccessRate < 0 {
+			s.SuccessRate = 0
+		}
+		if s.SuccessRate > 1 {
+			s.SuccessRate = 1
+		}
+		if s.ErrorRate < 0 {
+			s.ErrorRate = 0
+		}
+		if s.ErrorRate > 1 {
+			s.ErrorRate = 1
+		}
+	}
+}
+
+// MergeModeDigests merges bounded peer digests into the tracker with
+// sample-weighted averages (#1475). Entries with zero samples are ignored.
+func (t *Tracker) MergeModeDigests(entries []ModeDigest) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, d := range entries {
+		if d.Samples <= 0 {
+			continue
+		}
+		s, ok := t.stats[d.Mode]
+		if !ok {
+			s = &ModeStats{Mode: d.Mode}
+			t.stats[d.Mode] = s
+			t.modes = append(t.modes, d.Mode)
+		}
+		mergeStats(s, d)
+	}
+	t.recomputeScores()
+}
+
+func mergeStats(s *ModeStats, d ModeDigest) {
+	in := ModeStats{
+		Mode: d.Mode, Samples: d.Samples, SuccessRate: d.SuccessRate,
+		ErrorRate: d.ErrorRate, LatencyNs: d.LatencyNs,
+		Throughput: d.Throughput, LastUpdated: time.Now(),
+	}
+	if s.Samples == 0 {
+		*s = in
+		return
+	}
+	total := s.Samples + in.Samples
+	s.SuccessRate = (s.SuccessRate*float64(s.Samples) + in.SuccessRate*float64(in.Samples)) / float64(total)
+	s.ErrorRate = (s.ErrorRate*float64(s.Samples) + in.ErrorRate*float64(in.Samples)) / float64(total)
+	s.LatencyNs = (s.LatencyNs*int64(s.Samples) + in.LatencyNs*int64(in.Samples)) / int64(total)
+	s.Throughput = (s.Throughput*float64(s.Samples) + in.Throughput*float64(in.Samples)) / float64(total)
+	s.LatencyP99 = s.LatencyNs * 3
+	s.Samples = total
+	s.LastUpdated = time.Now()
+}
+
+// Snapshot returns a copy of current stats for persistence.
+func (t *Tracker) Snapshot() []ModeStats {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([]ModeStats, 0, len(t.stats))
+	for _, s := range t.stats {
+		if s.Samples > 0 {
+			out = append(out, *s)
+		}
+	}
+	return out
+}
+
+// Restore replaces stats with a persisted snapshot.
+func (t *Tracker) Restore(stats []ModeStats) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range stats {
+		copyStats := s
+		if cp, ok := t.stats[s.Mode]; ok {
+			*cp = copyStats
+		} else {
+			t.stats[s.Mode] = &copyStats
+			t.modes = append(t.modes, s.Mode)
+		}
+	}
+	t.recomputeScores()
 }

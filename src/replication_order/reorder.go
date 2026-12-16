@@ -215,3 +215,28 @@ func (r *Reorderer) recomputeLocked() {
 		r.order = proposed
 	}
 }
+
+// MergeModeDigests merges peer digest entries into the tracker.
+func (r *Reorderer) MergeModeDigests(entries []ModeDigest) {
+	r.tracker.MergeModeDigests(entries)
+}
+
+// Decay decays stale stats toward neutral.
+func (r *Reorderer) Decay(factor float64) {
+	r.tracker.Decay(factor)
+}
+
+// Snapshot returns tracker stats for persistence.
+func (r *Reorderer) Snapshot() []ModeStats {
+	return r.tracker.Snapshot()
+}
+
+// Restore replaces tracker stats from persisted data.
+func (r *Reorderer) Restore(stats []ModeStats) {
+	r.tracker.Restore(stats)
+}
+
+// OrderForSize returns the score order for a payload size bucket.
+func (r *Reorderer) OrderForSize(size int64) []int {
+	return r.tracker.OrderForSize(size)
+}

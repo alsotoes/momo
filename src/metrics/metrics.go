@@ -4,6 +4,7 @@ package metrics
 import (
 	"context"
 	"log"
+	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -22,6 +23,30 @@ type ControllerElector interface {
 }
 
 var controllerElector atomic.Pointer[controllerElectorBox]
+
+type peerDigestSourceBox struct {
+	fn func() []replication_order.PeerModeDigest
+}
+
+var peerDigestSource atomic.Pointer[peerDigestSourceBox]
+
+// SetPeerDigestSource installs the SWIM-gossip peer digest reader used by the
+// controller when [replication_order] gossip_aggregation is enabled (#1475).
+func SetPeerDigestSource(fn func() []replication_order.PeerModeDigest) {
+	if fn == nil {
+		peerDigestSource.Store(nil)
+		return
+	}
+	peerDigestSource.Store(&peerDigestSourceBox{fn: fn})
+}
+
+func currentPeerDigests() []replication_order.PeerModeDigest {
+	box := peerDigestSource.Load()
+	if box == nil || box.fn == nil {
+		return nil
+	}
+	return box.fn()
+}
 
 type controllerElectorBox struct{ e ControllerElector }
 
@@ -251,24 +276,16 @@ func GetMetrics(ctx context.Context, cfg common.Configuration, serverId int, mod
 	}
 
 	tracker := newReplicationOrderTracker(cfg)
-
-	var adaptive *AdaptiveThresholds
-	if cfg.Adaptive.Enabled {
-		a, aErr := NewAdaptiveThresholds(cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples,
-			cfg.Metrics.MaxThreshold*100, cfg.Metrics.MinThreshold*100,
-			time.Duration(cfg.Adaptive.PersistInterval)*time.Second,
-			dataDirFor(cfg.Daemons, serverId))
-		if aErr != nil {
-			log.Printf("ADAPTIVE: thresholds disabled: %v", common.SanitizeLog(aErr.Error()))
-		} else {
-			adaptive = a
-			setAdaptiveSnapshot(a)
-			defer func() {
-				setAdaptiveSnapshot(nil)
-				_ = a.Close()
-			}()
-			log.Printf("ADAPTIVE: self-tuning thresholds enabled (alpha=%.2f, min_samples=%d)", cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples)
-		}
+	orderStore := openReplicationOrderStore(cfg, serverId, tracker)
+	if orderStore != nil {
+		defer func() { _ = orderStore.Close() }()
+	}
+	adaptive := initAdaptiveThresholds(cfg, serverId)
+	if adaptive != nil {
+		defer func() {
+			setAdaptiveSnapshot(nil)
+			_ = adaptive.Close()
+		}()
 	}
 
 	c := &metricsController{
@@ -289,6 +306,13 @@ func GetMetrics(ctx context.Context, cfg common.Configuration, serverId int, mod
 		currentIndex: resumeMode(replicationOrder, modeStore),
 		start:        time.Now(),
 		tracker:      tracker,
+		peerSeen:     make(map[int32]int64),
+		persistStore: orderStore,
+		persistEvery: time.Duration(cfg.ReplicationOrder.PersistIntervalSeconds) * time.Second,
+		decayEvery:   time.Duration(cfg.ReplicationOrder.ScoreDecaySeconds) * time.Second,
+		decayFactor:  cfg.ReplicationOrder.ScoreDecayFactor,
+		lastDecay:    time.Now(),
+		lastPersist:  time.Now(),
 	}
 	leader := IsControllerNode(serverId)
 	if c.currentIndex >= 0 && c.currentIndex < len(c.order) {
@@ -342,7 +366,8 @@ func newReplicationOrderTracker(cfg common.Configuration) *replication_order.Reo
 	tracker := replication_order.NewReorderer(
 		replication_order.NewTracker(cfg.Global.ReplicationOrder, cfg.ReplicationOrder.Alpha,
 			cfg.ReplicationOrder.MinSamples, weights,
-			replication_order.WithUnmeasuredLatencyPrior(cfg.ReplicationOrder.UnmeasuredLatencyPrior)),
+			replication_order.WithUnmeasuredLatencyPrior(cfg.ReplicationOrder.UnmeasuredLatencyPrior),
+			replication_order.WithSizeBuckets(cfg.ReplicationOrder.SizeBuckets)),
 		time.Duration(cfg.ReplicationOrder.ReevaluateSeconds)*time.Second,
 		replication_order.WithReorderMinScoreDelta(cfg.ReplicationOrder.MinScoreDelta),
 		replication_order.WithReorderMaxChanges(cfg.ReplicationOrder.MaxOrderChanges,
@@ -387,6 +412,59 @@ type metricsController struct {
 	adaptive         *AdaptiveThresholds
 	tracker          *replication_order.Reorderer // nil: static config order (zero behavioral change)
 	shadowOrder      []int                        // warn-mode last proposed order
+	peerSeen         map[int32]int64
+	persistStore     *replication_order.Store
+	persistEvery     time.Duration
+	lastPersist      time.Time
+	decayEvery       time.Duration
+	decayFactor      float64
+	lastDecay        time.Time
+}
+
+// aggregatePeerDigests merges each peer's newest SWIM-gossip mode digest into
+// the tracker and ignores unchanged snapshots (#1475).
+func (c *metricsController) aggregatePeerDigests() {
+	if c.tracker == nil || !c.cfg.ReplicationOrder.GossipAggregation {
+		return
+	}
+	for _, peer := range currentPeerDigests() {
+		if c.peerSeen == nil {
+			c.peerSeen = make(map[int32]int64)
+		}
+		if peer.UpdatedUnixNano <= c.peerSeen[peer.PeerID] {
+			continue
+		}
+		entries := make([]replication_order.ModeDigest, 0, len(peer.Entries))
+		for _, e := range peer.Entries {
+			entries = append(entries, replication_order.ModeDigest(e))
+		}
+		c.tracker.MergeModeDigests(entries)
+		c.peerSeen[peer.PeerID] = peer.UpdatedUnixNano
+	}
+}
+
+func (c *metricsController) applyDecay(now time.Time) {
+	if c.tracker == nil || c.decayEvery <= 0 || c.decayFactor <= 0 {
+		return
+	}
+	if now.Sub(c.lastDecay) < c.decayEvery {
+		return
+	}
+	c.tracker.Decay(c.decayFactor)
+	c.lastDecay = now
+}
+
+func (c *metricsController) maybePersist(now time.Time) {
+	if c.tracker == nil || c.persistStore == nil || c.persistEvery <= 0 {
+		return
+	}
+	if now.Sub(c.lastPersist) < c.persistEvery {
+		return
+	}
+	if err := c.persistStore.Save(c.tracker.Snapshot()); err != nil {
+		log.Printf("ADAPTIVE-ORDER: persist failed: %v", common.SanitizeLog(err.Error()))
+	}
+	c.lastPersist = now
 }
 
 // refreshOrder updates the controller order from the tracker. In warn mode the
@@ -424,10 +502,15 @@ func sameOrder(a, b []int) bool {
 // step evaluates one tick: a metric-driven switch first, then the timeout
 // fallback, both respecting the durability floor.
 func (c *metricsController) step() {
+	// #1475: decay stale confidence, merge gossip digests, then refresh.
+	now := time.Now()
+	c.applyDecay(now)
+	c.aggregatePeerDigests()
 	// #1146: refresh the order from the tracker each tick so the controller
 	// converges to better-performing modes. A nil tracker leaves c.order as
 	// the static config order; warn mode only logs proposals (#1474).
 	c.refreshOrder()
+	c.maybePersist(now)
 	maxPct, minPct := c.thresholds()
 	if idx, changed := checkMetricsAndSwap(c.sm, c.currentIndex, c.order, maxPct, minPct); changed {
 		if shouldSwitchMode(c.minFloor, c.order, idx, c.cfg.Global.ReplicationFactor, c.clusterSize) {
@@ -505,4 +588,43 @@ func (c *metricsController) applyFallback() {
 	}
 	log.Printf("Replication fallback because of timeout")
 	c.switchTo(c.currentIndex - 1)
+}
+
+func openReplicationOrderStore(cfg common.Configuration, serverId int, tracker *replication_order.Reorderer) *replication_order.Store {
+	if tracker == nil || cfg.ReplicationOrder.PersistIntervalSeconds <= 0 {
+		return nil
+	}
+	storePath := filepath.Join(dataDirFor(cfg.Daemons, serverId), "replication_order.db")
+	st, err := replication_order.OpenStore(storePath)
+	if err != nil {
+		log.Printf("ADAPTIVE-ORDER: persistence disabled: %v", common.SanitizeLog(err.Error()))
+		return nil
+	}
+	stats, err := st.Load()
+	if err != nil {
+		log.Printf("ADAPTIVE-ORDER: failed to restore stats: %v", common.SanitizeLog(err.Error()))
+		return st
+	}
+	if len(stats) > 0 {
+		tracker.Restore(stats)
+		log.Printf("ADAPTIVE-ORDER: restored %d persisted mode stat(s)", len(stats))
+	}
+	return st
+}
+
+func initAdaptiveThresholds(cfg common.Configuration, serverId int) *AdaptiveThresholds {
+	if !cfg.Adaptive.Enabled {
+		return nil
+	}
+	a, err := NewAdaptiveThresholds(cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples,
+		cfg.Metrics.MaxThreshold*100, cfg.Metrics.MinThreshold*100,
+		time.Duration(cfg.Adaptive.PersistInterval)*time.Second,
+		dataDirFor(cfg.Daemons, serverId))
+	if err != nil {
+		log.Printf("ADAPTIVE: thresholds disabled: %v", common.SanitizeLog(err.Error()))
+		return nil
+	}
+	setAdaptiveSnapshot(a)
+	log.Printf("ADAPTIVE: self-tuning thresholds enabled (alpha=%.2f, min_samples=%d)", cfg.Adaptive.Alpha, cfg.Adaptive.MinSamples)
+	return a
 }
