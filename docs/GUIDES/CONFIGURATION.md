@@ -342,7 +342,11 @@ challenger must exceed to overtake an incumbent (`0` disables).
 `max_order_changes` (default `3`) per `order_change_window_seconds` (default
 `3600`) bounds accepted order changes (`0` disables the breaker).
 `sample_every_n` (default `1`) records every Nth data-path observation; set to
-`1` for benchmarks.
+`1` for benchmarks. When `size_buckets` is set, server-coordinated uploads use
+`OrderForSize(meta.Size)` to choose `Chain`/`Splay`; client-driven modes are
+unchanged. Promoted top modes switch live under `promotion_policy=promote_top`
+(default); idle-only score decay and the optional canary hook prevent stale
+samples and allow demoted modes to be probed again.
 
 -   **`enabled`** — Boolean, default `false`.
 -   **`reevaluate_seconds`** — Seconds between reordering computations.
@@ -387,6 +391,13 @@ challenger must exceed to overtake an incumbent (`0` disables).
     interval; `0` keeps them in memory only.
 -   **`size_buckets`** — Comma-separated strictly ascending positive byte
     thresholds for contextual `OrderForSize(size)` ranking; empty = one bucket.
+-   **`promotion_policy`** — `promote_top` (default) switches to the newly
+    promoted top mode when the durability floor allows; `follow_active` only
+    realigns the active index when the order changes.
+-   **`canary_interval_seconds`** — Seconds between optional canary probes;
+    `0` disables (default).
+-   **`canary_mode`** — Mode id probed by the canary hook; `-1` disables
+    (default), valid `0..3`.
 
 When active, the tracker exports `momo_replication_mode_score`,
 `momo_replication_mode_samples`, `momo_replication_mode_latency_ns`,

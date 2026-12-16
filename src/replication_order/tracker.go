@@ -393,43 +393,50 @@ func applyConstraints(order []int) []int {
 // Decay reduces sample confidence and moves rates toward neutral so stale
 // metrics cannot starve a mode forever (#1475). factor must be in (0,1].
 func (t *Tracker) Decay(factor float64) {
+	t.DecayIdleAt(factor, 0, time.Now())
+}
+
+// DecayIdleAt decays only modes idle for at least idleFor before now (#1480).
+func (t *Tracker) DecayIdleAt(factor float64, idleFor time.Duration, now time.Time) {
 	if factor <= 0 || factor > 1 {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	decayStatsMap(t.stats, factor)
+	decayStatsMap(t.stats, factor, idleFor, now)
 	t.recomputeScores()
 	for _, m := range t.bucketStats {
-		decayStatsMap(m, factor)
+		decayStatsMap(m, factor, idleFor, now)
 		t.recomputeStatsScores(m)
 	}
 }
 
-func decayStatsMap(stats map[int]*ModeStats, factor float64) {
+func decayStatsMap(stats map[int]*ModeStats, factor float64, idleFor time.Duration, now time.Time) {
 	for _, s := range stats {
-		if s.Samples == 0 {
+		if s.Samples == 0 || (idleFor > 0 && now.Sub(s.LastUpdated) < idleFor) {
 			continue
 		}
-		s.Samples = int(float64(s.Samples) * (1 - factor))
-		if s.Samples < 0 {
-			s.Samples = 0
-		}
-		s.SuccessRate = ewma(s.SuccessRate, 0.5, factor)
-		s.ErrorRate = ewma(s.ErrorRate, 0.5, factor)
-		if s.SuccessRate < 0 {
-			s.SuccessRate = 0
-		}
-		if s.SuccessRate > 1 {
-			s.SuccessRate = 1
-		}
-		if s.ErrorRate < 0 {
-			s.ErrorRate = 0
-		}
-		if s.ErrorRate > 1 {
-			s.ErrorRate = 1
-		}
+		decayOneMode(s, factor)
 	}
+}
+
+func decayOneMode(s *ModeStats, factor float64) {
+	s.Samples = int(float64(s.Samples) * (1 - factor))
+	if s.Samples < 0 {
+		s.Samples = 0
+	}
+	s.SuccessRate = clampUnitInterval(ewma(s.SuccessRate, 0.5, factor))
+	s.ErrorRate = clampUnitInterval(ewma(s.ErrorRate, 0.5, factor))
+}
+
+func clampUnitInterval(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
 }
 
 // MergeModeDigests merges bounded peer digests into the tracker with

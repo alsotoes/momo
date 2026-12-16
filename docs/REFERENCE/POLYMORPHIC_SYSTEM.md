@@ -50,8 +50,12 @@ Momo utilizes a decentralized polymorphic engine. The **metrics/polymorphic cont
 > SWIM load reports and merges each peer's newest snapshot once,
 > `score_decay_seconds` avoids stale-metric starvation, `size_buckets` provides
 > contextual `OrderForSize` ranking, and `persist_interval_seconds` persists
-> stats in BoltDB. Disabled by default: the operator sequence is used verbatim,
-> with only threshold crossings moving the index.
+> stats in BoltDB. Reorder changes follow the active mode: `promote_top`
+> (default) switches to a promoted top mode when durability allows,
+> `follow_active` only realigns; gossip merges per-peer deltas, decay is idle-only,
+> an optional canary probe is off by default, and `size_buckets` route
+> server-coordinated uploads. Disabled by default: the operator sequence is used
+> verbatim, with only threshold crossings moving the index.
     *   **Under high load:** Switch to a *less* robust strategy (e.g., Splay -> Chain).
     *   **Under low load:** After a `fallback_interval`, switch to a *more* robust strategy (e.g., Chain -> Splay).
 

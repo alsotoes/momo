@@ -165,3 +165,15 @@ func LocalDigest() []ModeDigest {
 	}
 	return out
 }
+
+// OrderForSize returns the current dynamic score order for a payload size
+// bucket when a tracker is published (#1480).
+func OrderForSize(size int64) []int {
+	exportMu.RLock()
+	r := exportSnapshot
+	exportMu.RUnlock()
+	if r == nil {
+		return nil
+	}
+	return r.OrderForSize(size)
+}

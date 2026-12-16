@@ -34,6 +34,7 @@ Decision rules (from #1403):
 | Replication order correctness | `replication-order-correctness-v1` | `[replication_order] observation_source` (`control_plane` default, `data_path` opt-in) and `unmeasured_latency_prior` (default 0.5); throughput bytes/sec, decaying p99, dynamic extrema, broadcast failure observation, dynamic downgrade order. |
 | PrimarySplay feedback and guardrails | `primarysplay-feedback-guardrails-v1` | Trusted native-client PrimarySplay end-to-end feedback; `[replication_order] mode` (`off`/`warn`/`auto`), `min_score_delta`, `max_order_changes`, `order_change_window_seconds`, `sample_every_n`; active/rank/component/counter gauges. |
 | Decentralized stigmergy | `swim-stigmergy-replication-order-v1` | `node_local_observation`, bounded SWIM gossip `gossip_aggregation` digest, `score_decay_seconds`/`score_decay_factor`, `size_buckets` contextual ordering, BoltDB `replication_mode_perf` persistence. |
+| Replication-order runtime fixes | `replication-order-runtime-fixes-v1` | Live mode switch on reorder (`promotion_policy`), delta-only gossip merge, idle-only decay with optional canary keys, placement-accurate single-target PrimarySplay feedback, live size-bucket routing. |
 
 ---
 

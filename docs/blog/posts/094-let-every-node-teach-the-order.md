@@ -12,7 +12,7 @@ categories:
   - p2p
 summary: "Controller-only observation blinded adaptive replication order to traffic on other nodes. Bounded SWIM gossip digests, score decay, size buckets, and BoltDB persistence let every node contribute evidence and keep stale metrics from starving a mode."
 artifacts: [{type: spec, path: openspec/changes/swim-stigmergy-replication-order-v1}, {type: adr, path: docs/adr/0142-swim-stigmergy-replication-order-v1.md}, {type: issue, id: "1475"}]
-related: ["093-warn-before-you-rewire"]
+related: ["093-warn-before-you-rewire", "095-when-the-order-changes-change-the-mode"]
 difficulty: "advanced"
 pattern: "stigmergic-aggregation"
 teaches:
