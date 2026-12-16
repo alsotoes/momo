@@ -202,6 +202,15 @@ type Store interface {
 	GetTenantIDByAuthToken(authToken string) (string, error)
 }
 
+// TimestampedStore is an optional Store capability for authoritative write
+// ordering: PutWithTimestamp accepts the handshake-derived write timestamp and
+// ignores stale overwrites whose timestamp is older than the stored modtime.
+// A non-positive timestamp keeps legacy wall-clock behavior. applied is false
+// when the write was ignored as stale.
+type TimestampedStore interface {
+	PutWithTimestamp(name string, hash string, size int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error)
+}
+
 // CASStore implements Content-Addressable Storage with Bbolt metadata.
 // It composes a pluggable BlobStore (for raw blob bytes) with a fixed
 // bbolt metadata layer (for refcounts, tombstones, namespace mappings).
@@ -396,19 +405,63 @@ func (s *CASStore) Put(name string, hash string, size int64, remotePath string, 
 // distributed metadata fields (VectorClock, ShardKey, MetadataReplicas).
 // Used by the metadata RPC handler for quorum writes.
 func (s *CASStore) PutWithMetadata(name string, hash string, size int64, remotePath string, content io.Reader, vectorClock []uint64, shardKey string, metadataReplicas []int32) (err error) {
+	_, err = s.putWithMetadata(name, hash, size, remotePath, content, vectorClock, shardKey, metadataReplicas, 0)
+	return err
+}
+
+// PutWithTimestamp stores an object with an authoritative write timestamp
+// (Unix ns). A stale overwrite (finalTs < stored modtime) is ignored after
+// draining content; finalTs <= 0 keeps legacy Put/PutWithMetadata behavior.
+func (s *CASStore) PutWithTimestamp(name string, hash string, size int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error) {
+	return s.putWithMetadata(name, hash, size, remotePath, content, nil, "", nil, finalTs)
+}
+
+func (s *CASStore) putWithMetadata(name string, hash string, size int64, remotePath string, content io.Reader, vectorClock []uint64, shardKey string, metadataReplicas []int32, writeTs int64) (applied bool, err error) {
 	// 🛡️ Zero-Crash: Recover from any unexpected panics in the storage backend.
 	defer common.RecoverErr("CASStore.PutWithMetadata", &err)
 
 	if common.HasPathTraversalChars(hash) {
-		return fmt.Errorf("hash contains path traversal characters: %w", syscall.EINVAL)
+		return false, fmt.Errorf("hash contains path traversal characters: %w", syscall.EINVAL)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// 1. Check if we already have the blob. Metadata says "exists" for a blob
-	// whose bytes were shed; trusting it would ack a write without storing
-	// anything, so ask the backend when it can tell us.
+	if stale, serr := s.checkStaleWrite(name, writeTs, content); serr != nil || stale {
+		return false, serr
+	}
+	if berr := s.storeBlobIfNeeded(hash, content); berr != nil {
+		return false, berr
+	}
+	if terr := s.db.Update(func(tx *bbolt.Tx) error {
+		return putMetadataRecord(tx, name, hash, size, remotePath, vectorClock, shardKey, metadataReplicas, writeTs)
+	}); terr != nil {
+		return false, terr
+	}
+	s.invalidateCache(name)
+	return true, nil
+}
+
+func (s *CASStore) checkStaleWrite(name string, writeTs int64, content io.Reader) (stale bool, err error) {
+	if writeTs <= 0 {
+		return false, nil
+	}
+	existingTs, exists, merr := s.existingModTime(name)
+	if merr != nil {
+		return false, merr
+	}
+	if !exists || writeTs >= existingTs {
+		return false, nil
+	}
+	if content != nil {
+		if _, derr := io.Copy(io.Discard, content); derr != nil {
+			return false, fmt.Errorf("failed to drain stale content: %w", derr)
+		}
+	}
+	return true, nil
+}
+
+func (s *CASStore) storeBlobIfNeeded(hash string, content io.Reader) error {
 	exists, err := s.hasInternal(hash)
 	if err != nil {
 		return fmt.Errorf("failed to check blob existence: %w", err)
@@ -422,123 +475,140 @@ func (s *CASStore) PutWithMetadata(name string, hash string, size int64, remoteP
 			exists = physical
 		}
 	}
-	if !exists && content != nil {
-		if err := s.blobs.PutBlob(hash, content); err != nil {
-			return err
-		}
-		// R3 durability barrier (fsync-before-ack): cross the configured
-		// barrier before the write is acknowledged. A barrier failure fails
-		// the write — no silent ack below the durability contract (#931).
-		if s.durability != nil {
-			if err := s.durability.Commit(hash); err != nil {
-				return err
-			}
-		}
-	} else if exists && content != nil {
-		// Blob already exists, but we must still drain the content reader.
-		// Callers (e.g., getFile) wrap content in a TeeReader to compute the
-		// hash while streaming. If we skip reading, the TeeReader never reads
-		// from the underlying connection, producing an empty hash and leaving
-		// the payload data unconsumed on the wire.
+	if content == nil {
+		return nil
+	}
+	if exists {
+		// Callers hash while reading; skipping the drain would break TeeReader.
 		if _, err := io.Copy(io.Discard, content); err != nil {
 			return fmt.Errorf("failed to drain content for existing blob: %w", err)
 		}
-	}
-
-	// 2. Update Metadata
-	err = s.db.Update(func(tx *bbolt.Tx) error {
-		ns := tx.Bucket(bucketNamespace)
-		if err := ns.Put([]byte(name), []byte(hash)); err != nil {
-			return fmt.Errorf("metadata error: %w", syscall.EIO)
-		}
-
-		obj := tx.Bucket(bucketObjects)
-		// Update or create object metadata with reference counting.
-		var meta ObjectMeta
-		if existing := obj.Get([]byte(hash)); existing != nil {
-			decoded, err := decodeObjectMeta(existing)
-			if err != nil {
-				return fmt.Errorf("failed to decode existing metadata for hash %s: %w", hash, err)
-			}
-			meta = decoded
-			meta.RefCount++
-			// Increment our vector clock entry if provided
-			if len(vectorClock) > 0 {
-				// Ensure vector clock is at least as large as provided
-				if len(meta.VectorClock) < len(vectorClock) {
-					meta.VectorClock = make([]uint64, len(vectorClock))
-				}
-				for i := range vectorClock {
-					if vectorClock[i] > meta.VectorClock[i] {
-						meta.VectorClock[i] = vectorClock[i]
-					}
-				}
-				// Increment our own entry (local node ID would be known in Phase 3)
-				// For Phase 2, we just preserve the incoming clock
-			}
-		} else {
-			meta = ObjectMeta{
-				Size:             size,
-				RefCount:         1,
-				VectorClock:      vectorClock,
-				ShardKey:         shardKey,
-				MetadataReplicas: metadataReplicas,
-			}
-		}
-		// Preserve distributed fields if not already set
-		if meta.ShardKey == "" && shardKey != "" {
-			meta.ShardKey = shardKey
-		}
-		if len(meta.MetadataReplicas) == 0 && len(metadataReplicas) > 0 {
-			meta.MetadataReplicas = metadataReplicas
-		}
-		if err := obj.Put([]byte(hash), meta.encode()); err != nil {
-			if errors.Is(err, syscall.ENOSPC) {
-				return err
-			}
-			return fmt.Errorf("metadata error: %w", syscall.EIO)
-		}
-
-		// Remove any existing tombstone for this name (resurrection).
-		if err := tx.Bucket(bucketTombstones).Delete([]byte(name)); err != nil {
-			return fmt.Errorf("tombstone delete error: %w", err)
-		}
-
-		// Record modification time as Unix nanoseconds.
-		var mtBuf [8]byte
-		binary.BigEndian.PutUint64(mtBuf[:], uint64(time.Now().UnixNano()))
-		if err := tx.Bucket(bucketModTimes).Put([]byte(name), mtBuf[:]); err != nil {
-			if errors.Is(err, syscall.ENOSPC) {
-				return err
-			}
-			return fmt.Errorf("metadata error: %w", syscall.EIO)
-		}
-
-		// Store RemotePath
-		if len(name) > common.FileInfoLength {
-			return fmt.Errorf("name exceeds maximum length: %w", syscall.ENAMETOOLONG)
-		}
-		if remotePath != "" {
-			normalized, err := common.NormalizeVirtualPath(remotePath)
-			if err != nil {
-				return fmt.Errorf("invalid virtual path %q: %w", remotePath, err)
-			}
-			paths := tx.Bucket(bucketPaths)
-			if err := paths.Put([]byte(name), []byte(normalized)); err != nil {
-				if errors.Is(err, syscall.ENOSPC) {
-					return err
-				}
-				return fmt.Errorf("metadata error: %w", syscall.EIO)
-			}
-		}
 		return nil
-	})
+	}
+	if err := s.blobs.PutBlob(hash, content); err != nil {
+		return err
+	}
+	if s.durability != nil {
+		return s.durability.Commit(hash)
+	}
+	return nil
+}
+
+func putMetadataRecord(tx *bbolt.Tx, name, hash string, size int64, remotePath string, vectorClock []uint64, shardKey string, metadataReplicas []int32, writeTs int64) error {
+	if err := tx.Bucket(bucketNamespace).Put([]byte(name), []byte(hash)); err != nil {
+		return fmt.Errorf("metadata error: %w", syscall.EIO)
+	}
+	meta, err := loadOrCreateObjectMeta(tx, hash, size, vectorClock, shardKey, metadataReplicas)
 	if err != nil {
 		return err
 	}
-	// Invalidate cache for this name since metadata was updated
-	s.invalidateCache(name)
+	if err := putObjectMeta(tx, hash, meta); err != nil {
+		return err
+	}
+	if err := tx.Bucket(bucketTombstones).Delete([]byte(name)); err != nil {
+		return fmt.Errorf("tombstone delete error: %w", err)
+	}
+	if err := putModTime(tx, name, writeTs); err != nil {
+		return err
+	}
+	return putRemotePath(tx, name, remotePath)
+}
+
+func loadOrCreateObjectMeta(tx *bbolt.Tx, hash string, size int64, vectorClock []uint64, shardKey string, metadataReplicas []int32) (ObjectMeta, error) {
+	obj := tx.Bucket(bucketObjects)
+	existing := obj.Get([]byte(hash))
+	if existing == nil {
+		return ObjectMeta{
+			Size:             size,
+			RefCount:         1,
+			VectorClock:      vectorClock,
+			ShardKey:         shardKey,
+			MetadataReplicas: metadataReplicas,
+		}, nil
+	}
+	meta, err := decodeObjectMeta(existing)
+	if err != nil {
+		return ObjectMeta{}, fmt.Errorf("failed to decode existing metadata for hash %s: %w", hash, err)
+	}
+	meta.RefCount++
+	mergeVectorClock(&meta, vectorClock)
+	if meta.ShardKey == "" && shardKey != "" {
+		meta.ShardKey = shardKey
+	}
+	if len(meta.MetadataReplicas) == 0 && len(metadataReplicas) > 0 {
+		meta.MetadataReplicas = metadataReplicas
+	}
+	return meta, nil
+}
+
+func mergeVectorClock(meta *ObjectMeta, vectorClock []uint64) {
+	if len(vectorClock) == 0 {
+		return
+	}
+	if len(meta.VectorClock) < len(vectorClock) {
+		meta.VectorClock = make([]uint64, len(vectorClock))
+	}
+	for i := range vectorClock {
+		if vectorClock[i] > meta.VectorClock[i] {
+			meta.VectorClock[i] = vectorClock[i]
+		}
+	}
+}
+
+func putObjectMeta(tx *bbolt.Tx, hash string, meta ObjectMeta) error {
+	if err := tx.Bucket(bucketObjects).Put([]byte(hash), meta.encode()); err != nil {
+		return metadataStorageError(err)
+	}
 	return nil
+}
+
+func putModTime(tx *bbolt.Tx, name string, writeTs int64) error {
+	modTime := time.Now().UnixNano()
+	if writeTs > 0 {
+		modTime = writeTs
+	}
+	var mtBuf [8]byte
+	binary.BigEndian.PutUint64(mtBuf[:], uint64(modTime))
+	return metadataStorageError(tx.Bucket(bucketModTimes).Put([]byte(name), mtBuf[:]))
+}
+
+func putRemotePath(tx *bbolt.Tx, name, remotePath string) error {
+	if len(name) > common.FileInfoLength {
+		return fmt.Errorf("name exceeds maximum length: %w", syscall.ENAMETOOLONG)
+	}
+	if remotePath == "" {
+		return nil
+	}
+	normalized, err := common.NormalizeVirtualPath(remotePath)
+	if err != nil {
+		return fmt.Errorf("invalid virtual path %q: %w", remotePath, err)
+	}
+	return metadataStorageError(tx.Bucket(bucketPaths).Put([]byte(name), []byte(normalized)))
+}
+
+func metadataStorageError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		return err
+	}
+	return fmt.Errorf("metadata error: %w", syscall.EIO)
+}
+
+// existingModTime returns the stored modification timestamp for name.
+func (s *CASStore) existingModTime(name string) (int64, bool, error) {
+	var ts int64
+	var ok bool
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		mt := tx.Bucket(bucketModTimes).Get([]byte(name))
+		if len(mt) >= 8 {
+			ts = int64(binary.BigEndian.Uint64(mt[:8]))
+			ok = true
+		}
+		return nil
+	})
+	return ts, ok, err
 }
 
 // Get retrieves an object by its human-readable name.
