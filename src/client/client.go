@@ -352,8 +352,9 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 	// #1474: report cluster-wide PrimarySplay outcome from the trusted native
 	// client; the tracker compares it with server-coordinated mode observations.
 	if shouldReportPrimarySplayFeedback(cfg, replicationMode, len(communicators)) {
-		sendPrimarySplayFeedback(cfg, factory, authToken, timestamp, uploadStart,
-			meta.Size, uploaded, len(communicators))
+		sendPrimarySplayFeedback(factory.Dial, cfg, authToken, timestamp, primarySplaySummary{
+			start: uploadStart, size: meta.Size, acked: uploaded, replicas: len(communicators),
+		})
 	}
 	if outcomeErr := uploadOutcome(len(communicators), uploaded); outcomeErr != nil {
 		return outcomeErr
@@ -778,20 +779,27 @@ func shouldReportPrimarySplayFeedback(cfg common.Configuration, replicationMode,
 	return ro.Enabled && ro.ObservationSource == common.ObservationSourceDataPath
 }
 
-func sendPrimarySplayFeedback(cfg common.Configuration, factory *transport.ProtocolFactory, authToken string, timestamp int64, start time.Time, size int64, acked, replicas int) {
-	latency := time.Since(start).Nanoseconds()
+type primarySplaySummary struct {
+	start    time.Time
+	size     int64
+	acked    int
+	replicas int
+}
+
+func sendPrimarySplayFeedback(dial func(string) (transport.Communicator, error), cfg common.Configuration, authToken string, timestamp int64, sum primarySplaySummary) {
+	latency := time.Since(sum.start).Nanoseconds()
 	if latency <= 0 {
 		latency = 1
 	}
 	fb := common.UploadFeedback{
 		Mode:      common.ReplicationPrimarySplay,
-		Success:   acked == replicas,
+		Success:   sum.acked == sum.replicas,
 		LatencyNs: latency,
-		Bytes:     size,
-		Replicas:  replicas,
-		Acked:     acked,
+		Bytes:     sum.size,
+		Replicas:  sum.replicas,
+		Acked:     sum.acked,
 	}
-	sendUploadFeedbackToDaemons(cfg, factory.Dial, authToken, timestamp, fb)
+	sendUploadFeedbackToDaemons(cfg, dial, authToken, timestamp, fb)
 }
 
 // sendUploadFeedbackToDaemons dials each daemon and reports feedback through

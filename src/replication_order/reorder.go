@@ -36,10 +36,10 @@ func WithReorderMinScoreDelta(delta float64) ReordererOption {
 }
 
 // WithReorderMaxChanges caps accepted order changes per window.
-func WithReorderMaxChanges(max int, window time.Duration) ReordererOption {
+func WithReorderMaxChanges(limit int, window time.Duration) ReordererOption {
 	return func(r *Reorderer) {
-		if max >= 0 {
-			r.maxChanges = max
+		if limit >= 0 {
+			r.maxChanges = limit
 		}
 		if window > 0 {
 			r.changeWindow = window
@@ -71,29 +71,7 @@ func (r *Reorderer) Order() []int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.order == nil || r.interval == 0 || time.Since(r.lastReorder) >= r.interval {
-		candidate := r.tracker.Order()
-		if r.order == nil {
-			base := r.tracker.Modes()
-			if equalOrder(candidate, base) {
-				r.order = candidate
-			} else if r.acceptChange() {
-				recordOrderChange()
-				r.order = candidate
-			} else {
-				r.order = base
-			}
-		} else if r.minDelta <= 0 {
-			if !equalOrder(r.order, candidate) && r.acceptChange() {
-				recordOrderChange()
-				r.order = candidate
-			}
-		} else {
-			proposed := r.applyHysteresis(r.order, candidate)
-			if !equalOrder(r.order, proposed) && r.acceptChange() {
-				recordOrderChange()
-				r.order = proposed
-			}
-		}
+		r.recomputeLocked()
 		r.lastReorder = time.Now()
 	}
 	out := make([]int, len(r.order))
@@ -211,4 +189,29 @@ func indexOfMode(order []int, mode int) int {
 		}
 	}
 	return -1
+}
+
+func (r *Reorderer) recomputeLocked() {
+	candidate := r.tracker.Order()
+	if r.order == nil {
+		base := r.tracker.Modes()
+		switch {
+		case equalOrder(candidate, base):
+			r.order = candidate
+		case r.acceptChange():
+			recordOrderChange()
+			r.order = candidate
+		default:
+			r.order = base
+		}
+		return
+	}
+	proposed := candidate
+	if r.minDelta > 0 {
+		proposed = r.applyHysteresis(r.order, candidate)
+	}
+	if !equalOrder(r.order, proposed) && r.acceptChange() {
+		recordOrderChange()
+		r.order = proposed
+	}
 }

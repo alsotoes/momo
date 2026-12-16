@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/alsotoes/momo/src/common"
 	"github.com/alsotoes/momo/src/transport"
@@ -60,3 +61,39 @@ func TestSendUploadFeedbackToDaemons(t *testing.T) {
 		t.Fatalf("feedback not sent to a:1: %+v", comms)
 	}
 }
+
+func TestSendPrimarySplayFeedbackBuildsPayload(t *testing.T) {
+	cfg := common.Configuration{Daemons: []*common.Daemon{{Host: "a:1"}}}
+	c := &fakeFeedbackComm{}
+	dial := func(string) (transport.Communicator, error) { return c, nil }
+	sendPrimarySplayFeedback(dial, cfg, "tok", 99, primarySplaySummary{
+		start: time.Now().Add(-time.Millisecond), size: 42, acked: 2, replicas: 3,
+	})
+	if c.got == nil {
+		t.Fatal("feedback not sent")
+	}
+	fb := *c.got
+	if fb.Mode != common.ReplicationPrimarySplay || fb.Success || fb.Bytes != 42 || fb.Acked != 2 || fb.Replicas != 3 || fb.LatencyNs <= 0 {
+		t.Fatalf("unexpected feedback: %+v", fb)
+	}
+}
+
+func TestSendUploadFeedbackToDaemonsSkipsNonSenderAndLogsError(t *testing.T) {
+	cfg := common.Configuration{Daemons: []*common.Daemon{{Host: "a:1"}, {Host: "b:2"}}}
+	plain := &plainComm{}
+	errc := &fakeFeedbackComm{err: errors.New("denied")}
+	dial := func(addr string) (transport.Communicator, error) {
+		if addr == "a:1" {
+			return plain, nil
+		}
+		return errc, nil
+	}
+	sendUploadFeedbackToDaemons(cfg, dial, "tok", 1, common.UploadFeedback{Mode: common.ReplicationPrimarySplay, Success: true, LatencyNs: 1, Replicas: 1, Acked: 1})
+	if errc.got == nil {
+		t.Fatal("expected attempt to sender")
+	}
+}
+
+type plainComm struct{ transport.Communicator }
+
+func (p *plainComm) Close() error { return nil }

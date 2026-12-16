@@ -1260,20 +1260,11 @@ func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationO
 		SampleEveryN:             1,
 	}
 	enabled, _ := section.Key("enabled").Bool()
-	mode := strings.TrimSpace(section.Key("mode").String())
-	if mode == "observe_only" {
-		mode = ReplicationOrderModeWarn
+	mode, err := parseReplicationOrderMode(section, enabled)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
 	}
-	if mode != "" {
-		switch mode {
-		case ReplicationOrderModeOff, ReplicationOrderModeWarn, ReplicationOrderModeAuto:
-			cfg.Mode = mode
-		default:
-			return ConfigurationReplicationOrder{}, fmt.Errorf("'mode' must be off, warn, or auto, got %q: %w", mode, syscall.EINVAL)
-		}
-	} else if enabled {
-		cfg.Mode = ReplicationOrderModeAuto
-	}
+	cfg.Mode = mode
 	cfg.Enabled = cfg.Mode != ReplicationOrderModeOff
 	if !cfg.Enabled {
 		return cfg, nil
@@ -1341,7 +1332,30 @@ func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationO
 		return ConfigurationReplicationOrder{}, fmt.Errorf("'unmeasured_latency_prior' must be in [0,1], got %v: %w", prior, syscall.EINVAL)
 	}
 	cfg.UnmeasuredLatencyPrior = prior
+	return parseReplicationOrderGuardrails(section, cfg)
+}
 
+func parseReplicationOrderMode(section *ini.Section, enabled bool) (string, error) {
+	mode := strings.TrimSpace(section.Key("mode").String())
+	if mode == "observe_only" {
+		mode = ReplicationOrderModeWarn
+	}
+	if mode == "" {
+		if enabled {
+			return ReplicationOrderModeAuto, nil
+		}
+		return ReplicationOrderModeOff, nil
+	}
+	switch mode {
+	case ReplicationOrderModeOff, ReplicationOrderModeWarn, ReplicationOrderModeAuto:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("'mode' must be off, warn, or auto, got %q: %w", mode, syscall.EINVAL)
+	}
+}
+
+func parseReplicationOrderGuardrails(section *ini.Section, cfg ConfigurationReplicationOrder) (ConfigurationReplicationOrder, error) {
+	var err error
 	cfg.MinScoreDelta, err = optionalFloat(section, "min_score_delta", cfg.MinScoreDelta)
 	if err != nil {
 		return ConfigurationReplicationOrder{}, err
