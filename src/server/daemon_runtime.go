@@ -878,25 +878,7 @@ func (j *replicationJob) splay(placement []*common.Node) bool {
 // finalize applies the forwarding-failure and write-quorum gates, then records
 // success metrics.
 func (j *replicationJob) finalize(uploadStart time.Time) (ok bool) {
-	defer func() {
-		if j == nil || j.rt == nil {
-			return
-		}
-		var latencyNs int64
-		if !uploadStart.IsZero() {
-			latencyNs = time.Since(uploadStart).Nanoseconds()
-			if latencyNs < 0 {
-				latencyNs = 0
-			}
-		}
-		var bytes int64
-		if !j.canDedup {
-			bytes = j.meta.Size
-		}
-		if j.comm == nil || !j.comm.IsPeer() {
-			j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: ok, LatencyNs: latencyNs, Bytes: bytes, SizeBytes: bytes})
-		}
-	}()
+	defer j.recordFinalObservation(uploadStart, &ok)
 	if j.tracker.failedNow() {
 		log.Printf("AUDIT: Upload from %s stored locally but replication forwarding failed", j.remoteAddr)
 		j.rt.metrics.IncErrors()
@@ -924,6 +906,29 @@ func (j *replicationJob) finalize(uploadStart time.Time) (ok bool) {
 		j.rt.metrics.RecordRequestLatency("upload", time.Since(uploadStart))
 	}
 	return true
+}
+
+// recordFinalObservation records one primary-upload data-path sample when the
+// job succeeded or failed. Peer hops are skipped (#1483).
+func (j *replicationJob) recordFinalObservation(uploadStart time.Time, ok *bool) {
+	if j == nil || j.rt == nil || ok == nil {
+		return
+	}
+	if j.comm != nil && j.comm.IsPeer() {
+		return
+	}
+	var latencyNs int64
+	if !uploadStart.IsZero() {
+		latencyNs = time.Since(uploadStart).Nanoseconds()
+		if latencyNs < 0 {
+			latencyNs = 0
+		}
+	}
+	var bytes int64
+	if !j.canDedup {
+		bytes = j.meta.Size
+	}
+	j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: *ok, LatencyNs: latencyNs, Bytes: bytes, SizeBytes: bytes})
 }
 
 // forwardTracker coordinates forwarding goroutines, their durable ACKs, and a
