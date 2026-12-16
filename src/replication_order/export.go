@@ -46,3 +46,32 @@ func Scores() (scores []ModeScore, ok bool) {
 	}
 	return scores, true
 }
+
+// ObserveDataPath records one completed data-path upload into the published
+// controller tracker. It is a no-op when no tracker is published.
+func ObserveDataPath(mode int, result ModeResult) {
+	exportMu.RLock()
+	r := exportSnapshot
+	exportMu.RUnlock()
+	if r == nil {
+		return
+	}
+	r.Observe(mode, result)
+}
+
+// ActiveOrder returns the current dynamic mode order when a tracker is
+// published. The returned slice is a copy; ok is false when ordering is
+// unavailable.
+func ActiveOrder() (order []int, ok bool) {
+	exportMu.RLock()
+	r := exportSnapshot
+	exportMu.RUnlock()
+	if r == nil {
+		return nil, false
+	}
+	order = r.Order()
+	if len(order) == 0 {
+		return nil, false
+	}
+	return order, true
+}

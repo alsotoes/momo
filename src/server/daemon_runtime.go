@@ -17,6 +17,7 @@ import (
 	momocrypto "github.com/alsotoes/momo/src/crypto"
 	"github.com/alsotoes/momo/src/metrics"
 	"github.com/alsotoes/momo/src/p2p"
+	"github.com/alsotoes/momo/src/replication_order"
 	"github.com/alsotoes/momo/src/storage"
 	"github.com/alsotoes/momo/src/transport"
 )
@@ -46,6 +47,8 @@ type daemonRuntime struct {
 	concurrency AdaptiveConcurrencyController
 	cmap        *common.ClusterMap
 
+	orderObserver dataPathObserver
+
 	handlersWG sync.WaitGroup
 	closeOnce  sync.Once
 }
@@ -58,11 +61,12 @@ func newDaemonRuntime(ctx context.Context, cfg common.Configuration, serverId in
 		return nil, fmt.Errorf("server id out of range")
 	}
 	rt := &daemonRuntime{
-		cfg:      cfg,
-		state:    state,
-		serverId: serverId,
-		daemons:  daemons,
-		factory:  transport.NewProtocolFactory(cfg),
+		cfg:           cfg,
+		state:         state,
+		serverId:      serverId,
+		daemons:       daemons,
+		factory:       transport.NewProtocolFactory(cfg),
+		orderObserver: replicationOrderDataPathObserver{},
 	}
 	if err := rt.openStorage(ctx); err != nil {
 		rt.Close()
@@ -564,12 +568,18 @@ func (rt *daemonRuntime) resolveMode(comm transport.Communicator, replicationMod
 // downgradeExternalMode walks the configured order to the next server-side
 // mode when an external client cannot drive client-side replication.
 func (rt *daemonRuntime) downgradeExternalMode(replicationMode int) int {
+	order := rt.cfg.Global.ReplicationOrder
+	if rt.cfg.ReplicationOrder.Enabled {
+		if dynamic, ok := replication_order.ActiveOrder(); ok {
+			order = dynamic
+		}
+	}
 	for _, csm := range rt.cfg.Global.ClientSideReplicationModes {
 		if replicationMode != csm {
 			continue
 		}
 		originalMode := replicationMode
-		replicationMode = downgradeToServerSideMode(replicationMode, rt.cfg.Global.ReplicationOrder, rt.cfg.Global.ClientSideReplicationModes)
+		replicationMode = downgradeToServerSideMode(replicationMode, order, rt.cfg.Global.ClientSideReplicationModes)
 		log.Printf("AUDIT: External client detected — downgraded replication mode %d → %d (per-transaction, global state unchanged)", originalMode, replicationMode)
 		break
 	}
@@ -815,7 +825,24 @@ func (j *replicationJob) splay(placement []*common.Node) bool {
 
 // finalize applies the forwarding-failure and write-quorum gates, then records
 // success metrics.
-func (j *replicationJob) finalize(uploadStart time.Time) bool {
+func (j *replicationJob) finalize(uploadStart time.Time) (ok bool) {
+	defer func() {
+		if j == nil || j.rt == nil {
+			return
+		}
+		var latencyNs int64
+		if !uploadStart.IsZero() {
+			latencyNs = time.Since(uploadStart).Nanoseconds()
+			if latencyNs < 0 {
+				latencyNs = 0
+			}
+		}
+		var bytes int64
+		if !j.canDedup {
+			bytes = j.meta.Size
+		}
+		j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: ok, LatencyNs: latencyNs, Bytes: bytes})
+	}()
 	if j.tracker.failedNow() {
 		log.Printf("AUDIT: Upload from %s stored locally but replication forwarding failed", j.remoteAddr)
 		j.rt.metrics.IncErrors()

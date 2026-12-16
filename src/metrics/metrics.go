@@ -338,7 +338,8 @@ func newReplicationOrderTracker(cfg common.Configuration) *replication_order.Reo
 	}
 	tracker := replication_order.NewReorderer(
 		replication_order.NewTracker(cfg.Global.ReplicationOrder, cfg.ReplicationOrder.Alpha,
-			cfg.ReplicationOrder.MinSamples, weights),
+			cfg.ReplicationOrder.MinSamples, weights,
+			replication_order.WithUnmeasuredLatencyPrior(cfg.ReplicationOrder.UnmeasuredLatencyPrior)),
 		time.Duration(cfg.ReplicationOrder.ReevaluateSeconds)*time.Second,
 	)
 	// Publish for the Prometheus scrape (#1146): per-mode score and samples.
@@ -352,7 +353,7 @@ func newReplicationOrderTracker(cfg common.Configuration) *replication_order.Reo
 func announceReplicationMode(cfg common.Configuration, c *metricsController, modeStore ModeStore, serverId int) {
 	if IsControllerNode(serverId) {
 		persistMode(c.order, c.currentIndex, modeStore)
-		pushNewReplicationMode(cfg, c.authToken, c.order[c.currentIndex])
+		_, _ = pushNewReplicationMode(cfg, c.authToken, c.order[c.currentIndex])
 	} else {
 		log.Printf("Coordination: node %d is not the metrics-controller lease holder; standing by", serverId)
 	}
@@ -425,10 +426,13 @@ func (c *metricsController) switchTo(idx int) {
 	// propagation timeout), so its duration is the mode's real propagation
 	// latency — the signal the scorer ranks on (#1146).
 	started := time.Now()
-	pushNewReplicationMode(c.cfg, c.authToken, mode)
-	// The controller selected this mode, so it is treated as viable; the
-	// tracker re-ranks modes by observed success and latency.
-	c.observeMode(mode, true, time.Since(started))
+	_, failed := pushNewReplicationMode(c.cfg, c.authToken, mode)
+	if failed > 0 {
+		log.Printf("ADAPTIVE-ORDER: mode %d broadcast had %d failed peer(s)", mode, failed)
+	}
+	// A failed peer propagation is recorded as a failure so success/error
+	// signals reflect partial as well as total broadcast failure.
+	c.observeMode(mode, failed == 0, time.Since(started))
 	c.start = time.Now()
 }
 

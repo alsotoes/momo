@@ -15,7 +15,7 @@ artifacts:
   - {type: spec, path: openspec/changes/s3-quic-timeouts-v1}
   - {type: adr, path: docs/adr/0131-s3-quic-timeouts-v1.md}
   - {type: issue, id: "1436"}
-related: ["089-native-deadlines-that-respect-progress", "086-gossip-needs-its-own-timeouts"]
+related: ["089-native-deadlines-that-respect-progress", "086-gossip-needs-its-own-timeouts", "091-measuring-replication-order-in-the-right-units"]
 difficulty: "intermediate"
 pattern: "bounded-configurable-deadline"
 teaches:

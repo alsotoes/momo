@@ -1243,14 +1243,16 @@ func hasServerSideFanout(order []int) bool {
 // is used verbatim (zero behavioral change).
 func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationOrder, error) {
 	cfg := ConfigurationReplicationOrder{
-		Enabled:           false,
-		ReevaluateSeconds: 600, // 10 minutes
-		Alpha:             0.2,
-		MinSamples:        30,
-		SuccessWeight:     0.4,
-		LatencyWeight:     0.3,
-		ThroughputWeight:  0.2,
-		ErrorWeight:       0.1,
+		Enabled:                false,
+		ReevaluateSeconds:      600, // 10 minutes
+		Alpha:                  0.2,
+		MinSamples:             30,
+		SuccessWeight:          0.4,
+		LatencyWeight:          0.3,
+		ThroughputWeight:       0.2,
+		ErrorWeight:            0.1,
+		ObservationSource:      ObservationSourceControlPlane,
+		UnmeasuredLatencyPrior: 0.5,
 	}
 	cfg.Enabled, _ = section.Key("enabled").Bool()
 	if !cfg.Enabled {
@@ -1304,6 +1306,21 @@ func loadReplicationOrderConfig(section *ini.Section) (ConfigurationReplicationO
 		return ConfigurationReplicationOrder{}, fmt.Errorf("replication_order weights must sum to 1, got %v: %w",
 			[]float64{cfg.SuccessWeight, cfg.LatencyWeight, cfg.ThroughputWeight, cfg.ErrorWeight}, syscall.EINVAL)
 	}
+	if source := strings.TrimSpace(section.Key("observation_source").String()); source != "" {
+		if source != ObservationSourceControlPlane && source != ObservationSourceDataPath {
+			return ConfigurationReplicationOrder{}, fmt.Errorf("'observation_source' must be %q or %q, got %q: %w",
+				ObservationSourceControlPlane, ObservationSourceDataPath, source, syscall.EINVAL)
+		}
+		cfg.ObservationSource = source
+	}
+	prior, err := optionalFloat(section, "unmeasured_latency_prior", cfg.UnmeasuredLatencyPrior)
+	if err != nil {
+		return ConfigurationReplicationOrder{}, err
+	}
+	if prior < 0 || prior > 1 {
+		return ConfigurationReplicationOrder{}, fmt.Errorf("'unmeasured_latency_prior' must be in [0,1], got %v: %w", prior, syscall.EINVAL)
+	}
+	cfg.UnmeasuredLatencyPrior = prior
 	return cfg, nil
 }
 

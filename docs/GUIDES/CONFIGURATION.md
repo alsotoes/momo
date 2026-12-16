@@ -310,21 +310,28 @@ Exported as `momo_adaptive_max_threshold`, `momo_adaptive_min_threshold` and
 ### [replication_order] (optional, #1146)
 
 Self-tuning replication-mode ordering, disabled by default. When enabled, the
-polymorphic metrics controller observes each mode's broadcast success rate via
-an exponentially-weighted moving average and re-ranks the replication-mode
-sequence so better-performing modes are tried first — implementing the
-**Stigmergy** principle (local evidence produces global order) without a central
-coordinator. The score combines the observed success rate with the measured
-broadcast latency (the mode-change push is synchronous — it waits for peer
-ACKs — so its duration is the mode's real propagation latency); the throughput
-weight is wired but unmeasured, because the broadcast payload is
-metadata-sized and says nothing about a mode's data-path cost. A stability
-window (default 10 minutes) prevents thrashing, and
-`ReplicationNone` is never placed before `ReplicationChain`/`ReplicationSplay`,
-so durability is never silently sacrificed. The durability floor
+polymorphic metrics controller observes each mode's broadcast success rate and
+measured propagation latency via an exponentially-weighted moving average and
+re-ranks the replication-mode sequence so better-performing modes are tried
+first — implementing the **Stigmergy** principle (local evidence produces global
+order) without a central coordinator. Broadcast failures (including partial
+failure) are recorded as failed observations. Throughput uses bytes/second;
+p99 decays via EWMA with `alpha`; the best latency/throughput extrema are
+recomputed dynamically across tracked modes. `ReplicationNone` is never placed
+before any replicated mode (including `ReplicationPrimarySplay`), so durability
+is never silently sacrificed. The durability floor
 (`[global] minimum_durability_factor`) still applies to every move. With
 `enabled=false` (the default), the static `[global] replication_order` is used
 verbatim — zero behavioural change.
+
+`observation_source` selects what feeds the tracker. `control_plane` (default
+when enabled) observes only synchronous mode-switch broadcasts. `data_path`
+additionally observes completed controller-local uploads for the
+server-coordinated modes `Chain` and `Splay` (success, latency, bytes).
+`PrimarySplay` and `ReplicationNone` are excluded from the comparable
+data-path latency signal; cross-node observation and trusted `PrimarySplay`
+end-to-end feedback are tracked in #1475 and #1474. With `data_path`, the
+limitation to the controller node is intentional for this change.
 
 -   **`enabled`** — Boolean, default `false`.
 -   **`reevaluate_seconds`** — Seconds between reordering computations.
@@ -340,6 +347,13 @@ verbatim — zero behavioural change.
     Default `0.2`.
 -   **`error_weight`** — Weight of the error-rate component (0..1).
     Default `0.1`. The four weights must sum to `1`.
+-   **`observation_source`** — `control_plane` (default) or `data_path`.
+    `data_path` records completed controller-local `Chain`/`Splay` uploads with
+    mode, success, latency, and bytes; invalid values fail loading with
+    `EINVAL`.
+-   **`unmeasured_latency_prior`** — Neutral latency score (0..1) used before a
+    mode has latency samples. Default `0.5`; values outside `[0,1]` fail
+    loading with `EINVAL`.
 
 When enabled, the tracker's state is exported as
 `momo_replication_mode_score{mode}` and `momo_replication_mode_samples{mode}`;

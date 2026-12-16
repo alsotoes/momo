@@ -31,6 +31,7 @@ Decision rules (from #1403):
 | Housekeeping | `housekeeping-cadence-v1` | Audit prune = retention/2 (10m–24h); multipart reap = TTL/2 (1m–10m). |
 | Native protocol deadlines | `native-control-timeouts-v1` | `[server] native_control_timeout` / `native_operation_timeout` for `momo-tcp`/`momo-quic`; native copy uses progress-aware `idle_timeout` instead of the `5 s + 1 s/MB` heuristic. |
 | S3 and QUIC accept deadlines | `s3-quic-timeouts-v1` | `[s3] read_header_timeout` (10 s default, 1–60 s) for `s3-tcp`/`s3-quic` HTTP headers; `[server] quic_accept_timeout` (30 s default, 1–300 s) for QUIC listener connection and stream acceptance. |
+| Replication order correctness | `replication-order-correctness-v1` | `[replication_order] observation_source` (`control_plane` default, `data_path` opt-in) and `unmeasured_latency_prior` (default 0.5); throughput bytes/sec, decaying p99, dynamic extrema, broadcast failure observation, dynamic downgrade order. |
 
 ---
 

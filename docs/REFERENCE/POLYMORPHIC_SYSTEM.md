@@ -33,12 +33,16 @@ Momo utilizes a decentralized polymorphic engine. The **metrics/polymorphic cont
 > adaptive disabled (default) the static behaviour described above is unchanged.
 
 > **Dynamic replication order** (#1146, `[replication_order] enabled=true`) ranks
-> the mode sequence by each mode's observed broadcast success rate and reshapes
-> it once per stability window (default 10 min), while `ReplicationNone` is kept
-> behind the replicated modes and the durability floor still applies. The score
-> uses the observed success rate plus the measured broadcast latency; only the
-> throughput weight is unmeasured (the broadcast payload is metadata-sized).
-> Disabled by default: the operator
+> the mode sequence by the observed success rate, latency, throughput
+> (bytes/second), and error rate, reshaping it once per stability window
+> (default 10 min). Failed (including partial) broadcasts record failure, p99
+> decays via EWMA with `alpha`, the best latency/throughput extrema are
+> recomputed dynamically, and `ReplicationNone` is always kept last after every
+> replicated mode (`Chain`, `Splay`, `PrimarySplay`). The durability floor still
+> applies. With `observation_source = data_path` (opt-in; default
+> `control_plane`), controller-local completed `Chain`/`Splay` uploads also feed
+> the tracker; `PrimarySplay`/`ReplicationNone` are excluded from comparable
+> data-path latency (#1474/#1475 follow-ups). Disabled by default: the operator
 > sequence is then used verbatim, with only threshold crossings moving the index.
     *   **Under high load:** Switch to a *less* robust strategy (e.g., Splay -> Chain).
     *   **Under low load:** After a `fallback_interval`, switch to a *more* robust strategy (e.g., Chain -> Splay).
