@@ -5,7 +5,7 @@ go 1.26.2
 require (
 	github.com/alsotoes/momo/src/common v0.0.0-20260604213252-d8e9e90c2b38
 	github.com/shirou/gopsutil/v3 v3.24.5
-	go.etcd.io/bbolt v1.5.0
+	go.etcd.io/bbolt v1.5.1
 	go.uber.org/goleak v1.3.0
 )
 
