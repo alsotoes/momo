@@ -98,7 +98,7 @@ func getMetadata(r io.Reader) (metadata common.FileMetadata, err error) {
 }
 
 // getFile reads a file from a network connection and saves it to the storage store.
-func getFile(comm transport.Communicator, store storage.Store, fileName string, expectedHash string, fileSize int64, remotePath string) error {
+func getFile(comm transport.Communicator, store storage.Store, fileName, expectedHash string, fileSize int64, remotePath string) error {
 	_, err := getFileWithTimestamp(comm, store, fileName, expectedHash, fileSize, remotePath, 0)
 	return err
 }
@@ -112,7 +112,7 @@ func putWithTimestamp(store storage.Store, fileName, expectedHash string, fileSi
 	return true, store.Put(fileName, expectedHash, fileSize, remotePath, content)
 }
 
-func getFileWithTimestamp(comm transport.Communicator, store storage.Store, fileName string, expectedHash string, fileSize int64, remotePath string, finalTs int64) (applied bool, err error) {
+func getFileWithTimestamp(comm transport.Communicator, store storage.Store, fileName, expectedHash string, fileSize int64, remotePath string, finalTs int64) (applied bool, err error) {
 	// 🛡️ Zero-Crash: Recover from any unexpected panics in the storage backend or hash calculation.
 	defer common.RecoverErr("getFile", &err)
 
@@ -181,9 +181,8 @@ func getFileWithTimestamp(comm transport.Communicator, store storage.Store, file
 	// Distributed metadata write (R6 v2, #1142): the record must reach a quorum
 	// of its replica set. Reporting failure lets the client retry; the local
 	// copy stays, and the next write is idempotent.
-	if perr := publishMetadataToQuorum(fileName, hash, fileSize, remotePath); perr != nil {
-		err = fmt.Errorf("metadata replication failed for %s: %w", fileName, syscall.EIO)
-		return false, err
+	if err = publishMetadataToQuorum(fileName, hash, fileSize, remotePath); err != nil {
+		return false, fmt.Errorf("metadata replication failed for %s: %w", fileName, syscall.EIO)
 	}
 
 	log.Printf("=> Expected Hash: %s", common.SanitizeLog(expectedHash))

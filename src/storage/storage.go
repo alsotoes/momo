@@ -208,7 +208,7 @@ type Store interface {
 // A non-positive timestamp keeps legacy wall-clock behavior. applied is false
 // when the write was ignored as stale.
 type TimestampedStore interface {
-	PutWithTimestamp(name string, hash string, size int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error)
+	PutWithTimestamp(name, hash string, size int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error)
 }
 
 // CASStore implements Content-Addressable Storage with Bbolt metadata.
@@ -404,41 +404,58 @@ func (s *CASStore) Put(name string, hash string, size int64, remotePath string, 
 // PutWithMetadata is the internal implementation that accepts optional
 // distributed metadata fields (VectorClock, ShardKey, MetadataReplicas).
 // Used by the metadata RPC handler for quorum writes.
-func (s *CASStore) PutWithMetadata(name string, hash string, size int64, remotePath string, content io.Reader, vectorClock []uint64, shardKey string, metadataReplicas []int32) (err error) {
-	_, err = s.putWithMetadata(name, hash, size, remotePath, content, vectorClock, shardKey, metadataReplicas, 0)
+func (s *CASStore) PutWithMetadata(name, hash string, size int64, remotePath string, content io.Reader, vectorClock []uint64, shardKey string, metadataReplicas []int32) (err error) {
+	_, err = s.putWithMetadata(putRequest{
+		name: name, hash: hash, size: size, remotePath: remotePath, content: content,
+		vectorClock: vectorClock, shardKey: shardKey, metadataReplicas: metadataReplicas,
+	})
 	return err
 }
 
 // PutWithTimestamp stores an object with an authoritative write timestamp
 // (Unix ns). A stale overwrite (finalTs < stored modtime) is ignored after
 // draining content; finalTs <= 0 keeps legacy Put/PutWithMetadata behavior.
-func (s *CASStore) PutWithTimestamp(name string, hash string, size int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error) {
-	return s.putWithMetadata(name, hash, size, remotePath, content, nil, "", nil, finalTs)
+func (s *CASStore) PutWithTimestamp(name, hash string, size int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error) {
+	return s.putWithMetadata(putRequest{
+		name: name, hash: hash, size: size, remotePath: remotePath, content: content, writeTs: finalTs,
+	})
 }
 
-func (s *CASStore) putWithMetadata(name string, hash string, size int64, remotePath string, content io.Reader, vectorClock []uint64, shardKey string, metadataReplicas []int32, writeTs int64) (applied bool, err error) {
+type putRequest struct {
+	name             string
+	hash             string
+	size             int64
+	remotePath       string
+	content          io.Reader
+	vectorClock      []uint64
+	shardKey         string
+	metadataReplicas []int32
+	writeTs          int64
+}
+
+func (s *CASStore) putWithMetadata(req putRequest) (applied bool, err error) {
 	// 🛡️ Zero-Crash: Recover from any unexpected panics in the storage backend.
 	defer common.RecoverErr("CASStore.PutWithMetadata", &err)
 
-	if common.HasPathTraversalChars(hash) {
+	if common.HasPathTraversalChars(req.hash) {
 		return false, fmt.Errorf("hash contains path traversal characters: %w", syscall.EINVAL)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if stale, serr := s.checkStaleWrite(name, writeTs, content); serr != nil || stale {
+	if stale, serr := s.checkStaleWrite(req.name, req.writeTs, req.content); serr != nil || stale {
 		return false, serr
 	}
-	if berr := s.storeBlobIfNeeded(hash, content); berr != nil {
+	if berr := s.storeBlobIfNeeded(req.hash, req.content); berr != nil {
 		return false, berr
 	}
 	if terr := s.db.Update(func(tx *bbolt.Tx) error {
-		return putMetadataRecord(tx, name, hash, size, remotePath, vectorClock, shardKey, metadataReplicas, writeTs)
+		return putMetadataRecord(tx, req)
 	}); terr != nil {
 		return false, terr
 	}
-	s.invalidateCache(name)
+	s.invalidateCache(req.name)
 	return true, nil
 }
 
@@ -494,24 +511,24 @@ func (s *CASStore) storeBlobIfNeeded(hash string, content io.Reader) error {
 	return nil
 }
 
-func putMetadataRecord(tx *bbolt.Tx, name, hash string, size int64, remotePath string, vectorClock []uint64, shardKey string, metadataReplicas []int32, writeTs int64) error {
-	if err := tx.Bucket(bucketNamespace).Put([]byte(name), []byte(hash)); err != nil {
+func putMetadataRecord(tx *bbolt.Tx, req putRequest) error {
+	if err := tx.Bucket(bucketNamespace).Put([]byte(req.name), []byte(req.hash)); err != nil {
 		return fmt.Errorf("metadata error: %w", syscall.EIO)
 	}
-	meta, err := loadOrCreateObjectMeta(tx, hash, size, vectorClock, shardKey, metadataReplicas)
+	meta, err := loadOrCreateObjectMeta(tx, req.hash, req.size, req.vectorClock, req.shardKey, req.metadataReplicas)
 	if err != nil {
 		return err
 	}
-	if err := putObjectMeta(tx, hash, meta); err != nil {
+	if err := putObjectMeta(tx, req.hash, meta); err != nil {
 		return err
 	}
-	if err := tx.Bucket(bucketTombstones).Delete([]byte(name)); err != nil {
+	if err := tx.Bucket(bucketTombstones).Delete([]byte(req.name)); err != nil {
 		return fmt.Errorf("tombstone delete error: %w", err)
 	}
-	if err := putModTime(tx, name, writeTs); err != nil {
+	if err := putModTime(tx, req.name, req.writeTs); err != nil {
 		return err
 	}
-	return putRemotePath(tx, name, remotePath)
+	return putRemotePath(tx, req.name, req.remotePath)
 }
 
 func loadOrCreateObjectMeta(tx *bbolt.Tx, hash string, size int64, vectorClock []uint64, shardKey string, metadataReplicas []int32) (ObjectMeta, error) {
