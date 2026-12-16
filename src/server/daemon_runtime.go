@@ -691,7 +691,7 @@ func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, rem
 func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) bool {
 	remoteAddr, fileName, storageKey := req.remoteAddr, req.fileName, req.storageKey
 	meta, mode, finalTs := req.meta, req.mode, req.finalTs
-	mode = rt.contextualMode(mode, meta.Size)
+	mode = rt.ingestMode(comm, mode, meta.Size)
 	canDedup, ok := rt.announceMetadataStatus(comm, remoteAddr, meta, storageKey)
 	if !ok {
 		return false
@@ -741,6 +741,16 @@ func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) 
 		return false
 	}
 	return job.finalize(req.uploadStart)
+}
+
+// ingestMode applies contextual size routing only to primary uploads. Peer
+// forwards keep the mode negotiated by the primary so secondary Chain hops
+// cannot flip to Splay and silently drop replicas (#1483).
+func (rt *daemonRuntime) ingestMode(comm transport.Communicator, mode int, size int64) int {
+	if comm == nil || comm.IsPeer() {
+		return mode
+	}
+	return rt.contextualMode(mode, size)
 }
 
 // contextualMode applies configured size buckets to server-coordinated
@@ -868,23 +878,7 @@ func (j *replicationJob) splay(placement []*common.Node) bool {
 // finalize applies the forwarding-failure and write-quorum gates, then records
 // success metrics.
 func (j *replicationJob) finalize(uploadStart time.Time) (ok bool) {
-	defer func() {
-		if j == nil || j.rt == nil {
-			return
-		}
-		var latencyNs int64
-		if !uploadStart.IsZero() {
-			latencyNs = time.Since(uploadStart).Nanoseconds()
-			if latencyNs < 0 {
-				latencyNs = 0
-			}
-		}
-		var bytes int64
-		if !j.canDedup {
-			bytes = j.meta.Size
-		}
-		j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: ok, LatencyNs: latencyNs, Bytes: bytes, SizeBytes: bytes})
-	}()
+	defer j.recordFinalObservation(uploadStart, &ok)
 	if j.tracker.failedNow() {
 		log.Printf("AUDIT: Upload from %s stored locally but replication forwarding failed", j.remoteAddr)
 		j.rt.metrics.IncErrors()
@@ -912,6 +906,29 @@ func (j *replicationJob) finalize(uploadStart time.Time) (ok bool) {
 		j.rt.metrics.RecordRequestLatency("upload", time.Since(uploadStart))
 	}
 	return true
+}
+
+// recordFinalObservation records one primary-upload data-path sample when the
+// job succeeded or failed. Peer hops are skipped (#1483).
+func (j *replicationJob) recordFinalObservation(uploadStart time.Time, ok *bool) {
+	if j == nil || j.rt == nil || ok == nil {
+		return
+	}
+	if j.comm != nil && j.comm.IsPeer() {
+		return
+	}
+	var latencyNs int64
+	if !uploadStart.IsZero() {
+		latencyNs = time.Since(uploadStart).Nanoseconds()
+		if latencyNs < 0 {
+			latencyNs = 0
+		}
+	}
+	var bytes int64
+	if !j.canDedup {
+		bytes = j.meta.Size
+	}
+	j.rt.observeDataPath(j.mode, replication_order.ModeResult{Success: *ok, LatencyNs: latencyNs, Bytes: bytes, SizeBytes: bytes})
 }
 
 // forwardTracker coordinates forwarding goroutines, their durable ACKs, and a
