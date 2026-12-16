@@ -9,7 +9,7 @@ replace github.com/alsotoes/momo/src/crypto => ../crypto
 require (
 	github.com/alsotoes/momo/src/common v0.0.0-00010101000000-000000000000
 	github.com/alsotoes/momo/src/crypto v0.0.0-00010101000000-000000000000
-	go.etcd.io/bbolt v1.5.0
+	go.etcd.io/bbolt v1.5.1
 	go.uber.org/goleak v1.3.0
 	golang.org/x/sys v0.51.0
 )
