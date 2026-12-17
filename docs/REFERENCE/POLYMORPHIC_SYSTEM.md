@@ -32,6 +32,11 @@ Momo utilizes a decentralized polymorphic engine. The **metrics/polymorphic cont
 > `<data_dir>/adaptive.db` and are exported as `momo_adaptive_*` gauges. With
 > adaptive disabled (default) the static behaviour described above is unchanged.
 
+> **Dynamic replication order at a glance:** see
+> [REPLICATION_ORDER](REPLICATION_ORDER.md) for the progressive overview,
+> behavior table, caveats and deep links. With `enabled=false` (default) the
+> static sequence is used verbatim.
+>
 > **Dynamic replication order** (#1146/#1474, `[replication_order] mode=warn|auto`)
 > ranks the mode sequence by observed success rate, latency, throughput
 > (bytes/second), and error rate, reshaping once per stability window (default
@@ -56,7 +61,9 @@ Momo utilizes a decentralized polymorphic engine. The **metrics/polymorphic cont
 > an optional canary probe is off by default, and `size_buckets` route
 > primary server-coordinated uploads (peer forwards keep their negotiated mode
 > and do not record data-path samples). Non-controller nodes record local
-> PrimarySplay feedback when `node_local_observation=true`. Known limitation: client-driven `PrimarySplay`
+> PrimarySplay feedback when `node_local_observation=true`; with
+> `node_local_observation=false` that feedback is dropped on non-controllers by
+> design (documented in the reference). Known limitation: client-driven `PrimarySplay`
 > negotiates mode before payload size is known, so size buckets do not affect it
 > (tracked in #1482). Disabled by default: the operator sequence is used
 > verbatim, with only threshold crossings moving the index.

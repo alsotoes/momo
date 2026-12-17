@@ -54,6 +54,7 @@ The handshake is initiated by the client and is used to authenticate the connect
         -   `'D'`: **ModeDelete** - Request specific file deletion.
         -   `'G'`: **ModeGet** - Request file payload retrieval (Download).
         -   `'O'`: **ModeOPRFEval** - Request a threshold-OPRF evaluation of a blinded dedup tag (confidential dedup).
+        -   `'F'`: **ModeReplicationFeedback** - Trusted native-client upload feedback for adaptive replication order (control request; see below).
 3.  **Validation**: The server validates the AuthToken using constant-time comparison.
 4.  **Negotiation**: 
     - If it's a new client connection, the server selects the mode based on polymorphic metrics.
@@ -202,13 +203,42 @@ Response `200 OK` body carries the same evaluation wire layout as the native mod
 
 The CAS/dedup key remains `H(plaintext)`, so identical blobs deduplicate cluster-wide.
 
+### Trusted Upload Feedback (ModeReplicationFeedback)
+
+`'F'` is a native-only control request (momo-tcp / momo-quic) carrying a
+bounded JSON `UploadFeedback` body after the normal handshake:
+
+```json
+{"mode":3,"success":true,"latency_ns":123456,"bytes":4096,"replicas":3,"acked":3}
+```
+
+- Authentication and timestamp freshness use the same handshake path as other
+  native modes; malformed payloads, wrong mode ids, non-positive latency,
+  `acked > replicas`, or `success != (acked == replicas)` are rejected with
+  `EINVAL`/`EBADMSG` and never recorded.
+- The client sends feedback for `PrimarySplay` uploads only when
+  `[replication_order] enabled=true`, `observation_source=data_path`, and after
+  dialing only its initial target daemon (not every daemon).
+- A controller records it under `data_path`; a non-controller records it
+  locally only when `node_local_observation=true` (then gossiped to the
+  controller via `MsgLoad` digests). With `node_local_observation=false`, such
+  feedback is ignored without error. External S3 clients cannot send it.
+- See [REPLICATION_ORDER](REPLICATION_ORDER.md) and the `MsgLoad` digest format
+  in [P2P](P2P.md#load-summary-r11).
+
 ### Payload
 
 The file payload is streamed until EOF. The server reads exactly the number of bytes specified in the `fileSize` metadata field.
 
 ### Limits
 
-- **MaxFileSize:** 1 GB (`1024 * 1024 * 1024` bytes). The server rejects oversized/negative `fileSize` values (checked at `server.go:462`), logs an audit line, and closes the connection. The failure maps to `EBADMSG` for POSIX compliance when surfaced as an error, but is not transmitted as a wire error — the client sees the connection close.
+- **MaxFileSize:** configurable `[storage] max_object_size` (default 1 GiB,
+  valid 1 byte to 5 TiB). S3 single PUT and multipart part ceilings stay at
+  5 GiB (larger objects require multipart). The server rejects
+  oversized/negative `fileSize` values, logs an audit line, and closes the
+  connection; the failure maps to `EBADMSG` (or S3 `EntityTooLarge`) when
+  surfaced as an error. Legacy clients keep a 1 GiB pre-check. See
+  [CONFIGURATION](../GUIDES/CONFIGURATION.md#storage) for the per-surface table.
 - **MaxPathLength:** 4096 bytes. Virtual paths exceeding this limit are rejected with `EBADMSG` in `DecodeFileMetadataList`.
 - **FileInfoLength:** 64 bytes. Hash and name fields exceeding this length are rejected with `EBADMSG` in `DecodeFileMetadataList`.
 - **Fixed-length padding:** Wire fields padded via `common.PadString` (auth tokens, timestamps, hashes, names) must never exceed their fixed byte width. `PadString` **panics** on overlong input instead of silently truncating (recovered at caller boundaries per Rule 37), so an overlong value that slips past validation surfaces as a `syscall.EIO` failure rather than corrupting the stream.

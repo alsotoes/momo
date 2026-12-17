@@ -64,6 +64,7 @@ Momo is engineered around two foundational philosophies that govern all subsyste
 | [COMPATIBILITY](REFERENCE/COMPATIBILITY.md) | Go version, platform compatibility, dependencies |
 | [CONTRACT_TESTING](GUIDES/CONTRACT_TESTING.md) | TCP wire protocol contract testing strategy |
 | [POLYMORPHIC_SYSTEM](REFERENCE/POLYMORPHIC_SYSTEM.md) | Dynamic replication mode switching and polymorphic engine |
+| [REPLICATION_ORDER](REFERENCE/REPLICATION_ORDER.md) | Progressive guide to adaptive replication-order learning, gossip, decay, size buckets, limits |
 | [AI_FLYING_SOLO](AI_FLYING_SOLO.md) | Autonomous development workflow for AI agents (bugs and features) |
 | [HARNESS_MANIFEST](../openspec/ai-workflow.yaml) | Harness & Plugin Manifest — authoritative surface for agents/plugins |
 | [EXTERNAL_CLIENT_REPLICATION](GUIDES/EXTERNAL_CLIENT_REPLICATION.md) | External S3 client replication mode downgrade handling |
@@ -87,7 +88,7 @@ Momo is engineered around two foundational philosophies that govern all subsyste
 - **Stigmergic Rebalancing (R11)**: each node sheds its coldest blobs to a replica peer above a disk high-water mark, migrates on join, streams pushes with an optional bandwidth cap, and ranks targets by gossip-reported peer load — no coordinator.
 - **Multi-Tenancy & Audit (R8)**: per-tenant key hierarchies (HKDF + AES-GCM wrapped KEKs, primitives tested; per-tenant key selection not yet wired into the write path), default-deny ACLs enforced in the S3 gateway, and a SHA-256 hash-chained audit log bounded by `[audit] retention_days`.
 - **Secrets & Rotation (R9)**: pluggable `env`/`file` providers behind a `SecretProvider` seam, a versioned local key registry, and rotation with a grace period, AUDIT entries, SIGHUP and `POST /reload-secrets`.
-- **Adaptive Control Plane**: self-tuning metrics thresholds, RTT-derived pheromone constants and metadata RPC timeouts, a per-node self-sizing replication buffer pool, homeostatic connection admission, and gossip load summaries.
+- **Adaptive Control Plane**: self-tuning metrics thresholds, learned replication-mode ordering with SWIM gossip aggregation and size buckets ([REPLICATION_ORDER](REFERENCE/REPLICATION_ORDER.md)), RTT-derived pheromone constants and metadata RPC timeouts, a per-node self-sizing replication buffer pool, homeostatic connection admission, and gossip load summaries.
 - **Distributed Coordination (#1144)**: the metrics controller is elected by lease (no fixed node 0), any node propagates a replication-mode change it applied, ordering uses the payload's logical clock with a 10-minute skew bound, and each node persists the mode it observed so a restart or takeover resumes it.
 - **Operational Surface**: authenticated `/metrics`, `/health`, `/health/detailed` and `/reload-secrets` (`[metrics] admin_token`), configurable handshake/metadata/connection deadlines, and a `/health/detailed` `learned_state` block showing election status, resumed mode and persistence.
 - **FUSE Filesystem (momofs)**: POSIX access to the CAS store via `momo -imp fs` (go-fuse/v2).

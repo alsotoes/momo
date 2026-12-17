@@ -15,7 +15,7 @@ The authoritative surface for how agents, plugins and automation operate in this
 - **Rule 25**: Workspace vendoring parity — `go work vendor` must produce no diff
 - **Rules 49, 51, 52**: Issue/PR assignment and labeling (assignee: alsotoes, labels: bug|enhancement + automation)
 - **Rule 72**: Issue Ownership Gate — assign the issue to alsotoes and validate labels BEFORE starting work
-- **Rules 51-57**: PR workflow (assign, label, comment, update, merge, close, return) — applies to both bug fixes and features
+- **Rules 51-57**: PR workflow (assign, label, comment, update, merge, close, return) — applies to both bug fixes and features, including external/fork PRs; Rule 55 fork exception uses fork-safe checks + manual maintainer approval (Gemini is skipped on forks) and Rule 61 merges master without force-push
 - **Rule 58**: Pre-push branch validation
 - **Rule 59**: No-assumption doubt protocol (AIFS)
 - **Rule 60**: This document is the authoritative workflow guide
@@ -31,7 +31,7 @@ The authoritative surface for how agents, plugins and automation operate in this
 - **Rule 70**: Steering rule → reviewer script sync — update `ai_reviewer.py` when adding rules that affect PR review/labeling/commenting/merge
 - **Rule 71**: Master CI gate before new work — wait for all master CI workflows to finish and pass before creating a new branch
 - **Rule 72**: Issue Ownership Gate — assign the issue to `alsotoes`, ensure `bug`/`enhancement` + `automation` labels, before starting any work
-- **Rule 73**: Spec-First Implementation Mandate — every new feature / spec-driven change MUST author an OpenSpec change (`openspec/changes/<id>/`) linked to a GitHub issue BEFORE implementation; the PR MUST include the spec and `Resolves #ISSUE_ID`. Bug fixes are exempt from a formal spec but still need a tracking issue
+- **Rule 73**: Spec-First Implementation Mandate — every new feature / spec-driven change MUST author an OpenSpec change (`openspec/changes/<id>/`) linked to a GitHub issue BEFORE implementation; the PR MUST include the spec and `Resolves #ISSUE_ID`. Trivial internal bug fixes are exempt from a formal spec but still need a tracking issue; external/fork PRs also require issue + `Resolves #N`
 - **Rule 74**: Seam-Over-Plugins — adaptive/mutating behavior (degraded-read, self-heal/rebuild, R4 momofs FS semantics) MUST be a compile-time Go interface seam (constructor/functional-option injection + compiled-in registry, selected by declarative policy); external dynamic plugins forbidden in the data path (read-only policy feeds only); fast paths concrete/zero-indirect; core trust invariants stay in the auditable core. See `docs/momofs/PLUGIN_ARCHITECTURE.md`
 - **Rule 75**: No Networked pprof on Unauthenticated Listeners — profiling via file-based `go test -cpuprofile/-memprofile` flags only; no `net/http/pprof` listener on the unauthenticated data path (RCE-class surface); future admin endpoint = loopback/Unix socket only, boot-enabled, TLS if it leaves loopback
 - **Rule 76**: Blog Post Per Ratified Change — every ratified feature/enhancement OpenSpec change MUST ship a Hugo-format post in `docs/blog/posts/` (same PR or immediately-following) with date=anchor issue/PR `createdAt` (or earliest code/plan commit), implemented-state grounding (no `docs/momofs/` design presented as shipped), ⚡ Bolt/🛡 Sentinel tags where relevant, plus `artifacts`/`related` front matter. `no-blog` justification exempts internal-only changes. Reviewer enforces (Rule 70)

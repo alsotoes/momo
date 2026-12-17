@@ -4,10 +4,34 @@ Momo is developed with a focus on high-performance, security, and architectural 
 
 ## Development Workflow
 
-1.  **Spec First**: All significant changes must start with an **OpenSpec** proposal in `openspec/changes/`.
-2.  **Issue Linkage**: Every spec must be linked to a mirrored GitHub Issue to maintain traceability.
+1.  **Spec First**: Significant features and architectural changes start with an **OpenSpec** proposal in `openspec/changes/`. Trivial internal bug fixes may skip the formal spec, but every PR still needs a tracking GitHub issue (Rule 73).
+2.  **Issue Linkage**: Every PR — including trivial bug fixes and fork PRs — needs a tracking GitHub Issue and a `Resolves #N` (or `Fixes #N`) line in the PR body (Rules 11/73).
 3.  **Feature Branching**: Work is performed in dedicated branches named `feature/<issue-number>-<description>`.
 4.  **⚡ Bolt & 🛡️ Sentinel**: Code must adhere to the performance (Bolt) and security (Sentinel) patterns defined in `openspec/config.yaml` (the single source of truth for all steering rules, per Rule 39). Cumulative learnings are recorded in `.jules/bolt.md` and `.jules/sentinel.md`.
+
+## PR Checklist (start here)
+
+Every PR, including external/fork PRs, must satisfy this short list. Details and
+edge cases live in [`openspec/config.yaml`](../../openspec/config.yaml); this
+checklist is a summary, not a second rulebook (Rule 39).
+
+1.  **Tracking issue + link** — open/reuse an issue and put `Resolves #N` in the PR body (Rules 11/73). Trivial bug fixes still need an issue; formal OpenSpec/ADR/blog apply to features and architectural changes (Rules 73/76/77).
+2.  **Tests** — every behavioral change or non-trivial logic change includes a test that fails without the change (Rules 5/95).
+3.  **Docs** — update `docs/` and `README.md` when behavior, constants, protocol enums, or configuration change (Rule 27).
+4.  **PR body** — include Problem, Fix, **Testing**, **Changelog**, and **Reviewer status** sections plus `Resolves #N` (Rule 54); the PR template has these fields.
+5.  **Labels + assignee** — maintainers apply the category label (`bug`/`enhancement`, plus severity/triage as applicable) and assignee before merge; external contributors cannot set repository labels (Rules 49/51/52/72).
+6.  **Fork PRs** — see [Fork Pull Requests](#fork-pull-requests): a maintainer completes missing issue/body/label fields, manually approves, and merges without force-pushing your branch.
+
+<details>
+<summary>Where each rule is enforced (expand for detail)</summary>
+
+- Issue/PR traceability and merge gates: Rules 11, 13, 20, 54, 55, 73.
+- Bug PR assignment/labels: Rules 49, 51, 52, 72.
+- Tests, lint, docs sync: Rules 5, 27, 95.
+- Spec/ADR/blog scope: Rules 73, 76, 77, 78.
+- Fork sync and contributor branch protection: Rules 55, 61.
+
+</details>
 
 ## Automated Code Review & Merge
 
@@ -30,13 +54,13 @@ Once these conditions are met, the AI Reviewer is authorized to perform an **aut
 
 External contributors submit Pull Requests from forks. GitHub does **not** expose repository secrets (such as `GEMINI_API_KEY`) to workflows triggered by fork PRs. The project therefore handles fork PRs differently:
 
-- The Gemini AI Reviewer step **skips with a notice** when the secret is unavailable; it does not fail the PR and does not review the change.
-- A maintainer reviews the PR manually, approves the pending workflow runs, and performs the merge. Automated merge is not used.
+- The Gemini AI Reviewer step **skips with a notice** when the secret is unavailable; it does not fail the PR and does not review the change. Because the reviewer is skipped, auto-trace does not create a tracking issue for a fork PR.
+- The contributor must still give the PR a tracking issue + `Resolves #N`, tests, and docs updates. A maintainer reviews manually, creates/reuses the tracking issue if missing, applies the `bug`/`enhancement` label and assignee, fills any missing PR body sections from the PR checklist, approves the pending workflow runs, and performs the merge. Automated merge is not used.
+- Fork PRs still run the normal code, test, lint, and E2E checks after maintainer approval. Required checks for fork PRs are fork-safe code checks, not secret-backed jobs; all must pass plus an explicit manual maintainer approval before merge (Rule 55).
 - Maintainers may sync the PR branch with `master` by merging `master` into it (no rebase, no force-push). Contributor branches are never force-pushed; the contributor's commits and authorship are preserved.
 - Do not work around missing secrets with `pull_request_target` plus a checkout or execution of fork code; that exposes secrets to untrusted code.
-- Fork PRs still run the normal code, test, lint, and E2E checks after maintainer approval. Required checks for fork PRs are fork-safe code checks, not secret-backed jobs.
 
-As a contributor, you do not need to fix a skipped or failed secret-backed check. Push your change to the PR branch and wait for maintainer review; if you need to sync with `master`, merge it normally and do not force-push.
+As a contributor, you do not need to fix a skipped or failed secret-backed check. Push your change to the PR branch and wait for maintainer review; if you need to sync with `master`, merge it normally and do not force-push. The PR checklist above applies to you too: issue/link, tests, docs, and complete PR body.
 
 ### AI-to-AI Loop & Circuit Breaker
 Automated maintenance agents (e.g., **@google-labs-jules**) can automatically fix issues identified by the Reviewer. To prevent infinite loops, a **3-push circuit breaker** is enforced. If an agent fails to resolve all issues within 3 attempts, the loop is locked, and manual intervention by **@alsotoes** is required.
