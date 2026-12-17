@@ -28,6 +28,7 @@ related:
 - 018-adaptive-scaling-peer-quality
 - 020-r2-degraded-read-self-heal
 - 032-r5-metrics-phases-2-4
+- 097-why-not-two-phase-commit
 ---
 Metadata in momo does not live in one database. Each node owns a slice — a
 *shard* — of the key space, so no single machine has the whole picture. That

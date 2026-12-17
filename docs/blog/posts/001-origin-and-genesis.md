@@ -11,6 +11,7 @@ artifacts:
 related:
   - 002-replication-strategies-polymorphic
   - 004-cas-content-addressable-store
+  - 097-why-not-two-phase-commit
 ---
 
 momo did not begin its life as an enterprise-grade distributed storage system.
