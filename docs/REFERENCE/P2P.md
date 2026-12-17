@@ -271,17 +271,30 @@ Requests carry a correlation ID and are bounded by an adaptive timeout (see
 
 ## Load Summary (R11)
 
-`MsgLoad` piggybacks on gossip with a fixed 20-byte payload:
+`MsgLoad` piggybacks on gossip whose base payload is 20 bytes:
 
 ```
 [1B disk used %] [3B reserved] [4B in-flight requests] [4B replication queue] [8B sample timestamp]
 ```
 
-Each node stores the latest report per peer and exposes it to the rebalance
-decision (`PeerLoad`), the `/metrics` exporter (`momo_peer_disk_used_percent`,
-`momo_peer_inflight_requests`) and the gossip-driven shed-target ranking. Reports
-older than the sender's heartbeat are simply replaced; there is no reconciliation
-because the signal is advisory.
+When `[replication_order] gossip_aggregation=true` and the node has learned
+stats, the payload appends a bounded mode-digest section (max 8 entries, 37
+bytes each):
+
+```
+[1B entry count (0..8)] [entry: 1B mode | 8B latency_ns | 8B throughput |
+8B success_rate | 8B error_rate | 4B samples]
+```
+
+The base form stays 20 bytes for old nodes and empty digests. Decoders reject
+oversized counts or length mismatches with `EBADMSG`; encoders truncate to 8
+entries. Each node stores the latest report per peer and exposes it to the
+rebalance decision (`PeerLoad`), the `/metrics` exporter
+(`momo_peer_disk_used_percent`, `momo_peer_inflight_requests`), the
+gossip-driven shed-target ranking, and the metrics controller's replication-order
+aggregation (which merges only per-peer sample deltas since the last snapshot).
+Reports older than the sender's heartbeat are simply replaced; there is no
+reconciliation because the signal is advisory.
 
 ## Future Work
 

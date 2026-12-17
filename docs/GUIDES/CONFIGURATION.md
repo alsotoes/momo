@@ -309,6 +309,10 @@ Exported as `momo_adaptive_max_threshold`, `momo_adaptive_min_threshold` and
 
 ### [replication_order] (optional, #1146)
 
+> Progressive guide: [REPLICATION_ORDER reference](../REFERENCE/REPLICATION_ORDER.md)
+> for the overview, behavior map, caveats and deep links; the complete key list
+> and validation rules are below.
+
 Self-tuning replication-mode ordering, disabled by default. When enabled, the
 polymorphic metrics controller observes each mode's broadcast success rate and
 measured propagation latency via an exponentially-weighted moving average and
@@ -335,7 +339,12 @@ additionally observes completed controller-local uploads for the
 server-coordinated modes `Chain` and `Splay` (success, latency, bytes), plus
 trusted native-client `PrimarySplay` end-to-end feedback (latency, bytes,
 acked/replicas). External S3 clients cannot inject feedback. `ReplicationNone`
-is excluded; cross-node observation is tracked in #1475.
+is excluded. With `node_local_observation=true` every node records local
+observations and `gossip_aggregation=true` forwards bounded per-mode digests to
+the controller. The client sends PrimarySplay feedback only to its initial
+target daemon; when the controller is elected elsewhere, a non-controller node
+records it locally only if `node_local_observation=true` (otherwise it is
+ignored without error — see [REPLICATION_ORDER caveats](../REFERENCE/REPLICATION_ORDER.md#boundaries-and-caveats)).
 
 Guardrails: `min_score_delta` (default `0.05`) is the hysteresis margin a
 challenger must exceed to overtake an incumbent (`0` disables).
