@@ -63,6 +63,10 @@ type VolumeBlobStore struct {
 	blobs         *bbolt.DB
 
 	volumeIDCounter uint32
+
+	// maxNeedlePayload lets tests exercise the uint32 header cap without
+	// allocating multi-gigabyte payloads; 0 means MaxNeedlePayload.
+	maxNeedlePayload int64
 }
 
 // NewVolumeBlobStore creates a VolumeBlobStore rooted at baseDir. Needle
@@ -284,6 +288,14 @@ func needlePayloadLimit(volumeSize int64) int64 {
 	return min(volumeSize, MaxNeedlePayload)
 }
 
+// payloadLimit applies needlePayloadLimit plus the test seam override.
+func (vbs *VolumeBlobStore) payloadLimit() int64 {
+	if vbs.maxNeedlePayload > 0 && vbs.maxNeedlePayload < MaxNeedlePayload {
+		return min(vbs.volumeSize, vbs.maxNeedlePayload)
+	}
+	return needlePayloadLimit(vbs.volumeSize)
+}
+
 // needleCRC computes the CRC32C over the full needle frame
 // (Magic || Length || Hash || Flags || Payload), matching readNeedle.
 func needleCRC(hashBytes [32]byte, payload []byte) uint32 {
@@ -361,7 +373,7 @@ func (vbs *VolumeBlobStore) PutBlob(hash string, content io.Reader) (err error) 
 		return err
 	}
 
-	payload, err := readVerifiedPayload(hashBytes, content, needlePayloadLimit(vbs.volumeSize))
+	payload, err := readVerifiedPayload(hashBytes, content, vbs.payloadLimit())
 	if err != nil {
 		return err
 	}

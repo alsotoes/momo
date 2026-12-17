@@ -591,7 +591,8 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
         | S3 multipart part | `min(max_object_size, 5 GiB)` | Oversized parts are refused, never truncated. |
         | S3 assembled object | `max_object_size` | Checked before hashing or storing. |
         | Raw / S3 blob store | `max_object_size` | Backend rejects above the limit; raw also guards its int64 offset. |
-        | Volume / adaptive packaging | `max_object_size` | `volume_size`/`adaptive_threshold` choose layout, not the object cap. |
+        | Volume backend | `min(max_object_size, 4 GiB - 1)` | Needle header length is a `uint32`; the 46-byte frame and 8-byte alignment mean the effective cap can be slightly lower. Larger blobs are refused with `ENOSPC`. |
+        | Adaptive packaging | `max_object_size` | Blobs `<= adaptive_threshold` go to volume storage (same needle cap); larger blobs go to local files and use `max_object_size`. |
         | Client pre-check | `max_object_size` | Only for clients running this version; older clients still cap at 1 GiB. |
         | FUSE (`momofs`) | `max_object_size` | Streams through `<data>/fuse-spool`; bounded memory. Programmatic users keep the 1 GiB default unless they set `momofs.WithMaxObjectSize`. |
 

@@ -153,6 +153,49 @@ func TestNeedlePayloadLimit(t *testing.T) {
 	}
 }
 
+func TestValidateNeedlePayloadLength(t *testing.T) {
+	if err := validateNeedlePayloadLength(int64(MaxNeedlePayload)); err != nil {
+		t.Fatalf("MaxNeedlePayload must be accepted: %v", err)
+	}
+	if err := validateNeedlePayloadLength(int64(MaxNeedlePayload) + 1); !errors.Is(err, syscall.EFBIG) {
+		t.Fatalf("expected EFBIG above uint32 cap, got %v", err)
+	}
+}
+
+func TestVolumeBlobStore_PutBlobEnforcesNeedlePayloadLimit(t *testing.T) {
+	vbs, cleanup := newTestVolumeStore(t)
+	defer cleanup()
+
+	small := []byte("small object")
+	if err := vbs.PutBlob(contentHash(small), bytes.NewReader(small)); err != nil {
+		t.Fatalf("put small: %v", err)
+	}
+	vbs.mu.RLock()
+	activeID := vbs.activeVolume.volumeID
+	vbs.mu.RUnlock()
+
+	// Lower the header cap so the test exercises the real PutBlob wiring
+	// without allocating >4 GiB. If PutBlob reverts to vbs.volumeSize, this
+	// oversized payload is accepted and the test fails.
+	vbs.mu.Lock()
+	vbs.maxNeedlePayload = 64
+	vbs.mu.Unlock()
+	big := bytes.Repeat([]byte("x"), 128)
+	if err := vbs.PutBlob(contentHash(big), bytes.NewReader(big)); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("put over needle cap: expected ENOSPC, got %v", err)
+	}
+
+	vbs.mu.RLock()
+	gotID, sealed := vbs.activeVolume.volumeID, len(vbs.sealedVolumes)
+	vbs.mu.RUnlock()
+	if gotID != activeID || sealed != 0 {
+		t.Fatalf("over-cap payload changed active volume: active %d (want %d), sealed %d", gotID, activeID, sealed)
+	}
+	if err := vbs.DeleteBlob(contentHash(small)); err != nil {
+		t.Fatalf("delete from active volume after refusal: %v", err)
+	}
+}
+
 func TestVolumeBlobStore_PutBlobWriteFailure(t *testing.T) {
 	vbs, cleanup := newTestVolumeStore(t)
 	defer cleanup()

@@ -68,14 +68,21 @@ func alignTo8(n int) int {
 	return (n + NeedleAlignment - 1) &^ (NeedleAlignment - 1)
 }
 
+// validateNeedlePayloadLength rejects lengths the uint32 needle header cannot
+// describe; a truncated header would leave a needle whose CRC can never verify.
+func validateNeedlePayloadLength(payloadLen int64) error {
+	if payloadLen > int64(MaxNeedlePayload) {
+		return fmt.Errorf("needle payload of %d bytes exceeds %d: %w", payloadLen, int64(MaxNeedlePayload), syscall.EFBIG)
+	}
+	return nil
+}
+
 // writeNeedle writes a needle to the volume file at the current position
 // Returns the number of bytes written (including padding)
 func writeNeedle(file *os.File, hash [32]byte, payload []byte, flags NeedleFlags) (int64, error) {
 	payloadLen := len(payload)
-	if int64(payloadLen) > MaxNeedlePayload {
-		// A wider length would be truncated in the header, leaving a needle
-		// whose CRC can never verify.
-		return 0, fmt.Errorf("needle payload of %d bytes exceeds %d: %w", payloadLen, int64(MaxNeedlePayload), syscall.EFBIG)
+	if err := validateNeedlePayloadLength(int64(payloadLen)); err != nil {
+		return 0, err
 	}
 	alignedPayloadLen := alignTo8(payloadLen)
 	padding := alignedPayloadLen - payloadLen
