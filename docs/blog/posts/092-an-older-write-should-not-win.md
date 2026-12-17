@@ -12,7 +12,7 @@ categories:
   - storage
 summary: "Mixed replication modes can deliver an older write after a newer one. Recording the stored modtime and ignoring stale handshake timestamps stops a delayed upload from silently replacing newer object metadata."
 artifacts: [{type: spec, path: openspec/changes/finalts-overwrite-ordering-v1}, {type: adr, path: docs/adr/0140-finalts-overwrite-ordering-v1.md}, {type: issue, id: "1473"}]
-related: ["091-measuring-replication-order-in-the-right-units", "075-dynamic-replication-order", "093-warn-before-you-rewire"]
+related: ["091-measuring-replication-order-in-the-right-units", "075-dynamic-replication-order", "093-warn-before-you-rewire", "097-why-not-two-phase-commit"]
 difficulty: "intermediate"
 pattern: "authoritative-timestamp-lww"
 teaches:
