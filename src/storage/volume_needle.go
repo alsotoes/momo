@@ -2,7 +2,10 @@ package storage
 
 import (
 	"encoding/binary"
+	"fmt"
+	"math"
 	"os"
+	"syscall"
 )
 
 // Needle constants
@@ -17,6 +20,9 @@ const (
 	NeedleFooterSize  = NeedleCRCBytes
 	NeedleOverhead    = NeedleHeaderSize + NeedleFooterSize // 4+4+32+2+4 = 46 bytes
 	NeedleAlignment   = 8
+	// MaxNeedlePayload is the largest payload one needle can describe: the
+	// header stores the payload length as a uint32.
+	MaxNeedlePayload = math.MaxUint32
 )
 
 // NeedleFlags represents the flags byte in a needle
@@ -62,10 +68,22 @@ func alignTo8(n int) int {
 	return (n + NeedleAlignment - 1) &^ (NeedleAlignment - 1)
 }
 
+// validateNeedlePayloadLength rejects lengths the uint32 needle header cannot
+// describe; a truncated header would leave a needle whose CRC can never verify.
+func validateNeedlePayloadLength(payloadLen int64) error {
+	if payloadLen > int64(MaxNeedlePayload) {
+		return fmt.Errorf("needle payload of %d bytes exceeds %d: %w", payloadLen, int64(MaxNeedlePayload), syscall.EFBIG)
+	}
+	return nil
+}
+
 // writeNeedle writes a needle to the volume file at the current position
 // Returns the number of bytes written (including padding)
 func writeNeedle(file *os.File, hash [32]byte, payload []byte, flags NeedleFlags) (int64, error) {
 	payloadLen := len(payload)
+	if err := validateNeedlePayloadLength(int64(payloadLen)); err != nil {
+		return 0, err
+	}
 	alignedPayloadLen := alignTo8(payloadLen)
 	padding := alignedPayloadLen - payloadLen
 

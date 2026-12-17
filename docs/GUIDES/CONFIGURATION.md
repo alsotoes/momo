@@ -591,7 +591,8 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
         | S3 multipart part | `min(max_object_size, 5 GiB)` | Oversized parts are refused, never truncated. |
         | S3 assembled object | `max_object_size` | Checked before hashing or storing. |
         | Raw / S3 blob store | `max_object_size` | Backend rejects above the limit; raw also guards its int64 offset. |
-        | Volume / adaptive packaging | `max_object_size` | `volume_size`/`adaptive_threshold` choose layout, not the object cap. |
+        | Volume backend | `min(max_object_size, 4 GiB - 1)` | Needle header length is a `uint32`; the 46-byte frame and 8-byte alignment mean the effective cap can be slightly lower. Larger blobs are refused with `ENOSPC`. |
+        | Adaptive packaging | `max_object_size` | Blobs `<= adaptive_threshold` go to volume storage (same needle cap); larger blobs go to local files and use `max_object_size`. |
         | Client pre-check | `max_object_size` | Only for clients running this version; older clients still cap at 1 GiB. |
         | FUSE (`momofs`) | `max_object_size` | Streams through `<data>/fuse-spool`; bounded memory. Programmatic users keep the 1 GiB default unless they set `momofs.WithMaxObjectSize`. |
 
@@ -1177,7 +1178,7 @@ single-seek reads, sparse hole-punching deletion, and instant crash recovery.
 | `backend` | no | `volume` packs **all** blobs into superblocks; `adaptive` routes blobs at or below `adaptive_threshold` to superblocks and larger ones to the per-blob local layout. |
 | `multipart_upload_ttl` | Go duration | `24h` | How long an incomplete S3 multipart upload keeps its spooled parts before being discarded. `0` disables reaping (an abandoned upload then pins its parts until the daemon restarts). A live upload is never touched; spilled parts live under `<data>/multipart-spill` (private 0700, ownership-marked), and the sweep also removes directories left behind by a daemon that died mid-upload. The sweep runs at half the TTL, clamped to [1 minute, 10 minutes], so short TTLs are not held for the old fixed 10-minute cadence. |
 | `adaptive_threshold` | no | Size boundary in bytes for the `adaptive` backend (default `1048576`, 1 MiB). |
-| `volume_size` | no | Bytes at which a superblock is sealed and a new one starts (default `1073741824`, 1 GiB; max 32 GiB). |
+| `volume_size` | no | Bytes at which a superblock is sealed and a new one starts (default `1073741824`, 1 GiB; max 32 GiB). One blob in a superblock is limited to 4 GiB - 1 byte (the needle length is a uint32), so larger blobs are refused with `ENOSPC` even when `volume_size` is bigger. |
 
 Superblock files live under `<daemon data dir>/volumes/vol-NNNN.dat`; needle
 locations are indexed in `<volumes dir>/needles.db` (a dedicated bbolt file,
