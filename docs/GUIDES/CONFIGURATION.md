@@ -1168,7 +1168,7 @@ single-seek reads, sparse hole-punching deletion, and instant crash recovery.
 | `backend` | no | `volume` packs **all** blobs into superblocks; `adaptive` routes blobs at or below `adaptive_threshold` to superblocks and larger ones to the per-blob local layout. |
 | `multipart_upload_ttl` | Go duration | `24h` | How long an incomplete S3 multipart upload keeps its spooled parts before being discarded. `0` disables reaping (an abandoned upload then pins its parts until the daemon restarts). A live upload is never touched; spilled parts live under `<data>/multipart-spill` (private 0700, ownership-marked), and the sweep also removes directories left behind by a daemon that died mid-upload. The sweep runs at half the TTL, clamped to [1 minute, 10 minutes], so short TTLs are not held for the old fixed 10-minute cadence. |
 | `adaptive_threshold` | no | Size boundary in bytes for the `adaptive` backend (default `1048576`, 1 MiB). |
-| `volume_size` | no | Bytes at which a superblock is sealed and a new one starts (default `1073741824`, 1 GiB; max 32 GiB). |
+| `volume_size` | no | Bytes at which a superblock is sealed and a new one starts (default `1073741824`, 1 GiB; max 32 GiB). One blob in a superblock is limited to 4 GiB - 1 byte (the needle length is a uint32), so larger blobs are refused with `ENOSPC` even when `volume_size` is bigger. |
 
 Superblock files live under `<daemon data dir>/volumes/vol-NNNN.dat`; needle
 locations are indexed in `<volumes dir>/needles.db` (a dedicated bbolt file,

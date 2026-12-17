@@ -136,6 +136,23 @@ func TestVolumeBlobStore_OversizedNeedleKeepsActiveVolume(t *testing.T) {
 	}
 }
 
+// The needle header stores the payload length as a uint32, so volumes over
+// 4 GiB must not accept payloads the header cannot describe: such a needle was
+// written with a truncated length and every later read failed its CRC check.
+func TestNeedlePayloadLimit(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, tc := range []struct{ volumeSize, want int64 }{
+		{4096, 4096},
+		{gib, gib},
+		{4 * gib, MaxNeedlePayload},
+		{MaxVolumeSize, MaxNeedlePayload},
+	} {
+		if got := needlePayloadLimit(tc.volumeSize); got != tc.want {
+			t.Errorf("needlePayloadLimit(%d) = %d, want %d", tc.volumeSize, got, tc.want)
+		}
+	}
+}
+
 func TestVolumeBlobStore_PutBlobWriteFailure(t *testing.T) {
 	vbs, cleanup := newTestVolumeStore(t)
 	defer cleanup()

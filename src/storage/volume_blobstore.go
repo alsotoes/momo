@@ -260,7 +260,7 @@ func decodeContentHash(hash string) ([32]byte, error) {
 
 // readVerifiedPayload reads the whole content stream and confirms it hashes to
 // the given content hash — the CAS write path's integrity gate. At most limit
-// bytes are buffered: a longer payload cannot fit in one volume, so it is
+// bytes are buffered: a longer payload cannot fit in one needle, so it is
 // refused with syscall.ENOSPC instead of being read into memory.
 func readVerifiedPayload(hashBytes [32]byte, content io.Reader, limit int64) ([]byte, error) {
 	payload, err := io.ReadAll(io.LimitReader(content, limit+1))
@@ -268,13 +268,20 @@ func readVerifiedPayload(hashBytes [32]byte, content io.Reader, limit int64) ([]
 		return nil, fmt.Errorf("failed to read payload: %w", err)
 	}
 	if int64(len(payload)) > limit {
-		return nil, fmt.Errorf("payload larger than volume size %d: %w", limit, syscall.ENOSPC)
+		return nil, fmt.Errorf("payload larger than needle limit %d: %w", limit, syscall.ENOSPC)
 	}
 	sum := sha256.Sum256(payload)
 	if !bytesEqual(hashBytes[:], sum[:]) {
 		return nil, fmt.Errorf("hash mismatch: expected %x, got %x", hashBytes, sum)
 	}
 	return payload, nil
+}
+
+// needlePayloadLimit is the largest payload PutBlob accepts: it has to fit in
+// one volume and in the needle header's uint32 length. volume_size may be up
+// to 32 GiB, so the header limit is the smaller one for volumes over 4 GiB.
+func needlePayloadLimit(volumeSize int64) int64 {
+	return min(volumeSize, MaxNeedlePayload)
 }
 
 // needleCRC computes the CRC32C over the full needle frame
@@ -354,7 +361,7 @@ func (vbs *VolumeBlobStore) PutBlob(hash string, content io.Reader) (err error) 
 		return err
 	}
 
-	payload, err := readVerifiedPayload(hashBytes, content, vbs.volumeSize)
+	payload, err := readVerifiedPayload(hashBytes, content, needlePayloadLimit(vbs.volumeSize))
 	if err != nil {
 		return err
 	}
