@@ -41,6 +41,33 @@ class NoBlogJustificationTest(unittest.TestCase):
             self.assertFalse(ai_reviewer.has_no_blog_justification("plain body"))
 
 
+class DocsOnlyChangeTest(unittest.TestCase):
+    def _with_files(self, files):
+        completed = mock.Mock()
+        completed.stdout = "\n".join(files)
+        return mock.patch.object(ai_reviewer.subprocess, "run", return_value=completed)
+
+    def test_docs_only_true(self):
+        with self._with_files(["docs/blog/posts/097-x.md", "docs/CORE/DESIGN_PRINCIPLES.md"]):
+            self.assertTrue(ai_reviewer.is_docs_only_change())
+
+    def test_mixed_docs_and_code_is_false(self):
+        with self._with_files(["docs/blog/posts/097-x.md", "src/storage/storage.go"]):
+            self.assertFalse(ai_reviewer.is_docs_only_change())
+
+    def test_code_only_is_false(self):
+        with self._with_files(["src/storage/storage.go"]):
+            self.assertFalse(ai_reviewer.is_docs_only_change())
+
+    def test_empty_is_false(self):
+        with self._with_files([]):
+            self.assertFalse(ai_reviewer.is_docs_only_change())
+
+    def test_git_failure_is_false(self):
+        with mock.patch.object(ai_reviewer.subprocess, "run", side_effect=RuntimeError("no repo")):
+            self.assertFalse(ai_reviewer.is_docs_only_change())
+
+
 class GateFactsTest(unittest.TestCase):
     def test_renders_every_fact(self):
         out = ai_reviewer.build_gate_facts(True, False, True, True, True)

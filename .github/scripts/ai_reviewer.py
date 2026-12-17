@@ -381,6 +381,18 @@ def has_blog_post():
         return False
 
 
+def is_docs_only_change():
+    """Rule 55: Return True when the PR changes at least one file and every
+    changed file lives under docs/ (the code-review diff filter excludes docs)."""
+    try:
+        cmd = ["git", "diff", "origin/master...HEAD", "--name-only"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        files = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        return bool(files) and all(f.startswith("docs/") for f in files)
+    except Exception:
+        return False
+
+
 def build_gate_facts(spec_present, blog_present, no_blog_exempt, has_issue_link, is_enhancement):
     """Render the deterministic artifact-presence block sent to the model.
 
@@ -644,6 +656,16 @@ def main():
 
     diff = get_filtered_diff()
     if not diff:
+        if is_docs_only_change():
+            # Rule 55: docs-only PRs have no code diff for the model to review.
+            # Approve once traceability is satisfied; CI still gates the merge.
+            if traceability_instruction:
+                print("No relevant changes to review.")
+                return
+            print("✅ Docs-only change — no code diff to review.")
+            if pr_number:
+                check_ci_and_merge(pr_number)
+            return
         print("No relevant changes to review.")
         return
 
