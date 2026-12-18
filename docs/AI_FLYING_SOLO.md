@@ -52,7 +52,7 @@ Before starting any autonomous work, verify:
 
 1. **Branch**: `git branch --show-current` shows `master`
 2. **Master is up to date**: `git pull` reports "Already up to date"
-3. **No uncommitted changes**: `git status` shows clean working tree. Exception: `.projectmem/summary.md` is auto-modified by project memory tooling and is exempt from the clean-tree gate — never stage or commit it in unrelated work.
+3. **No uncommitted changes**: `git status` shows clean working tree. `.projectmem/` is local project-memory tooling state and is git-ignored; it must never be committed.
 4. **GitHub CLI authenticated**: `gh auth status` shows active account
 5. **Master CI is all-green (Rule 71)**: All CI workflows on `master` must be complete and passing before creating a new branch. Filter by the current `origin/master` SHA because `--limit 5` can omit runs (master has more than five workflows):
    ```bash

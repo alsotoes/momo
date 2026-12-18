@@ -91,10 +91,8 @@ entities.json
 
 *.received.*
 testdata/**/*.received.*
-.projectmem/events.jsonl
-.projectmem/watch.pid
-.projectmem/watch.log
-.projectmem/structure.json
+# Local project-memory tooling state — never commit
+.projectmem/
 .codegraph/
 
 # MemPalace per-project files (issue #185)
