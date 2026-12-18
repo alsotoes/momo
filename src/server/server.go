@@ -361,11 +361,11 @@ func installCoordination(ctx context.Context, cfg common.Configuration, leaseMan
 	})
 }
 
-func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, daemons []*common.Daemon, store storage.Store, rebuildSrc *DaemonRebuildSource, loadSampler func() p2p.PeerLoad) (*p2p.ScatterGather, *p2p.LeaseManager, *p2p.OPRFProvider) {
+func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, daemons []*common.Daemon, store storage.Store, rebuildSrc *DaemonRebuildSource, loadSampler func() p2p.PeerLoad) (*p2p.ScatterGather, *p2p.LeaseManager, *p2p.OPRFProvider, *p2p.Gossiper) {
 	gossipAddr := resolveGossipAddr(cfg, serverId, daemons)
 	transport, ok := startP2PTransport(cfg, serverId, daemons, gossipAddr)
 	if !ok {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	gossipCfg := p2p.GossipConfig{
@@ -408,7 +408,7 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 		evaluator, oErr := newOPRFShareEvaluator(daemons[serverId])
 		if oErr != nil {
 			log.Printf("P2P: OPRF evaluator not configured: %v", oErr)
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		}
 		oprfProvider = p2p.NewOPRFProvider(int32(serverId), transport, evaluator)
 	}
@@ -448,7 +448,7 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 		transport.Close()
 	}()
 
-	return scatterGather, leaseManager, oprfProvider
+	return scatterGather, leaseManager, oprfProvider, gossip
 }
 
 // downgradeToServerSideMode finds the next mode in replicationOrder that is NOT

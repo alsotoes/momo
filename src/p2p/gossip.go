@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/alsotoes/momo/src/common"
 )
 
 // MaxPeersInHeartbeat is the upper bound on peers processed from a single
@@ -129,6 +131,13 @@ type Gossiper struct {
 	mu        sync.Mutex
 	wg        sync.WaitGroup
 
+	// Runtime tunables snapshot (#1449): readers load atomically; writers
+	// serialize read-modify-write under tunablesMu and notify loops via
+	// tunablesChanged.
+	tunables        atomic.Pointer[GossipTunables]
+	tunablesMu      sync.Mutex
+	tunablesChanged chan struct{}
+
 	cbMu    sync.RWMutex
 	onJoin  func(peer *Peer)
 	onLeave func(peerID int32)
@@ -153,13 +162,56 @@ type Gossiper struct {
 
 // NewGossiper creates a new Gossiper.
 func NewGossiper(cfg GossipConfig, transport Transport) *Gossiper {
-	return &Gossiper{
-		cfg:          cfg,
-		transport:    transport,
-		done:         make(chan struct{}),
-		rtt:          newRTTTracker(cfg.RTTAlpha),
-		pendingPings: make(map[uint64]*pendingPing),
+	g := &Gossiper{
+		cfg:             cfg,
+		transport:       transport,
+		done:            make(chan struct{}),
+		rtt:             newRTTTracker(cfg.RTTAlpha),
+		pendingPings:    make(map[uint64]*pendingPing),
+		tunablesChanged: make(chan struct{}, 1),
 	}
+	initial := gossipTunablesFromConfig(cfg)
+	g.tunables.Store(&initial)
+	return g
+}
+
+// Tunables returns a copy of the current runtime gossip tunables snapshot.
+func (g *Gossiper) Tunables() GossipTunables {
+	if p := g.tunables.Load(); p != nil {
+		return *p
+	}
+	return gossipTunablesFromConfig(g.cfg)
+}
+
+// ApplyTunablesPatch validates and atomically applies a partial tunables
+// patch. An invalid candidate leaves the snapshot unchanged; an identical
+// patch is a no-op. A successful change bumps Version and notifies the loops.
+func (g *Gossiper) ApplyTunablesPatch(patch GossipTunablesPatch, source string) error {
+	g.tunablesMu.Lock()
+	defer g.tunablesMu.Unlock()
+
+	cur := g.Tunables()
+	next := cur.applyPatch(patch)
+	if err := next.validate(); err != nil {
+		return err
+	}
+	if next.equalValues(cur) {
+		return nil
+	}
+	if source == "" {
+		source = "runtime"
+	}
+	if len(source) > 64 {
+		source = source[:64]
+	}
+	next.Source = common.SanitizeLog(source)
+	next.Version = cur.Version + 1
+	g.tunables.Store(&next)
+	select {
+	case g.tunablesChanged <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // OnJoin sets a callback invoked when a new peer joins the cluster.
@@ -316,6 +368,31 @@ func (g *Gossiper) Stop() {
 	g.wg.Wait()
 }
 
+// runTunableLoop runs work on the snapshot heartbeat cadence, resetting the
+// timer when a tunables reload arrives (#1449). It stops when the gossiper
+// closes; callers keep their own panic guards.
+func (g *Gossiper) runTunableLoop(work func()) {
+	timer := time.NewTimer(g.Tunables().HeartbeatInterval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-g.done:
+			return
+		case <-g.tunablesChanged:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(g.Tunables().HeartbeatInterval)
+		case <-timer.C:
+			timer.Reset(g.Tunables().HeartbeatInterval)
+			work()
+		}
+	}
+}
+
 // heartbeatLoop periodically sends heartbeats to random peers.
 func (g *Gossiper) heartbeatLoop() {
 	defer g.wg.Done()
@@ -324,18 +401,7 @@ func (g *Gossiper) heartbeatLoop() {
 			log.Printf("Gossip heartbeatLoop panic recovered: %v (errno=%d)", r, syscall.EIO)
 		}
 	}()
-
-	ticker := time.NewTicker(g.cfg.HeartbeatInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-g.done:
-			return
-		case <-ticker.C:
-			g.sendHeartbeat()
-		}
-	}
+	g.runTunableLoop(g.sendHeartbeat)
 }
 
 // sendHeartbeat sends a heartbeat RPC with the current peer list to k random peers.
@@ -344,7 +410,8 @@ func (g *Gossiper) sendHeartbeat() {
 	// Resolve the effective fanout from the current alive peer count so gossip
 	// scales with cluster size unless an explicit fanout is configured
 	// (issue #825).
-	fanout := effectiveFanout(g.cfg.Fanout, pm.AliveCount())
+	tun := g.Tunables()
+	fanout := effectiveFanout(tun.Fanout, pm.AliveCount())
 	peers := pm.RandomPeers(fanout, g.cfg.LocalID)
 	if len(peers) == 0 {
 		return
@@ -378,17 +445,7 @@ func (g *Gossiper) pingLoop() {
 		}
 	}()
 
-	ticker := time.NewTicker(g.cfg.HeartbeatInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-g.done:
-			return
-		case <-ticker.C:
-			g.sendPing()
-		}
-	}
+	g.runTunableLoop(g.sendPing)
 }
 
 // sendPing sends a direct ping to one random alive peer and waits for an ack.
@@ -404,6 +461,7 @@ func (g *Gossiper) sendPing() {
 		}
 	}()
 
+	tun := g.Tunables()
 	peers := g.transport.Peers().RandomPeers(1, g.cfg.LocalID)
 	if len(peers) == 0 {
 		return
@@ -443,7 +501,7 @@ func (g *Gossiper) sendPing() {
 	case <-pp.ackCh:
 		g.recordPingSuccess(target, pp)
 		g.removePendingPing(pingID)
-	case <-time.After(g.cfg.PingTimeout):
+	case <-time.After(tun.PingTimeout):
 		if !g.sendIndirectPing(target.ID, pingID, now) {
 			g.markSuspectIfAlive(target.ID, "ping failed, no helper contacted")
 			g.removePendingPing(pingID)
@@ -452,7 +510,7 @@ func (g *Gossiper) sendPing() {
 		select {
 		case <-pp.ackCh:
 			g.recordPingSuccess(target, pp)
-		case <-time.After(g.cfg.PingTimeout):
+		case <-time.After(tun.PingTimeout):
 			g.markSuspectIfAlive(target.ID, "ping + indirect ping ack timeout")
 		case <-g.done:
 			g.removePendingPing(pingID)
@@ -484,7 +542,8 @@ func (g *Gossiper) markSuspectIfAlive(peerID int32, reason string) {
 // sendIndirectPing asks K random peers to ping the target on our behalf.
 // Returns true if at least one helper peer was successfully contacted.
 func (g *Gossiper) sendIndirectPing(targetID int32, pingID uint64, timestamp int64) bool {
-	peers := g.transport.Peers().RandomPeers(g.cfg.IndirectPingCount, g.cfg.LocalID)
+	tun := g.Tunables()
+	peers := g.transport.Peers().RandomPeers(tun.IndirectPingCount, g.cfg.LocalID)
 	if len(peers) == 0 {
 		return false
 	}
@@ -654,6 +713,7 @@ func (g *Gossiper) handleIndirectPing(rpc *RPC) {
 	g.pendingPings[payload.PingID] = indirectPP
 	g.pendingMu.Unlock()
 
+	tun := g.Tunables()
 	select {
 	case <-indirectPP.ackCh:
 		ackPayload := &PingPayload{
@@ -670,7 +730,7 @@ func (g *Gossiper) handleIndirectPing(rpc *RPC) {
 			log.Printf("Gossip: failed to forward indirect ping ack to peer %d: %v (errno=%d)", rpc.From, err, syscall.EHOSTUNREACH)
 		}
 		g.removePendingPing(payload.PingID)
-	case <-time.After(g.cfg.PingTimeout):
+	case <-time.After(tun.PingTimeout):
 		g.removePendingPing(payload.PingID)
 	case <-g.done:
 		g.removePendingPing(payload.PingID)
@@ -687,22 +747,13 @@ func (g *Gossiper) suspicionLoop() {
 		}
 	}()
 
-	ticker := time.NewTicker(g.cfg.HeartbeatInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-g.done:
-			return
-		case <-ticker.C:
-			g.checkSuspicion()
-		}
-	}
+	g.runTunableLoop(g.checkSuspicion)
 }
 
 // checkSuspicion marks peers as suspect or offline based on last seen time.
 // Suspicion timeouts are adapted per-peer using RTT EWMA when available.
 func (g *Gossiper) checkSuspicion() {
+	tun := g.Tunables()
 	now := time.Now()
 	peers := g.transport.Peers().All()
 
@@ -711,7 +762,7 @@ func (g *Gossiper) checkSuspicion() {
 			continue
 		}
 		elapsed := now.Sub(p.LastSeen())
-		timeout := g.adaptiveTimeout(p.ID)
+		timeout := g.adaptiveTimeoutFor(p.ID, tun.SuspicionTimeout)
 		switch p.State() {
 		case PeerStateAlive:
 			if elapsed > timeout {
@@ -734,18 +785,24 @@ func (g *Gossiper) checkSuspicion() {
 }
 
 // adaptiveTimeout returns the suspicion timeout for a peer, adjusted by RTT.
-// If no RTT data is available, falls back to the configured SuspicionTimeout.
+// If no RTT data is available, falls back to the live snapshot suspicion base.
 func (g *Gossiper) adaptiveTimeout(peerID int32) time.Duration {
+	return g.adaptiveTimeoutFor(peerID, g.Tunables().SuspicionTimeout)
+}
+
+// adaptiveTimeoutFor uses an explicit suspicion base so a check pass stays
+// consistent when a tunables reload lands mid-loop.
+func (g *Gossiper) adaptiveTimeoutFor(peerID int32, base time.Duration) time.Duration {
 	rtt := g.rtt.Get(peerID)
 	if rtt <= 0 {
-		return g.cfg.SuspicionTimeout
+		return base
 	}
 	adaptive := rtt * 10
-	if adaptive < g.cfg.SuspicionTimeout {
-		return g.cfg.SuspicionTimeout
+	if adaptive < base {
+		return base
 	}
-	if adaptive > 5*g.cfg.SuspicionTimeout {
-		return 5 * g.cfg.SuspicionTimeout
+	if adaptive > 5*base {
+		return 5 * base
 	}
 	return adaptive
 }

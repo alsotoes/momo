@@ -40,20 +40,13 @@ Decision rules (from #1403):
 | Replication clock-skew telemetry | `clock-skew-telemetry-v1` | Fixed ten-minute guard unchanged; max observed future skew, skew refusal count, last refusal timestamp/source in Prometheus and `/health/detailed` (#1447). |
 | Metadata-hint replay cadence | `metadata-hint-replay-v1` | `[momofs] metadata_hint_replay_seconds` (default 300, range 5–3600), immediate ALIVE replay unchanged, per-peer replay serialization, pending-hint/replay-lag metrics and health (#1446). |
 | Connection-capacity model | `connection-capacity-model-v1` | `[server] connection_capacity_model` (`fixed` default 4 MiB / `derived` buffer-based), capacity basis/clamps in `/health/detailed` + `momo_connection_*` gauges (#1448). |
+| Gossip/SWIM runtime tunables | `gossip-runtime-tunables-v1` | Atomic snapshot for heartbeat/suspicion/ping timeouts, fanout, indirect ping count; protected `POST /reload-tunables`; `gossip_tunables` health + `momo_gossip_*` gauges; defaults and wire unchanged (#1449). |
 
 ---
 
 ## 2. Remaining candidates
 
 Ordered by expected operational impact, not effort.
-
-### 2.5 Runtime gossip/SWIM reconfiguration (Phase 4)
-
-- **Where:** `src/p2p/gossip.go` reads `cfg` from every loop; values are fixed at boot.
-- **Risk:** changing heartbeat/suspicion/fanout requires a restart and a full membership re-convergence.
-- **Precedent:** Consul/Serf support runtime tuning via an atomic configuration snapshot.
-- **Recommendation:** introduce an atomic tunables snapshot with clamps, then allow reload; keep intervals and suspicion multipliers bounded and observable.
-- **Trigger:** Phase 4 of #1403.
 
 ### 2.6 Explicitly not adaptive
 

@@ -174,7 +174,7 @@ This section controls the behavior of the decentralized polymorphic system and t
     -   **Example:** `127.0.0.1`
 
 -   **`admin_token`**
-    -   **Description:** Bearer token protecting the admin listener. When set, every request to `/metrics`, `/health/detailed` and `POST /reload-secrets` must send `Authorization: Bearer <admin_token>`; `/health` stays open for liveness probes. When empty (default) read-only endpoints remain open, and the mutating endpoints are refused with `403` unless the listener is bound to loopback — so an unauthenticated reload path is never exposed off-box.
+    -   **Description:** Bearer token protecting the admin listener. When set, every request to `/metrics`, `/health/detailed`, `POST /reload-secrets`, and `POST /reload-tunables` must send `Authorization: Bearer <admin_token>`; `/health` stays open for liveness probes. When empty (default) read-only endpoints remain open, and the mutating endpoints are refused with `403` unless the listener is bound to loopback — so an unauthenticated reload path is never exposed off-box. `POST /reload-tunables` accepts a bounded (4 KiB) JSON patch for runtime gossip/SWIM tunables: `heartbeat_interval_ms` (10–60000), `suspicion_timeout_ms` (10–600000), `ping_timeout_ms` (1–60000), `fanout` (0–10, 0 = adaptive), `indirect_ping_count` (1–10); invalid values return `400` and leave the snapshot unchanged, and a daemon without P2P returns `404` (#1449).
     -   **Type:** String
     -   **Default:** (empty)
     -   **Example:** `admin_token=<long-random-secret>`
@@ -232,6 +232,12 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_connection_current_limit` | gauge | Current homeostatic admission limit (#1448) |
     | `momo_connection_active` | gauge | Active admitted connections (#1448) |
     | `momo_connection_estimated_ram_bytes` | gauge | Per-connection RAM estimate used by the capacity model (#1448) |
+    | `momo_gossip_heartbeat_interval_seconds` | gauge | Active gossip heartbeat interval (#1449) |
+    | `momo_gossip_suspicion_timeout_seconds` | gauge | Active gossip suspicion timeout base (#1449) |
+    | `momo_gossip_ping_timeout_seconds` | gauge | Active gossip ping timeout (#1449) |
+    | `momo_gossip_fanout` | gauge | Active gossip fanout, 0 = adaptive (#1449) |
+    | `momo_gossip_indirect_ping_count` | gauge | Active indirect ping helper count (#1449) |
+    | `momo_gossip_tunables_version` | gauge | Gossip tunables snapshot version (#1449) |
 
     **Prometheus scrape config:**
     ```yaml

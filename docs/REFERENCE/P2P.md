@@ -203,6 +203,29 @@ Per-peer RTT is tracked using an exponentially weighted moving average (EWMA, al
 adaptive_timeout = max(SuspicionTimeout, min(RTT * 10, 5 * SuspicionTimeout))
 ```
 
+### Runtime Tunables Snapshot
+
+Gossip/SWIM timings and fanout are held in an atomic snapshot with version and
+source metadata (#1449). Boot config initializes it (version 1, source
+`config`); `POST /reload-tunables` on the admin listener (protected by
+`[metrics] admin_token` or loopback-only, body capped at 4 KiB, unknown JSON
+fields rejected) applies a partial JSON patch atomically:
+
+```json
+{"heartbeat_interval_ms": 250, "suspicion_timeout_ms": 3000, "fanout": 0}
+```
+
+Bounds: heartbeat 10 ms–60 s, suspicion 10 ms–10 m, ping 1 ms–1 m, fanout
+0–10 (0 = adaptive), indirect ping count 1–10. Invalid values return `EINVAL`
+and leave the snapshot unchanged; an identical patch is a no-op. Loops use
+resettable timers and react to change notifications, so the heartbeat cadence
+updates without restarting goroutines or resetting membership. `RTTAlpha` and
+the adaptive `10×`/`5×` suspicion multipliers stay boot/code constants. Active
+values are exported in `/health/detailed` (`gossip_tunables`) and as
+`momo_gossip_heartbeat_interval_seconds`, `momo_gossip_suspicion_timeout_seconds`,
+`momo_gossip_ping_timeout_seconds`, `momo_gossip_fanout`,
+`momo_gossip_indirect_ping_count`, and `momo_gossip_tunables_version`.
+
 - Falls back to `SuspicionTimeout` when no RTT data is available
 - Scales with RTT for slower peers, capped at 5x the base timeout
 
