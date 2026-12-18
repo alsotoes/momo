@@ -313,6 +313,10 @@ func GetConfig(path string) (Configuration, error) {
 		if err != nil {
 			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionReplicationOrder, err)
 		}
+		if config.ReplicationOrder.Enabled && len(config.ReplicationOrder.SizeBuckets) > 0 &&
+			!hasServerSideFanout(config.Global.ReplicationOrder) {
+			return Configuration{}, fmt.Errorf("'size_buckets' requires a server-side forwarding mode (Chain or Splay) in 'replication_order': %w", syscall.EINVAL)
+		}
 	}
 
 	// Load [tenants] section (optional, R8 #936)

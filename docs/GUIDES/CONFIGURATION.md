@@ -352,9 +352,12 @@ challenger must exceed to overtake an incumbent (`0` disables).
 `3600`) bounds accepted order changes (`0` disables the breaker).
 `sample_every_n` (default `1`) records every Nth data-path observation; set to
 `1` for benchmarks. When `size_buckets` is set, server-coordinated uploads use
-`OrderForSize(meta.Size)` to choose `Chain`/`Splay`; client-driven
-`PrimarySplay` is unchanged because mode negotiation precedes payload size
-(tracked in #1482). Promoted top modes switch live under `promotion_policy=promote_top`
+`OrderForSize(meta.Size)` to choose `Chain`/`Splay`. Client-driven
+`PrimarySplay` negotiates its mode before payload size is known, so buckets
+never apply to it: configurations whose `[global] replication_order` has no
+server-side mode (`Chain` or `Splay`) are rejected at load with `EINVAL`, while
+mixed orders stay valid and emit one `AUDIT:` warning when a PrimarySplay upload
+ignores buckets (#1482). Promoted top modes switch live under `promotion_policy=promote_top`
 (default); idle-only score decay and the optional canary hook prevent stale
 samples and allow demoted modes to be probed again.
 
@@ -401,6 +404,8 @@ samples and allow demoted modes to be probed again.
     interval; `0` keeps them in memory only.
 -   **`size_buckets`** — Comma-separated strictly ascending positive byte
     thresholds for contextual `OrderForSize(size)` ranking; empty = one bucket.
+    Requires a server-side forwarding mode (`Chain` or `Splay`) in
+    `[global] replication_order`; orders without one fail loading with `EINVAL`.
 -   **`promotion_policy`** — `promote_top` (default) switches to the newly
     promoted top mode when the durability floor allows; `follow_active` only
     realigns the active index when the order changes.

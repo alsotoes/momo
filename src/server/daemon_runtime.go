@@ -52,6 +52,8 @@ type daemonRuntime struct {
 
 	handlersWG sync.WaitGroup
 	closeOnce  sync.Once
+
+	sizeBucketWarnOnce sync.Once
 }
 
 // newDaemonRuntime validates the node, opens storage and the listener, then
@@ -758,6 +760,12 @@ func (rt *daemonRuntime) ingestMode(comm transport.Communicator, mode int, size 
 // modes and configurations without buckets keep the negotiated mode (#1480).
 func (rt *daemonRuntime) contextualMode(mode int, size int64) int {
 	if !rt.cfg.ReplicationOrder.Enabled || len(rt.cfg.ReplicationOrder.SizeBuckets) == 0 {
+		return mode
+	}
+	if mode == common.ReplicationPrimarySplay {
+		rt.sizeBucketWarnOnce.Do(func() {
+			log.Printf("AUDIT: [replication_order] size_buckets ignored for client-driven PrimarySplay uploads (#1482); buckets apply only to Chain/Splay")
+		})
 		return mode
 	}
 	if mode != common.ReplicationChain && mode != common.ReplicationSplay {

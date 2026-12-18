@@ -36,6 +36,7 @@ Decision rules (from #1403):
 | Decentralized stigmergy | `swim-stigmergy-replication-order-v1` | `node_local_observation`, bounded SWIM gossip `gossip_aggregation` digest, `score_decay_seconds`/`score_decay_factor`, `size_buckets` contextual ordering, BoltDB `replication_mode_perf` persistence. |
 | Replication-order runtime fixes | `replication-order-runtime-fixes-v1` | Live mode switch on reorder (`promotion_policy`), delta-only gossip merge, idle-only decay with optional canary keys, placement-accurate single-target PrimarySplay feedback, live size-bucket routing. |
 | Peer-hop observation guards | `peer-hop-observation-fixes-v1` | Peer forwards keep negotiated mode (no contextual flip/under-replication), peer hops skip data-path observations, non-controllers record local PrimarySplay feedback under `node_local_observation`. |
+| Contextual size-bucket gate | `contextual-size-routing-v1` | Rejects `size_buckets` at load when `replication_order` has no Chain/Splay; mixed orders keep buckets and emit one audit warning when PrimarySplay ignores them (#1482). |
 
 ---
 
