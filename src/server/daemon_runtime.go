@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -42,6 +44,7 @@ type daemonRuntime struct {
 	scatterGather *p2p.ScatterGather
 	leaseManager  *p2p.LeaseManager
 	oprfProvider  *p2p.OPRFProvider
+	gossip        *p2p.Gossiper
 	oprfService   transport.OPRFService
 
 	concurrency AdaptiveConcurrencyController
@@ -258,6 +261,29 @@ func (rt *daemonRuntime) startTelemetry(ctx context.Context) {
 	}
 }
 
+// applyTunablesPatch decodes a bounded JSON gossip-tunables patch and applies
+// it atomically (#1449). Unknown fields and invalid bounds are rejected as
+// EINVAL; the snapshot is unchanged on any error.
+func (rt *daemonRuntime) applyTunablesPatch(body []byte) error {
+	if rt.gossip == nil {
+		return syscall.ENOENT
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return fmt.Errorf("empty tunables payload: %w", syscall.EINVAL)
+	}
+	var patch p2p.GossipTunablesPatch
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&patch); err != nil {
+		return fmt.Errorf("decode tunables patch: %w: %w", syscall.EINVAL, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("trailing data after tunables patch: %w", syscall.EINVAL)
+	}
+	return rt.gossip.ApplyTunablesPatch(patch, "admin")
+}
+
 // reloadFn builds the /reload-secrets callback, or nil when R9 is disabled.
 func (rt *daemonRuntime) reloadFn(ctx context.Context) func() error {
 	if rt.rotationMgr == nil {
@@ -282,7 +308,11 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 		if rt.cfg.ReplicationOrder.Enabled && rt.cfg.ReplicationOrder.GossipAggregation {
 			loadSampler = withGossipModeDigest(loadSampler)
 		}
-		rt.scatterGather, rt.leaseManager, rt.oprfProvider = bootstrapP2P(ctx, rt.cfg, rt.serverId, rt.daemons, rt.store, rt.rebuildSrc, loadSampler)
+		rt.scatterGather, rt.leaseManager, rt.oprfProvider, rt.gossip = bootstrapP2P(ctx, rt.cfg, rt.serverId, rt.daemons, rt.store, rt.rebuildSrc, loadSampler)
+	}
+	if rt.gossip != nil {
+		rt.metrics.SetGossipTunables(rt.gossip.Tunables)
+		rt.metrics.SetReloadTunables(rt.applyTunablesPatch)
 	}
 	if rt.scatterGather != nil {
 		rt.metrics.SetClusterStats(newP2PClusterStats(rt.scatterGather, rt.leaseManager))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,12 +14,14 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/alsotoes/momo/src/common"
 	"github.com/alsotoes/momo/src/metrics"
+	"github.com/alsotoes/momo/src/p2p"
 	"github.com/alsotoes/momo/src/replication_order"
 	"github.com/alsotoes/momo/src/transport"
 )
@@ -137,6 +140,24 @@ type MetricsCollector struct {
 	// basis and live limit (#1448). Nil renders zero gauges and omits the
 	// health block.
 	connectionCapacity func() ConnectionCapacityInfo
+
+	// gossipTunables optionally supplies the live gossip/SWIM tunables
+	// snapshot (#1449). Nil renders zero gauges and omits the health block.
+	gossipTunables func() p2p.GossipTunables
+
+	reloadTunablesMu sync.RWMutex
+	reloadTunables   func([]byte) error
+}
+
+// GossipTunablesHealth is the /health/detailed gossip tunables block (#1449).
+type GossipTunablesHealth struct {
+	HeartbeatIntervalMs int64  `json:"heartbeat_interval_ms"`
+	SuspicionTimeoutMs  int64  `json:"suspicion_timeout_ms"`
+	PingTimeoutMs       int64  `json:"ping_timeout_ms"`
+	Fanout              int    `json:"fanout"`
+	IndirectPingCount   int    `json:"indirect_ping_count"`
+	Version             uint64 `json:"version"`
+	Source              string `json:"source"`
 }
 
 // SetLearnedState installs the learned-state provider for /health/detailed.
@@ -153,6 +174,39 @@ func (m *MetricsCollector) SetReplicationStateTelemetry(fn func() ReplicationSta
 // SetConnectionCapacity installs the admission-capacity provider (#1448).
 func (m *MetricsCollector) SetConnectionCapacity(fn func() ConnectionCapacityInfo) {
 	m.connectionCapacity = fn
+}
+
+// SetGossipTunables installs the gossip/SWIM tunables provider (#1449).
+func (m *MetricsCollector) SetGossipTunables(fn func() p2p.GossipTunables) {
+	m.gossipTunables = fn
+}
+
+// SetReloadTunables installs the admin reload-tunables callback (#1449).
+func (m *MetricsCollector) SetReloadTunables(fn func([]byte) error) {
+	m.reloadTunablesMu.Lock()
+	m.reloadTunables = fn
+	m.reloadTunablesMu.Unlock()
+}
+
+func (m *MetricsCollector) reloadTunablesNow() func([]byte) error {
+	m.reloadTunablesMu.RLock()
+	defer m.reloadTunablesMu.RUnlock()
+	return m.reloadTunables
+}
+
+// gossipTunablesNow tolerates a panicking provider (Rule 37).
+func (m *MetricsCollector) gossipTunablesNow() (t *p2p.GossipTunables) {
+	if m.gossipTunables == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in gossip tunables provider: %v (errno=%d)", r, syscall.EIO)
+			t = nil
+		}
+	}()
+	snap := m.gossipTunables()
+	return &snap
 }
 
 // connectionCapacityNow tolerates a panicking provider (Rule 37).
@@ -483,6 +537,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeStorageMetrics(w)
 	m.writeMetadataHintMetrics(w)
 	m.writeConnectionCapacityMetrics(w)
+	m.writeGossipTunablesMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
 	m.writeLatencyHistograms(w)
@@ -565,6 +620,33 @@ func (m *MetricsCollector) writeConnectionCapacityMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_connection_estimated_ram_bytes Estimated RAM per connection used by the capacity model.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_connection_estimated_ram_bytes gauge\n")
 	_, _ = fmt.Fprintf(w, "momo_connection_estimated_ram_bytes %d\n", c.EstimatedPerConnRAMBytes)
+}
+
+// writeGossipTunablesMetrics emits the live gossip/SWIM tunables snapshot
+// (#1449). Source stays in health JSON, not a metric label.
+func (m *MetricsCollector) writeGossipTunablesMetrics(w io.Writer) {
+	var t p2p.GossipTunables
+	if snap := m.gossipTunablesNow(); snap != nil {
+		t = *snap
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_heartbeat_interval_seconds Active gossip heartbeat interval.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_heartbeat_interval_seconds gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_heartbeat_interval_seconds %.6f\n", t.HeartbeatInterval.Seconds())
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_suspicion_timeout_seconds Active gossip suspicion timeout base.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_suspicion_timeout_seconds gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_suspicion_timeout_seconds %.6f\n", t.SuspicionTimeout.Seconds())
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_ping_timeout_seconds Active gossip direct/indirect ping timeout.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_ping_timeout_seconds gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_ping_timeout_seconds %.6f\n", t.PingTimeout.Seconds())
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_fanout Active gossip fanout (0 = adaptive).\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_fanout gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_fanout %d\n", t.Fanout)
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_indirect_ping_count Active indirect ping helper count.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_indirect_ping_count gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_indirect_ping_count %d\n", t.IndirectPingCount)
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_tunables_version Gossip tunables snapshot version.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_tunables_version gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_tunables_version %d\n", t.Version)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -812,6 +894,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		MetadataHints *MetadataHintsHealth `json:"metadata_hints,omitempty"`
 		// ConnectionCapacity is omitted when no admission provider is installed (#1448).
 		ConnectionCapacity *ConnectionCapacityInfo `json:"connection_capacity,omitempty"`
+		// GossipTunables is omitted when no gossip tunables provider is installed (#1449).
+		GossipTunables *GossipTunablesHealth `json:"gossip_tunables,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -901,6 +985,19 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var gossipTunables *GossipTunablesHealth
+	if tp := m.gossipTunablesNow(); tp != nil {
+		gossipTunables = &GossipTunablesHealth{
+			HeartbeatIntervalMs: tp.HeartbeatInterval.Milliseconds(),
+			SuspicionTimeoutMs:  tp.SuspicionTimeout.Milliseconds(),
+			PingTimeoutMs:       tp.PingTimeout.Milliseconds(),
+			Fanout:              tp.Fanout,
+			IndirectPingCount:   tp.IndirectPingCount,
+			Version:             tp.Version,
+			Source:              tp.Source,
+		}
+	}
+
 	resp := DetailedHealthResponse{
 		NodeID:                  0, // Will be filled by server
 		UptimeSeconds:           uptime,
@@ -916,6 +1013,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ReplicationClockSkew:    clockSkew,
 		MetadataHints:           metadataHints,
 		ConnectionCapacity:      m.connectionCapacityNow(),
+		GossipTunables:          gossipTunables,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`
@@ -1048,6 +1146,40 @@ func StartMetricsServer(ctx context.Context, host string, port int, collector *M
 		// loopback bind, so an exposed listener can never mutate key material.
 		mux.HandleFunc("/reload-secrets", requireMutationAuth(reload, adminToken, host))
 	}
+
+	// P2P gossip/SWIM runtime tunables reload (#1449). Always registered so a
+	// daemon that starts without P2P returns 404 (disabled) rather than 403/500;
+	// bounded body, protected like /reload-secrets.
+	mux.HandleFunc("/reload-tunables", requireMutationAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		fn := collector.reloadTunablesNow()
+		if fn == nil {
+			http.Error(w, "Tunables reload is not enabled", http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+		if err != nil {
+			http.Error(w, "Invalid request body", http.StatusBadRequest)
+			return
+		}
+		if len(body) > 4096 {
+			http.Error(w, "Tunables payload too large", http.StatusBadRequest)
+			return
+		}
+		if err := fn(body); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, syscall.EINVAL) {
+				status = http.StatusBadRequest
+			}
+			http.Error(w, "Tunables reload failed: "+common.SanitizeLog(err.Error()), status)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Tunables reloaded\n"))
+	}, adminToken, host))
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	ln, err := net.Listen("tcp", addr)
