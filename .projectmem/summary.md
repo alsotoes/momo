@@ -1,6 +1,6 @@
 # projectmem - momo
 
-_Last updated: 2026-11-27_
+_Last updated: 2026-12-18_
 
 ## Project purpose
 Replace this placeholder with a concise description of what this project does, who it serves, and the main technologies or runtime assumptions.
@@ -13,42 +13,56 @@ Replace this placeholder with a concise description of what this project does, w
 - [DONE] #legacy_2c7f Legacy issue: fix(ci): bind ephemeral ports in transport tests (#1367) (fixed)
 
 ## Decisions
-- Retire MemPalace and remove Rule 89, mempalace.yaml, and harness manifest references in favor of projectmem and codegraph [openspec/config.yaml:178]
-- Adopt Go-only approval-tests, mutation-testing, and golang-approval-mutation skills under .agents/skills/ [.agents/skills/golang-approval-mutation/SKILL.md:1]
+- ...2 earlier decisions not shown (`pjm search`, or `search_events(query)` via MCP)
+- Refactor: refactor(server): decompose ChangeReplicationModeServer (#1393) [src/server/replication.go]
+- Refactor: refactor(server): decompose Daemon into a daemonRuntime (#1395) [src/server/daemon_runtime.go]
+- Refactor: refactor(server): inject per-node replication state (#1149 Phase 3) [src/momo.go]
+- Refactor: refactor(adaptive): share the EWMA learner (#1404) [src/common/adaptive/learner.go]
+- Refactor: refactor(config): extract server validation to satisfy the complexity gate (#1417) [src/common/config.go]
+- Refactor: refactor(server): rename shadowing cap variable (#1419) [src/server/deadlines.go]
+- Refactor: refactor(p2p): extract timeout parsing and peer registration for the complexity gate (#1421) [src/common/config.go]
+- Refactor: refactor(transport): share native timeout helpers and simplify server config (#1434) [src/common/config.go]
+- Refactor: refactor(transport): share native control handlers (#1434) [src/transport/momo_quic.go]
+- Refactor: refactor(storage): decompose finalTs write path for Sonar gates (#1473) [src/server/file.go]
+- Refactor: refactor(storage): bundle PutWithMetadata fields for Sonar parameter gate (#1473) [src/p2p/metadata_rpc.go]
+- Refactor: refactor(replication_order): address Sonar gates for #1474 [src/client/client.go]
+- Refactor: refactor(metrics): reduce GetMetrics complexity for Sonar gate (#1475) [src/metrics/metrics.go]
+- Refactor: refactor(metrics): extract peer digest delta helper for Sonar gate (#1480) [src/metrics/metrics.go]
+- Refactor: refactor(server): extract finalize observation helper for Sonar gate (#1483) [src/server/daemon_runtime.go]
 
 ## Notes
-- test(s3): a failed part write must not register a part (#1365)
-- Merge pull request #1366 from alsotoes/feat/1365-upload-part-copy
-- feat(metrics): expose multipart upload count and spill footprint (#1369)
-- Merge pull request #1370 from alsotoes/feat/1369-multipart-metrics
-- feat(s3): recover in-flight multipart uploads after a restart (#1371)
-- test(s3): cover manifest write and validation failures (#1371)
-- Merge pull request #1372 from alsotoes/feat/1371-multipart-recovery
-- feat(s3): implement object tagging (#1375)
-- refactor(s3): hoist the tagging route messages (#1375)
-- Merge pull request #1376 from alsotoes/feat/1375-object-tagging
+- New feature: feat(replication_order): add trusted PrimarySplay feedback, warn mode, and guardrails (#1474) [src/client/client.go]
+- Merge: Merge pull request #1478 from alsotoes/feat/1474-primarysplay-feedback-guardrails
+- New feature: feat(replication_order): add SWIM gossip aggregation, decay, size buckets, and persistence (#1475) [src/common/config.go]
+- Merge: Merge pull request #1479 from alsotoes/feat/1475-swim-stigmergy
+- Merge: Merge pull request #1481 from alsotoes/fix/1480-replication-order-runtime
+- Merge: Merge pull request #1484 from alsotoes/fix/1483-peer-hop-observation
+- Merge: Merge pull request #1487 from alsotoes/enhancement/1486-contributor-pr-rules
+- Merge: Merge pull request #1485 from hanming5/fix/volume-payload-len-cap
+- Merge: Merge pull request #1490 from alsotoes/docs/blog-097-why-no-two-phase-commit
+- Merge: Merge pull request #1492 from alsotoes/docs/steering-workflow-fixes-v1
 
 ## Key files
+- `src/common/config.go`
+- `docs/GUIDES/CONFIGURATION.md`
 - `.github/data/benchmark_history.csv`
-- `docs/GUIDES/TESTING.md`
 - `docs/ARCHITECTURE.md`
+- `conf/momo.conf`
+- `docs/REFERENCE/ADAPTIVE_GAPS.md`
+- `docs/GUIDES/TESTING.md`
 - `src/transport/s3_communicator.go`
+- `src/server/daemon_runtime.go`
+- `docs/REFERENCE/POLYMORPHIC_SYSTEM.md`
+- `src/client/client.go`
+- `docs/blog/posts/086-gossip-needs-its-own-timeouts.md`
 - `docs/REFERENCE/COMPATIBILITY.md`
 - `src/transport/s3_uploadpartcopy_test.go`
 - `src/transport/s3_copy_helpers_test.go`
 - `src/transport/s3_multipart_manifest_test.go`
-- `src/transport/s3_communicator_test.go`
-- `src/transport/s3_multipart_reaper.go`
-- `openspec/changes/s3-multipart-restart-recovery/tasks.md`
-- `openspec/changes/s3-multipart-restart-recovery/specs/s3-multipart-recovery/spec.md`
-- `src/transport/s3_multipart_manifest.go`
-- `src/transport/s3_tagging.go`
-- `docs/adr/0111-s3-upload-part-copy.no-blog.md`
-- `openspec/changes/s3-upload-part-copy/proposal.md`
-- `docs/adr/0111-s3-upload-part-copy.md`
-- `src/server/server.go`
-- `src/server/background_maintenance_test.go`
-- `openspec/changes/s3-upload-part-copy/tasks.md`
+- `docs/blog/posts/079-daemon-runtime-decomposition.md`
+- `docs/blog/posts/080-the-knobs-you-cannot-turn.md`
+- `src/common/config_rebalance_test.go`
+- `docs/blog/posts/093-warn-before-you-rewire.md`
 
 ## Open questions
 - None logged yet.
