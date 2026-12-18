@@ -115,19 +115,25 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 		return err
 	}
 
-	for _, hash := range orphanedHashes {
-		s.RecordHeatEviction(hash)
-		s.ClearAccessHeat(hash)
-		if err := s.blobs.DeleteBlob(hash); err != nil {
-			log.Printf("CAS GC: failed to remove blob %s: %v", hash, err)
-		}
-	}
+	s.deleteOrphanedBlobs(orphanedHashes)
 
 	if len(orphanedHashes) > 0 {
 		s.gcEvicted.Add(evictedBytes)
 		log.Printf("CAS GC: removed %d orphaned blob(s) (%d bytes)", len(orphanedHashes), evictedBytes)
 	}
 	return nil
+}
+
+// deleteOrphanedBlobs removes physical orphan blobs outside the bbolt tx,
+// clearing access-heat state and counting evictions for telemetry.
+func (s *CASStore) deleteOrphanedBlobs(hashes []string) {
+	for _, hash := range hashes {
+		s.RecordHeatEviction(hash)
+		s.ClearAccessHeat(hash)
+		if err := s.blobs.DeleteBlob(hash); err != nil {
+			log.Printf("CAS GC: failed to remove blob %s: %v", hash, err)
+		}
+	}
 }
 
 // sweepExpiredTombstones removes tombstones older than the retention period.
