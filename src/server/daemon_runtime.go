@@ -133,6 +133,9 @@ func (rt *daemonRuntime) startRebalance(ctx context.Context, store storage.Store
 	}
 	rt.rebuildSrc.SetStore(cs)
 	rt.rebuildSrc.SetBandwidthLimit(rt.cfg.Rebalance.MaxBandwidthMbps)
+	if rt.cfg.Rebalance.AccessHeatEnabled {
+		cs.EnableAccessHeat()
+	}
 	startRebalanceLoop(ctx, cs, rt.rebuildSrc, rt.rebuildSrc.cmap, rt.serverId, rt.cfg.Global.ReplicationFactor, rt.cfg.Rebalance)
 }
 

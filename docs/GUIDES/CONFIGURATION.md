@@ -242,6 +242,11 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_phi_score{peer}` | gauge | Current phi suspicion score per tracked peer (#1459) |
     | `momo_phi_threshold_crossings_total` | counter | Phi threshold crossings (#1459) |
     | `momo_phi_suspicions_total` | counter | Phi-triggered suspicion transitions (#1459) |
+    | `momo_access_heat_enabled` | gauge | Whether bounded access-heat tracking is armed (#1442) |
+    | `momo_access_heat_buckets_used` | gauge | Non-empty access-heat buckets (#1442) |
+    | `momo_access_heat_observations_total` | counter | Read observations recorded by access heat (#1442) |
+    | `momo_access_heat_evictions_hot_total` | counter | Shed blobs with observed heat (#1442) |
+    | `momo_access_heat_evictions_fallback_total` | counter | Shed blobs with no observed heat (#1442) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -764,6 +769,7 @@ back to a verified survivor. Single-node deployments never shed.
 -   **`domain_cycle_budget_seconds`** — Wall-clock budget for one failure-domain pass; expiry makes the pass stop without acting on an unknown live set. Default: `10`.
 -   **`placement_scan_cap`** — Maximum blobs one weight/placement pass examines after a weight change or drain. Default: `64`.
 -   **`dry_run`** — Logs the migrations a placement pass would perform without pushing or dropping bytes. Use it to size a weight change before applying it. Default: `false`.
+-   **`access_heat_enabled`** — Arms the bounded in-memory access-heat sketch (#1442): `CASStore.Get` records reads in 4096 lock-free buckets (no allocation, ~32 KiB), halved each rebalance cycle, and shed/join ordering prefers least-accessed blobs with oldest-write fallback when disabled/unknown. Drops/GC clear buckets; telemetry via `/health/detailed` `access_heat` and `momo_access_heat_*`. Placement hint only, never durability. Default: `false` (historical oldest-write proxy).
 
 ### [coordination_failover] — Proactive Handoff (optional, #1148)
 

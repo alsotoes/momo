@@ -116,6 +116,8 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 	}
 
 	for _, hash := range orphanedHashes {
+		s.RecordHeatEviction(hash)
+		s.ClearAccessHeat(hash)
 		if err := s.blobs.DeleteBlob(hash); err != nil {
 			log.Printf("CAS GC: failed to remove blob %s: %v", hash, err)
 		}
@@ -267,6 +269,8 @@ func (s *CASStore) ApplyTombstone(name string, deletedAt int64) (err error) {
 	// as CASStore.Delete. Performed outside the bbolt transaction to avoid
 	// blocking all db operations during potential network I/O (S3 backends).
 	if orphanedHash != "" {
+		s.RecordHeatEviction(orphanedHash)
+		s.ClearAccessHeat(orphanedHash)
 		if delErr := s.blobs.DeleteBlob(orphanedHash); delErr != nil {
 			log.Printf("AUDIT: Failed to delete orphaned blob %s: %v", orphanedHash, delErr)
 		} else if metaErr := s.db.Update(func(tx *bbolt.Tx) error {

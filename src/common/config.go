@@ -423,6 +423,13 @@ func loadRebalanceConfig(section *ini.Section) (ConfigurationRebalance, error) {
 	rc.DomainCycleBudgetSeconds = section.Key("domain_cycle_budget_seconds").MustInt(defaultDomainBudgetSecs)
 	rc.PlacementScanCap = section.Key("placement_scan_cap").MustInt(defaultPlacementScanCap)
 	rc.DryRun = section.Key("dry_run").MustBool(false)
+	if section.HasKey("access_heat_enabled") {
+		v, err := section.Key("access_heat_enabled").Bool()
+		if err != nil {
+			return ConfigurationRebalance{}, fmt.Errorf("'access_heat_enabled' must be a boolean: %w", syscall.EINVAL)
+		}
+		rc.AccessHeatEnabled = v
+	}
 
 	if rc.Interval <= 0 {
 		return ConfigurationRebalance{}, fmt.Errorf("'interval' must be > 0: %w", syscall.EINVAL)
