@@ -174,6 +174,9 @@ type ConfigurationMomofs struct {
 	// MetadataTTL is the TTL for the local metadata cache (Phase 3).
 	// Default 60s. A value of 0 disables caching.
 	MetadataTTL time.Duration
+	// MetadataHintReplaySeconds is how often pending metadata hints are swept
+	// for already-ALIVE peers. Default 300; valid range 5..3600 (#1446).
+	MetadataHintReplaySeconds int
 }
 
 // ConfigurationS3 holds the optional [s3] gateway tuning configuration (R10, #938).

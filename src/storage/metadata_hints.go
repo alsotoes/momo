@@ -99,6 +99,31 @@ func (s *CASStore) ListMetadataHintPeers() (peers []int32, err error) {
 	return peers, err
 }
 
+// MetadataHintStats returns the number of pending hints and the oldest hint's
+// UnixNano timestamp across all peers (0 when the bucket is empty). Scrape-time
+// helper over the bounded metadata_hints bucket (#1446).
+func (s *CASStore) MetadataHintStats() (pending int64, oldestUnixNano int64, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketMetadataHints)
+		if b == nil {
+			return nil
+		}
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if len(v) < 8 {
+				continue
+			}
+			pending++
+			ts := int64(binary.BigEndian.Uint64(v[:8]))
+			if oldestUnixNano == 0 || ts < oldestUnixNano {
+				oldestUnixNano = ts
+			}
+		}
+		return nil
+	})
+	return pending, oldestUnixNano, err
+}
+
 // DeleteMetadataHint removes one hint after a successful replay.
 func (s *CASStore) DeleteMetadataHint(peer int32, name string) (err error) {
 	return s.db.Update(func(tx *bolt.Tx) error {

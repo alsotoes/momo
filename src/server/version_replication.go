@@ -64,26 +64,46 @@ func wireVersionReplication(ctx context.Context, cfg common.Configuration, daemo
 	return provider
 }
 
-// metadataHintReplayInterval is how often pending hints are swept for peers that
-// are already ALIVE. The transition-triggered replay covers the normal case; the
-// sweep covers a missed transition (restart, hook installed late) so a hint
-// cannot wait for an unrelated peer flap.
-const metadataHintReplayInterval = 5 * time.Minute
+// hintReplayer is the sweep's narrow dependency, satisfied by
+// *p2p.MetadataRPCProvider.
+type hintReplayer interface {
+	ReplayAllHints() int
+}
+
+// hintReplayInterval resolves the configured replay cadence (#1446). The
+// default preserves the historical five-minute sweep; programmatic values are
+// clamped to the validated bounds so the loop can never busy-spin.
+func hintReplayInterval(cfg common.Configuration) time.Duration {
+	secs := cfg.Momofs.MetadataHintReplaySeconds
+	if secs <= 0 {
+		secs = common.DefaultMetadataHintReplaySeconds
+	}
+	if secs < common.MinMetadataHintReplaySeconds {
+		secs = common.MinMetadataHintReplaySeconds
+	}
+	if secs > common.MaxMetadataHintReplaySeconds {
+		secs = common.MaxMetadataHintReplaySeconds
+	}
+	return time.Duration(secs) * time.Second
+}
 
 // startHintReplaySweep runs the periodic hint replay until ctx is done. The
 // returned channel closes when the goroutine has exited, so callers (and tests)
 // can wait for a clean shutdown; a nil provider returns an already-closed
-// channel.
-func startHintReplaySweep(ctx context.Context, provider *p2p.MetadataRPCProvider) <-chan struct{} {
+// channel. A non-positive interval falls back to the five-minute default.
+func startHintReplaySweep(ctx context.Context, provider hintReplayer, interval time.Duration) <-chan struct{} {
 	done := make(chan struct{})
 	if provider == nil {
 		close(done)
 		return done
 	}
+	if interval <= 0 {
+		interval = time.Duration(common.DefaultMetadataHintReplaySeconds) * time.Second
+	}
 	go func() {
 		defer close(done)
 		defer common.RecoverClose("hint replay sweep", nil) //nolint:staticcheck // log-only guard
-		ticker := time.NewTicker(metadataHintReplayInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {

@@ -47,6 +47,12 @@ type storageStatsProvider interface {
 	ScrubStatus() (running bool, lastRun int64, errors uint64)
 }
 
+// metadataHintStatsProvider is the optional scrape-time pending-hint source
+// implemented by CASStore (#1446).
+type metadataHintStatsProvider interface {
+	MetadataHintStats() (pending int64, oldestUnixNano int64, err error)
+}
+
 // clusterStatsProvider is the optional scrape-time P2P/cluster gauge source
 // (R5 phase 3, #933). Implemented by the p2p transport/lease/scatter wiring.
 type clusterStatsProvider interface {
@@ -145,6 +151,13 @@ type ReplicationClockSkewHealth struct {
 	RefusalCount           uint64  `json:"refusal_count"`
 	LastRefusalUnixNano    int64   `json:"last_refusal_unix_nano"`
 	LastRefusalSource      string  `json:"last_refusal_source"`
+}
+
+// MetadataHintsHealth is the /health/detailed metadata-hint backlog block (#1446).
+type MetadataHintsHealth struct {
+	Pending          int64   `json:"pending"`
+	OldestUnixNano   int64   `json:"oldest_unix_nano"`
+	ReplayLagSeconds float64 `json:"replay_lag_seconds"`
 }
 
 // replicationTelemetryNow tolerates a panicking provider (Rule 37).
@@ -443,6 +456,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 
 	m.writeReplicationClockSkewMetrics(w)
 	m.writeStorageMetrics(w)
+	m.writeMetadataHintMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
 	m.writeLatencyHistograms(w)
@@ -471,6 +485,39 @@ func (m *MetricsCollector) writeReplicationClockSkewMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_replication_clock_skew_last_refusal_timestamp_seconds Unix time of the last clock-skew refusal.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_replication_clock_skew_last_refusal_timestamp_seconds gauge\n")
 	_, _ = fmt.Fprintf(w, "momo_replication_clock_skew_last_refusal_timestamp_seconds %.6f\n", float64(t.LastRefusalUnixNano)/1e9)
+}
+
+// metadataHintReplayLag returns the age in seconds of the oldest pending hint,
+// or 0 when there are none or the timestamp is unavailable.
+func metadataHintReplayLag(pending, oldestUnixNano int64) float64 {
+	if pending <= 0 || oldestUnixNano <= 0 {
+		return 0
+	}
+	if d := time.Since(time.Unix(0, oldestUnixNano)); d > 0 {
+		return d.Seconds()
+	}
+	return 0
+}
+
+// writeMetadataHintMetrics emits pending-hint count and replay lag (#1446).
+// Both series are label-free and emit zero when the provider is absent.
+func (m *MetricsCollector) writeMetadataHintMetrics(w io.Writer) {
+	var pending, oldest int64
+	if p, ok := m.storageOverride.(metadataHintStatsProvider); ok && p != nil {
+		var err error
+		pending, oldest, err = p.MetadataHintStats()
+		if err != nil {
+			log.Printf("metrics: MetadataHintStats() failed: %v", err)
+			pending, oldest = 0, 0
+		}
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_metadata_hints_pending Pending metadata hints awaiting replay.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_metadata_hints_pending gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_metadata_hints_pending %d\n", pending)
+
+	_, _ = fmt.Fprintf(w, "# HELP momo_metadata_hint_replay_lag_seconds Age of the oldest pending metadata hint.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_metadata_hint_replay_lag_seconds gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_metadata_hint_replay_lag_seconds %.6f\n", metadataHintReplayLag(pending, oldest))
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -714,6 +761,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		LearnedState *LearnedState `json:"learned_state,omitempty"`
 		// ReplicationClockSkew is omitted when no provider is installed (#1447).
 		ReplicationClockSkew *ReplicationClockSkewHealth `json:"replication_clock_skew,omitempty"`
+		// MetadataHints is omitted when the storage provider lacks MetadataHintStats (#1446).
+		MetadataHints *MetadataHintsHealth `json:"metadata_hints,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -789,6 +838,20 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var metadataHints *MetadataHintsHealth
+	if hp, ok := m.storageOverride.(metadataHintStatsProvider); ok && hp != nil {
+		pendingHints, oldestHint, err := hp.MetadataHintStats()
+		if err != nil {
+			log.Printf("metrics: MetadataHintStats() failed: %v", err)
+			pendingHints, oldestHint = 0, 0
+		}
+		metadataHints = &MetadataHintsHealth{
+			Pending:          pendingHints,
+			OldestUnixNano:   oldestHint,
+			ReplayLagSeconds: metadataHintReplayLag(pendingHints, oldestHint),
+		}
+	}
+
 	resp := DetailedHealthResponse{
 		NodeID:                  0, // Will be filled by server
 		UptimeSeconds:           uptime,
@@ -802,6 +865,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ReplicationMode:         repMode,
 		LearnedState:            m.learnedStateNow(),
 		ReplicationClockSkew:    clockSkew,
+		MetadataHints:           metadataHints,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

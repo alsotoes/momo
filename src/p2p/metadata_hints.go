@@ -106,10 +106,30 @@ func (m *MetadataRPCProvider) ReplayAllHints() (peers int) {
 // ReplayMetadataHints sends every hint owed to a peer that just came back, and
 // deletes each one only after the peer acknowledges. Idempotent: a replayed
 // record carrying an older vector clock is ignored by the replica.
+func (m *MetadataRPCProvider) tryBeginReplay(peer int32) bool {
+	m.replayMu.Lock()
+	defer m.replayMu.Unlock()
+	if m.replaying == nil {
+		m.replaying = make(map[int32]struct{})
+	}
+	if _, busy := m.replaying[peer]; busy {
+		return false
+	}
+	m.replaying[peer] = struct{}{}
+	return true
+}
+
+func (m *MetadataRPCProvider) endReplay(peer int32) {
+	m.replayMu.Lock()
+	delete(m.replaying, peer)
+	m.replayMu.Unlock()
+}
+
 func (m *MetadataRPCProvider) ReplayMetadataHints(peer int32) {
-	if m.store == nil {
+	if m.store == nil || !m.tryBeginReplay(peer) {
 		return
 	}
+	defer m.endReplay(peer)
 	defer common.RecoverClose("MetadataRPC.ReplayHints", nil) //nolint:staticcheck // no resource to close; log-only guard
 	hints, err := m.store.ListMetadataHints(peer)
 	if err != nil {

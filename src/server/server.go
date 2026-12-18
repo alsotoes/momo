@@ -416,7 +416,7 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 	// R10 follow-up (#1233): replicate version records across the object's
 	// replica set so version listing/get/lock agree on every node.
 	if provider := wireVersionReplication(ctx, cfg, daemons, int32(serverId), store, transport, gossip); provider != nil {
-		startHintReplaySweep(ctx, provider)
+		startHintReplaySweep(ctx, provider, hintReplayInterval(cfg))
 	}
 
 	// R11 step 1 (#1261): publish this node's load on every gossip interval.

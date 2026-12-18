@@ -16,6 +16,34 @@ func newHintStore(t *testing.T) *CASStore {
 	return s
 }
 
+func TestMetadataHintStats(t *testing.T) {
+	s := newHintStore(t)
+	if pending, oldest, err := s.MetadataHintStats(); err != nil || pending != 0 || oldest != 0 {
+		t.Fatalf("empty stats = %d/%d/%v", pending, oldest, err)
+	}
+	base := time.Unix(1_700_000_000, 0)
+	if err := s.PutMetadataHint(2, "a.txt", []byte("a"), base.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutMetadataHint(2, "b.txt", []byte("b"), base); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutMetadataHint(3, "c.txt", []byte("c"), base.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	pending, oldest, err := s.MetadataHintStats()
+	if err != nil || pending != 3 || oldest != base.UnixNano() {
+		t.Fatalf("stats = %d/%d/%v, want 3/%d", pending, oldest, err, base.UnixNano())
+	}
+	if err := s.DeleteMetadataHint(2, "b.txt"); err != nil {
+		t.Fatal(err)
+	}
+	pending, oldest, err = s.MetadataHintStats()
+	if err != nil || pending != 2 || oldest != base.Add(time.Second).UnixNano() {
+		t.Fatalf("after delete = %d/%d/%v", pending, oldest, err)
+	}
+}
+
 func TestMetadataHintsRoundTrip(t *testing.T) {
 	s := newHintStore(t)
 	now := time.Now()

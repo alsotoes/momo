@@ -182,7 +182,7 @@ func TestHintReplaySweepNilProviderIsNoop(t *testing.T) {
 	// A nil provider must not start a goroutine (nothing to sweep).
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if done := startHintReplaySweep(ctx, nil); done != nil {
+	if done := startHintReplaySweep(ctx, nil, time.Second); done != nil {
 		<-done
 	}
 }
@@ -190,7 +190,7 @@ func TestHintReplaySweepNilProviderIsNoop(t *testing.T) {
 func TestHintReplaySweepExitsOnCancel(t *testing.T) {
 	provider := p2p.NewMetadataRPCProvider(0, nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startHintReplaySweep(ctx, provider)
+	done := startHintReplaySweep(ctx, provider, time.Second)
 	cancel()
 	select {
 	case <-done:
