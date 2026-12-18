@@ -132,6 +132,11 @@ type MetricsCollector struct {
 	// and refusals (#1447). Nil renders zero Prometheus series and omits the
 	// health block.
 	replicationTelemetry func() ReplicationStateTelemetry
+
+	// connectionCapacity optionally supplies the admission-capacity probe
+	// basis and live limit (#1448). Nil renders zero gauges and omits the
+	// health block.
+	connectionCapacity func() ConnectionCapacityInfo
 }
 
 // SetLearnedState installs the learned-state provider for /health/detailed.
@@ -143,6 +148,26 @@ func (m *MetricsCollector) SetLearnedState(fn func() *LearnedState) {
 // provider (#1447).
 func (m *MetricsCollector) SetReplicationStateTelemetry(fn func() ReplicationStateTelemetry) {
 	m.replicationTelemetry = fn
+}
+
+// SetConnectionCapacity installs the admission-capacity provider (#1448).
+func (m *MetricsCollector) SetConnectionCapacity(fn func() ConnectionCapacityInfo) {
+	m.connectionCapacity = fn
+}
+
+// connectionCapacityNow tolerates a panicking provider (Rule 37).
+func (m *MetricsCollector) connectionCapacityNow() (info *ConnectionCapacityInfo) {
+	if m.connectionCapacity == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in connection capacity provider: %v (errno=%d)", r, syscall.EIO)
+			info = nil
+		}
+	}()
+	snap := m.connectionCapacity()
+	return &snap
 }
 
 // ReplicationClockSkewHealth is the /health/detailed clock-skew block (#1447).
@@ -457,6 +482,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeReplicationClockSkewMetrics(w)
 	m.writeStorageMetrics(w)
 	m.writeMetadataHintMetrics(w)
+	m.writeConnectionCapacityMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
 	m.writeLatencyHistograms(w)
@@ -518,6 +544,27 @@ func (m *MetricsCollector) writeMetadataHintMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_metadata_hint_replay_lag_seconds Age of the oldest pending metadata hint.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_metadata_hint_replay_lag_seconds gauge\n")
 	_, _ = fmt.Fprintf(w, "momo_metadata_hint_replay_lag_seconds %.6f\n", metadataHintReplayLag(pending, oldest))
+}
+
+// writeConnectionCapacityMetrics emits admission capacity and basis gauges
+// (#1448). Zero values render when no provider is installed.
+func (m *MetricsCollector) writeConnectionCapacityMetrics(w io.Writer) {
+	var c ConnectionCapacityInfo
+	if snap := m.connectionCapacityNow(); snap != nil {
+		c = *snap
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_connection_capacity Admission connection capacity after clamps.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_connection_capacity gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_connection_capacity %d\n", c.Capacity)
+	_, _ = fmt.Fprintf(w, "# HELP momo_connection_current_limit Current homeostatic admission limit.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_connection_current_limit gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_connection_current_limit %d\n", c.CurrentLimit)
+	_, _ = fmt.Fprintf(w, "# HELP momo_connection_active Active admitted connections.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_connection_active gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_connection_active %d\n", c.Active)
+	_, _ = fmt.Fprintf(w, "# HELP momo_connection_estimated_ram_bytes Estimated RAM per connection used by the capacity model.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_connection_estimated_ram_bytes gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_connection_estimated_ram_bytes %d\n", c.EstimatedPerConnRAMBytes)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -763,6 +810,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ReplicationClockSkew *ReplicationClockSkewHealth `json:"replication_clock_skew,omitempty"`
 		// MetadataHints is omitted when the storage provider lacks MetadataHintStats (#1446).
 		MetadataHints *MetadataHintsHealth `json:"metadata_hints,omitempty"`
+		// ConnectionCapacity is omitted when no admission provider is installed (#1448).
+		ConnectionCapacity *ConnectionCapacityInfo `json:"connection_capacity,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -866,6 +915,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		LearnedState:            m.learnedStateNow(),
 		ReplicationClockSkew:    clockSkew,
 		MetadataHints:           metadataHints,
+		ConnectionCapacity:      m.connectionCapacityNow(),
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

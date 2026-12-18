@@ -39,20 +39,13 @@ Decision rules (from #1403):
 | Contextual size-bucket gate | `contextual-size-routing-v1` | Rejects `size_buckets` at load when `replication_order` has no Chain/Splay; mixed orders keep buckets and emit one audit warning when PrimarySplay ignores them (#1482). |
 | Replication clock-skew telemetry | `clock-skew-telemetry-v1` | Fixed ten-minute guard unchanged; max observed future skew, skew refusal count, last refusal timestamp/source in Prometheus and `/health/detailed` (#1447). |
 | Metadata-hint replay cadence | `metadata-hint-replay-v1` | `[momofs] metadata_hint_replay_seconds` (default 300, range 5–3600), immediate ALIVE replay unchanged, per-peer replay serialization, pending-hint/replay-lag metrics and health (#1446). |
+| Connection-capacity model | `connection-capacity-model-v1` | `[server] connection_capacity_model` (`fixed` default 4 MiB / `derived` buffer-based), capacity basis/clamps in `/health/detailed` + `momo_connection_*` gauges (#1448). |
 
 ---
 
 ## 2. Remaining candidates
 
 Ordered by expected operational impact, not effort.
-
-### 2.4 Connection-capacity model (4 MiB per connection, 10k clamp)
-
-- **Where:** `src/server/concurrency.go` (`EstimatedPerConnRAMBytes`, `MaxConcurrentConnections`).
-- **Risk:** memory-rich hosts are under-provisioned; buffer-heavy workloads can exceed the estimate. The configured `max_concurrent_connections` currently bounds replication, not admission.
-- **Precedent:** Envoy overload manager and Kubernetes kubelet size limits from observed resource use, not a constant.
-- **Recommendation:** derive the estimate from the actual streaming buffer configuration and expose the probe result (capacity and basis) as telemetry. Do not silently raise the clamp without measurement.
-- **Trigger:** admission-capacity tuning request or measured mis-provisioning.
 
 ### 2.5 Runtime gossip/SWIM reconfiguration (Phase 4)
 

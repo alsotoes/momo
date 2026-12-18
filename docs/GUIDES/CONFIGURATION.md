@@ -228,6 +228,10 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_replication_clock_skew_last_refusal_timestamp_seconds` | gauge | Unix time of the last clock-skew refusal (#1447) |
     | `momo_metadata_hints_pending` | gauge | Pending metadata hints awaiting replay (#1446) |
     | `momo_metadata_hint_replay_lag_seconds` | gauge | Age of the oldest pending metadata hint (#1446) |
+    | `momo_connection_capacity` | gauge | Admission connection capacity after clamps (#1448) |
+    | `momo_connection_current_limit` | gauge | Current homeostatic admission limit (#1448) |
+    | `momo_connection_active` | gauge | Active admitted connections (#1448) |
+    | `momo_connection_estimated_ram_bytes` | gauge | Per-connection RAM estimate used by the capacity model (#1448) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -253,7 +257,8 @@ This section controls the behavior of the decentralized polymorphic system and t
 > fixed at ten minutes and is intentionally not configurable: fix the time
 > source on the offending node, do not weaken the guard. `/health/detailed` also
 > includes a `metadata_hints` block (pending count, oldest timestamp, replay lag)
-> when the storage stats provider supports it (#1446). See
+> when the storage stats provider supports it (#1446) and a `connection_capacity`
+> block with the admission capacity basis (#1448). See
 > [ADAPTIVE_GAPS](../REFERENCE/ADAPTIVE_GAPS.md).
 
 ### [server] — Network Deadlines (optional, #1149)
@@ -262,7 +267,8 @@ This section controls the behavior of the decentralized polymorphic system and t
 |-----|---------|-------------|
 | `handshake_timeout` | `10` (s) | Deadline for the protocol handshake. Raise for very slow links or heavily loaded nodes. |
 | `metadata_deadline` | `60` (s) | Deadline for receiving object metadata after the handshake. Raise for very large metadata batches. |
-| `max_concurrent_connections` | `1000` | Simultaneous replication connections accepted by the propagation server. |
+| `max_concurrent_connections` | `1000` | Simultaneous replication connections accepted by the propagation server. This is the replication/propagation bound, independent of admission capacity (exposed as `replication_limit` in `/health/detailed` `connection_capacity`). |
+| `connection_capacity_model` | `fixed` | Admission per-connection memory estimate: `fixed` (default) keeps the historical 4 MiB (`EstimatedPerConnRAMBytes`); `derived` (opt-in, #1448) sums bounded buffer allowances × 4 safety factor (clamped 512 KiB–16 MiB). Any other value fails load with `EINVAL`. Capacity remains clamped to 32–10000. |
 | `homeostasis_interval` | `10` (s) | How often admission samples host CPU/memory to adjust the connection limit. Shorten for fast-moving load, lengthen to reduce sampling overhead. |
 | `homeostasis_moderate_water` | `80` (%) | CPU or memory percentage above which the admission limit drops to `homeostasis_moderate_limit`. Raise on dedicated storage nodes; lower for shared or memory-tight hosts. |
 | `homeostasis_critical_water` | `90` (%) | CPU or memory percentage above which the admission limit drops to `homeostasis_critical_limit`. Must be greater than the moderate water mark and at most 100. |
