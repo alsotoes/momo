@@ -272,6 +272,10 @@ type CASStore struct {
 	gcRuns    atomic.Uint64
 	gcEvicted atomic.Uint64
 
+	// Access-heat bounded sketch (#1442). Nil until EnableAccessHeat arms it;
+	// the read path pays one nil pointer load when disabled.
+	heat atomic.Pointer[accessHeatTable]
+
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
 	metaCache    map[string]*cachedMeta
@@ -667,6 +671,7 @@ func (s *CASStore) Get(name string) (rc io.ReadCloser, meta common.FileMetadata,
 	if blobErr != nil {
 		return nil, common.FileMetadata{}, blobErr
 	}
+	s.RecordAccess(hash)
 
 	// 🛡️ Zero-Crash: Ensure file is closed if subsequent metadata lookups fail.
 	defer func() {

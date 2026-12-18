@@ -648,6 +648,10 @@ type ConfigurationRebalance struct {
 	PlacementScanCap int
 	// DryRun logs intended migrations without pushing or dropping bytes.
 	DryRun bool
+	// AccessHeatEnabled makes R11 shed selection prefer cold blobs using the
+	// bounded in-memory access-heat sketch (#1442). Default false keeps the
+	// historical oldest-write coldness proxy.
+	AccessHeatEnabled bool
 }
 
 // Permission represents a S3/bucket operation permission.

@@ -233,9 +233,15 @@ rule and the cluster converges as a side effect (stigmergy, not scheduling).
 
 - **Disk-pressure shedding (`[rebalance]`, default disabled)**: each tick
   compares local used-disk percentage against `disk_high_water`; above it, the
-  node moves its coldest blobs (oldest write time as the access proxy, capped by
-  `max_shed_per_cycle`) to a peer that already holds a replica, and stops at
-  `disk_low_water`.
+  node moves its coldest blobs (oldest write time as the default access proxy,
+  capped by `max_shed_per_cycle`) to a peer that already holds a replica, and
+  stops at `disk_low_water`. With `[rebalance] access_heat_enabled=true` (#1442),
+  `CASStore.Get` records reads in a bounded 4096-bucket lock-free access-heat
+  sketch (approx, in-memory, halved each rebalance cycle); shed and join-migration
+  ordering then prefers least-accessed blobs with oldest-write fallback for
+  disabled/unknown heat. Drops/GC clear the bucket; `access_heat` health and
+  `momo_access_heat_*` gauges expose buckets used, observations, and hot/fallback
+  evictions. Heat is a placement hint only, never a durability input.
 - **Membership migration**: when a configured peer joins, blobs whose CRUSH
   placement moved to that peer and no longer includes this node are pushed and
   then dropped locally.

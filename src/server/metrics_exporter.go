@@ -24,6 +24,7 @@ import (
 	"github.com/alsotoes/momo/src/metrics"
 	"github.com/alsotoes/momo/src/p2p"
 	"github.com/alsotoes/momo/src/replication_order"
+	"github.com/alsotoes/momo/src/storage"
 	"github.com/alsotoes/momo/src/transport"
 )
 
@@ -55,6 +56,12 @@ type storageStatsProvider interface {
 // implemented by CASStore (#1446).
 type metadataHintStatsProvider interface {
 	MetadataHintStats() (pending int64, oldestUnixNano int64, err error)
+}
+
+// accessHeatStatsProvider is the optional bounded access-heat telemetry source
+// implemented by CASStore (#1442).
+type accessHeatStatsProvider interface {
+	AccessHeatStats() storage.AccessHeatStats
 }
 
 // clusterStatsProvider is the optional scrape-time P2P/cluster gauge source
@@ -152,6 +159,16 @@ type MetricsCollector struct {
 
 	reloadTunablesMu sync.RWMutex
 	reloadTunables   func([]byte) error
+}
+
+// AccessHeatHealth is the /health/detailed access-heat telemetry block (#1442).
+type AccessHeatHealth struct {
+	Enabled           bool   `json:"enabled"`
+	BucketCapacity    int    `json:"bucket_capacity"`
+	BucketsUsed       int    `json:"buckets_used"`
+	TotalObservations uint64 `json:"total_observations"`
+	EvictionsHot      uint64 `json:"evictions_hot"`
+	EvictionsFallback uint64 `json:"evictions_fallback"`
 }
 
 // PhiFailureDetectorHealth is the /health/detailed phi detector block (#1459).
@@ -575,6 +592,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeConnectionCapacityMetrics(w)
 	m.writeGossipTunablesMetrics(w)
 	m.writePhiMetrics(w)
+	m.writeAccessHeatMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
 	m.writeLatencyHistograms(w)
@@ -719,6 +737,34 @@ func (m *MetricsCollector) writePhiMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_phi_suspicions_total Phi-triggered suspicion transitions.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_phi_suspicions_total counter\n")
 	_, _ = fmt.Fprintf(w, "momo_phi_suspicions_total %d\n", st.Suspicions)
+}
+
+// writeAccessHeatMetrics emits the bounded access-heat sketch telemetry
+// (#1442). Zero values render when the store does not support the sketch.
+func (m *MetricsCollector) writeAccessHeatMetrics(w io.Writer) {
+	var st storage.AccessHeatStats
+	if p, ok := m.storageOverride.(accessHeatStatsProvider); ok && p != nil {
+		st = p.AccessHeatStats()
+	}
+	enabled := 0
+	if st.Enabled {
+		enabled = 1
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_access_heat_enabled Whether bounded access-heat tracking is armed.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_access_heat_enabled gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_access_heat_enabled %d\n", enabled)
+	_, _ = fmt.Fprintf(w, "# HELP momo_access_heat_buckets_used Non-empty access-heat buckets.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_access_heat_buckets_used gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_access_heat_buckets_used %d\n", st.BucketsUsed)
+	_, _ = fmt.Fprintf(w, "# HELP momo_access_heat_observations_total Total read observations recorded.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_access_heat_observations_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_access_heat_observations_total %d\n", st.TotalObservations)
+	_, _ = fmt.Fprintf(w, "# HELP momo_access_heat_evictions_hot_total Shed blobs with observed heat.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_access_heat_evictions_hot_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_access_heat_evictions_hot_total %d\n", st.EvictionsHot)
+	_, _ = fmt.Fprintf(w, "# HELP momo_access_heat_evictions_fallback_total Shed blobs with no observed heat.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_access_heat_evictions_fallback_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_access_heat_evictions_fallback_total %d\n", st.EvictionsFallback)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -970,6 +1016,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		GossipTunables *GossipTunablesHealth `json:"gossip_tunables,omitempty"`
 		// PhiFailureDetector is omitted when phi detection is disabled (#1459).
 		PhiFailureDetector *PhiFailureDetectorHealth `json:"phi_failure_detector,omitempty"`
+		// AccessHeat is omitted when the storage provider lacks AccessHeatStats (#1442).
+		AccessHeat *AccessHeatHealth `json:"access_heat,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -1072,6 +1120,19 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var accessHeat *AccessHeatHealth
+	if hp, ok := m.storageOverride.(accessHeatStatsProvider); ok && hp != nil {
+		st := hp.AccessHeatStats()
+		accessHeat = &AccessHeatHealth{
+			Enabled:           st.Enabled,
+			BucketCapacity:    st.BucketCapacity,
+			BucketsUsed:       st.BucketsUsed,
+			TotalObservations: st.TotalObservations,
+			EvictionsHot:      st.EvictionsHot,
+			EvictionsFallback: st.EvictionsFallback,
+		}
+	}
+
 	var phiHealth *PhiFailureDetectorHealth
 	if st := m.phiStatusNow(); st != nil && st.Mode != "" && st.Mode != p2p.PhiModeOff {
 		scores := make(map[string]float64, len(st.Scores))
@@ -1106,6 +1167,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ConnectionCapacity:      m.connectionCapacityNow(),
 		GossipTunables:          gossipTunables,
 		PhiFailureDetector:      phiHealth,
+		AccessHeat:              accessHeat,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

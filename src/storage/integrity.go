@@ -250,6 +250,8 @@ func (s *CASStore) scrubBlob(hash string) (canceled, quarantined bool, err error
 // blob deletion (possibly network I/O for S3 backends) runs outside the write
 // transaction, mirroring the orphan-deletion pattern.
 func (s *CASStore) quarantine(hash string) error {
+	s.RecordHeatEviction(hash)
+	s.ClearAccessHeat(hash)
 	if delErr := s.blobs.DeleteBlob(hash); delErr != nil {
 		log.Printf("AUDIT: STORAGE SCRUB failed to delete corrupted blob %s: %v", hash, delErr)
 		return delErr

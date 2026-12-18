@@ -116,5 +116,7 @@ func (s *CASStore) BlobSize(hash string) (size int64, err error) {
 // so the object stays readable through the survivor path (R2-C1).
 func (s *CASStore) DropBlob(hash string) (err error) {
 	defer common.RecoverErr("CASStore.DropBlob", &err)
+	s.RecordHeatEviction(hash)
+	s.ClearAccessHeat(hash)
 	return s.blobs.DeleteBlob(hash)
 }

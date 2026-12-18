@@ -24,6 +24,7 @@ related:
   - 101-connection-capacity-from-buffers
   - 102-gossip-tunables-without-restart
   - 103-phi-accrual-without-guessing
+  - 104-cold-data-from-access-heat
 ---
 
 Momo was designed as a "metrics-driven controller" — a cluster that changes its

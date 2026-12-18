@@ -152,9 +152,13 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 	if err != nil {
 		return 0, err
 	}
-	// Coldness proxy: oldest write first. No access counters exist yet, and
-	// the oldest blob is the best available guess at "least recently useful".
-	sort.Slice(blobs, func(i, j int) bool { return blobs[i].ModTime < blobs[j].ModTime })
+	if rc.AccessHeatEnabled && cs.AccessHeatEnabled() {
+		cs.DecayAccessHeat()
+	}
+	// Coldness: with access heat enabled prefer the least-accessed blobs
+	// (bucket sketch, #1442), tying on oldest write; otherwise keep the
+	// historical oldest-write proxy.
+	sortBlobsForShedding(blobs, cs, rc)
 
 	for _, blob := range blobs {
 		if moved >= rc.MaxShedPerCycle || usedPct <= rc.DiskLowWater {
@@ -189,6 +193,22 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 	return moved, nil
 }
 
+// sortBlobsForShedding orders local blobs cold-first. Access heat is a
+// placement hint only: when disabled or unknown it falls back to oldest write.
+func sortBlobsForShedding(blobs []storage.BlobInfo, cs *storage.CASStore, rc common.ConfigurationRebalance) {
+	if rc.AccessHeatEnabled && cs != nil && cs.AccessHeatEnabled() {
+		sort.Slice(blobs, func(i, j int) bool {
+			hi, hj := cs.AccessHeat(blobs[i].Hash), cs.AccessHeat(blobs[j].Hash)
+			if hi != hj {
+				return hi < hj
+			}
+			return blobs[i].ModTime < blobs[j].ModTime
+		})
+		return
+	}
+	sort.Slice(blobs, func(i, j int) bool { return blobs[i].ModTime < blobs[j].ModTime })
+}
+
 // onPeerJoin migrates blobs whose placement moved to the joining peer: the
 // cluster config is static, so a "join" is a configured peer becoming
 // reachable, and the blobs it should hold were previously stored locally.
@@ -216,7 +236,7 @@ func (r *rebalanceRunner) migrateToPeer(ctx context.Context, peerID int) (int, e
 	if err != nil {
 		return 0, err
 	}
-	sort.Slice(blobs, func(i, j int) bool { return blobs[i].ModTime < blobs[j].ModTime })
+	sortBlobsForShedding(blobs, r.store, r.cfg)
 	moved := 0
 	for _, blob := range blobs {
 		if moved >= r.cfg.MaxShedPerCycle || ctx.Err() != nil {
