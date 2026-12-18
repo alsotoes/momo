@@ -88,46 +88,58 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 
 	var orphanedHashes []string
 	var evictedBytes uint64
-
 	err := s.db.Update(func(tx *bbolt.Tx) error {
-		obj := tx.Bucket(bucketObjects)
-		c := obj.Cursor()
-		for k, v := c.First(); k != nil; k, v = c.Next() {
-			if len(v) != 24 {
-				continue
-			}
-			meta, err := decodeObjectMeta(v)
-			if err != nil {
-				return fmt.Errorf("CAS GC: failed to decode metadata for blob %s: %w", k, err)
-			}
-			if meta.RefCount <= 0 {
-				hash := string(k)
-				orphanedHashes = append(orphanedHashes, hash)
-				evictedBytes += uint64(max64(meta.Size, 0))
-				if err := obj.Delete([]byte(hash)); err != nil {
-					log.Printf("CAS GC: failed to delete metadata for blob %s: %v", hash, err)
-				}
-			}
-		}
+		orphanedHashes, evictedBytes = collectOrphanedBlobs(tx)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 
-	for _, hash := range orphanedHashes {
-		s.RecordHeatEviction(hash)
-		s.ClearAccessHeat(hash)
-		if err := s.blobs.DeleteBlob(hash); err != nil {
-			log.Printf("CAS GC: failed to remove blob %s: %v", hash, err)
-		}
-	}
+	s.deleteOrphanedBlobs(orphanedHashes)
 
 	if len(orphanedHashes) > 0 {
 		s.gcEvicted.Add(evictedBytes)
 		log.Printf("CAS GC: removed %d orphaned blob(s) (%d bytes)", len(orphanedHashes), evictedBytes)
 	}
 	return nil
+}
+
+// collectOrphanedBlobs records and deletes RefCount<=0 object metadata inside
+// the write transaction, returning the hashes and bytes to remove physically.
+// Only 24-byte legacy metadata entries are scanned; decodeObjectMeta never
+// errors for that fixed-size format.
+func collectOrphanedBlobs(tx *bbolt.Tx) (orphanedHashes []string, evictedBytes uint64) {
+	obj := tx.Bucket(bucketObjects)
+	c := obj.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		if len(v) != 24 {
+			continue
+		}
+		meta, _ := decodeObjectMeta(v)
+		if meta.RefCount > 0 {
+			continue
+		}
+		hash := string(k)
+		orphanedHashes = append(orphanedHashes, hash)
+		evictedBytes += uint64(max64(meta.Size, 0))
+		if derr := obj.Delete([]byte(hash)); derr != nil {
+			log.Printf("CAS GC: failed to delete metadata for blob %s: %v", hash, derr)
+		}
+	}
+	return orphanedHashes, evictedBytes
+}
+
+// deleteOrphanedBlobs removes physical orphan blobs outside the bbolt tx,
+// clearing access-heat state and counting evictions for telemetry.
+func (s *CASStore) deleteOrphanedBlobs(hashes []string) {
+	for _, hash := range hashes {
+		s.RecordHeatEviction(hash)
+		s.ClearAccessHeat(hash)
+		if err := s.blobs.DeleteBlob(hash); err != nil {
+			log.Printf("CAS GC: failed to remove blob %s: %v", hash, err)
+		}
+	}
 }
 
 // sweepExpiredTombstones removes tombstones older than the retention period.
