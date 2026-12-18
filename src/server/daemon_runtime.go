@@ -278,7 +278,7 @@ func (rt *daemonRuntime) applyTunablesPatch(body []byte) error {
 		return fmt.Errorf("decode tunables patch: %w: %w", syscall.EINVAL, err)
 	}
 	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if dec.Decode(&extra) != io.EOF {
 		return fmt.Errorf("trailing data after tunables patch: %w", syscall.EINVAL)
 	}
 	return rt.gossip.ApplyTunablesPatch(patch, "admin")

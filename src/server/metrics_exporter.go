@@ -1114,6 +1114,41 @@ func (m *MetricsCollector) learnedStateNow() (ls *LearnedState) {
 	return m.learnedState()
 }
 
+// reloadTunablesEndpoint builds the POST /reload-tunables handler (#1449).
+// Kept out of StartMetricsServer to keep its cognitive complexity bounded.
+func reloadTunablesEndpoint(collector *MetricsCollector) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		fn := collector.reloadTunablesNow()
+		if fn == nil {
+			http.Error(w, "Tunables reload is not enabled", http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+		if err != nil {
+			http.Error(w, "Invalid request body", http.StatusBadRequest)
+			return
+		}
+		if len(body) > 4096 {
+			http.Error(w, "Tunables payload too large", http.StatusBadRequest)
+			return
+		}
+		if err := fn(body); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, syscall.EINVAL) {
+				status = http.StatusBadRequest
+			}
+			http.Error(w, "Tunables reload failed: "+common.SanitizeLog(err.Error()), status)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Tunables reloaded\n"))
+	}
+}
+
 func StartMetricsServer(ctx context.Context, host string, port int, collector *MetricsCollector, reloadFn func() error, adminToken string) {
 	if port <= 0 {
 		return
@@ -1150,36 +1185,7 @@ func StartMetricsServer(ctx context.Context, host string, port int, collector *M
 	// P2P gossip/SWIM runtime tunables reload (#1449). Always registered so a
 	// daemon that starts without P2P returns 404 (disabled) rather than 403/500;
 	// bounded body, protected like /reload-secrets.
-	mux.HandleFunc("/reload-tunables", requireMutationAuth(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		fn := collector.reloadTunablesNow()
-		if fn == nil {
-			http.Error(w, "Tunables reload is not enabled", http.StatusNotFound)
-			return
-		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 4097))
-		if err != nil {
-			http.Error(w, "Invalid request body", http.StatusBadRequest)
-			return
-		}
-		if len(body) > 4096 {
-			http.Error(w, "Tunables payload too large", http.StatusBadRequest)
-			return
-		}
-		if err := fn(body); err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, syscall.EINVAL) {
-				status = http.StatusBadRequest
-			}
-			http.Error(w, "Tunables reload failed: "+common.SanitizeLog(err.Error()), status)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("Tunables reloaded\n"))
-	}, adminToken, host))
+	mux.HandleFunc("/reload-tunables", requireMutationAuth(reloadTunablesEndpoint(collector), adminToken, host))
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	ln, err := net.Listen("tcp", addr)
