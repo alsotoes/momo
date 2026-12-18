@@ -429,9 +429,15 @@ durability for deployments that cannot lose a name when a node dies.
   `metadata_hints` bucket keyed by peer + name (one-hour TTL, 4096 hints per
   peer, oldest pruned first). `ReplayMetadataHints` re-sends each hint when the
   peer is alive and deletes it only after the acknowledgement, so a brief outage
-  does not depend on read repair or on the next write to converge. A five-minute
+  does not depend on read repair or on the next write to converge. A periodic
   sweep replays hints for peers already ALIVE, so a missed transition cannot
-  strand a hint until an unrelated flap.
+  strand a hint until an unrelated flap. The sweep cadence is
+  `[momofs] metadata_hint_replay_seconds` (default 300 s, valid 5–3600 s,
+  `EINVAL` outside range; #1446); per-peer in-flight serialization prevents the
+  ALIVE hook and sweep from interleaving duplicate replays. Pending hint count
+  and oldest-hint replay lag are exported as `momo_metadata_hints_pending` and
+  `momo_metadata_hint_replay_lag_seconds`, with an optional `metadata_hints`
+  block in `/health/detailed`.
 - **Backup/restore**: `momo backup/restore` (`--output`, `--compress`, `--force`)
   wraps BoltDB snapshot I/O for point-in-time recovery.
 - **Scope**: behind `[momofs] enabled=true` + `metadata_replication > 1`. With it

@@ -20,6 +20,7 @@ related:
   - 055-adaptive-volume-storage
   - "056-s3-versioning-on-cas"
   - 099-when-the-clock-says-tomorrow
+  - 100-hints-that-wait-for-the-sweep
 ---
 
 Momo was designed as a "metrics-driven controller" — a cluster that changes its

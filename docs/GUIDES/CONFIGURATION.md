@@ -226,6 +226,8 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_replication_clock_skew_seconds` | gauge | Max observed future skew on replication-mode updates (#1447) |
     | `momo_replication_clock_skew_refusals_total` | counter | Mode updates refused beyond the fixed ten-minute clock-skew guard (#1447) |
     | `momo_replication_clock_skew_last_refusal_timestamp_seconds` | gauge | Unix time of the last clock-skew refusal (#1447) |
+    | `momo_metadata_hints_pending` | gauge | Pending metadata hints awaiting replay (#1446) |
+    | `momo_metadata_hint_replay_lag_seconds` | gauge | Age of the oldest pending metadata hint (#1446) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -249,7 +251,9 @@ This section controls the behavior of the decentralized polymorphic system and t
 > `replication_clock_skew` block (#1447: max observed skew, refusal count, last
 > refusal timestamp and sanitized source). The replication clock-skew guard is
 > fixed at ten minutes and is intentionally not configurable: fix the time
-> source on the offending node, do not weaken the guard. See
+> source on the offending node, do not weaken the guard. `/health/detailed` also
+> includes a `metadata_hints` block (pending count, oldest timestamp, replay lag)
+> when the storage stats provider supports it (#1446). See
 > [ADAPTIVE_GAPS](../REFERENCE/ADAPTIVE_GAPS.md).
 
 ### [server] — Network Deadlines (optional, #1149)
@@ -880,6 +884,11 @@ FUSE transport itself is selected at launch with `-imp fs`.
     -   **Description:** Lifetime of the local metadata cache. **Not implemented** — no such cache exists, so setting this key is a **load error** (#1323).
     -   **Type:** Duration
     -   **Default:** `60s`
+
+-   **`metadata_hint_replay_seconds`**
+    -   **Description:** How often pending metadata hints are swept for peers already `ALIVE` (the missed-transition fallback; immediate replay on the ALIVE transition is unchanged). Valid range `5`–`3600` seconds; values outside fail loading with `EINVAL`. Hint TTL (1 h) and per-peer cap (4096) are unchanged (#1446).
+    -   **Type:** Integer
+    -   **Default:** `300`
 
 ### [s3] (optional)
 

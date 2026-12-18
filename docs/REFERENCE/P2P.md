@@ -256,9 +256,15 @@ map, so no coordinator is involved.
 fans out misses the record. The coordinator stores the encoded RPC in `metadata_hints`
 (keyed by peer + name), and replays it when SWIM reports that peer `ALIVE` again
 (`ReplayMetadataHints`), deleting the hint only after the acknowledgement. A
-five-minute sweep (`ReplayAllHints`) also replays pending hints for peers that are
+periodic sweep (`ReplayAllHints`) also replays pending hints for peers that are
 already ALIVE, covering a missed transition (a restart, or a hook installed after
-the peer returned) so a hint cannot wait for an unrelated peer flap. Hints
+the peer returned) so a hint cannot wait for an unrelated peer flap. The sweep
+cadence is `[momofs] metadata_hint_replay_seconds` (default 300 s, valid
+5–3600 s; #1446), and a per-peer in-flight guard prevents the ALIVE hook and
+sweep from interleaving duplicate replays. Pending hints and the oldest hint
+age are exported as `momo_metadata_hints_pending` and
+`momo_metadata_hint_replay_lag_seconds`; `/health/detailed` includes an optional
+`metadata_hints` block. Hints
 expire after one hour and are capped at 4096 per peer (oldest pruned first); a
 replayed record with an older vector clock is ignored, so replay is idempotent.
 Hint storage failures are audited and never fail the caller: they weaken eventual

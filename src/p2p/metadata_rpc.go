@@ -263,6 +263,11 @@ type MetadataRPCProvider struct {
 	// quorumOverride is the configured metadata write/delete quorum (0 = strict
 	// majority of the replica set), from [momofs] metadata_quorum (#1323).
 	quorumOverride int
+
+	// replayMu guards replaying: per-peer in-flight guard so the ALIVE hook and
+	// periodic sweep cannot interleave duplicate hint replays (#1446).
+	replayMu  sync.Mutex
+	replaying map[int32]struct{}
 }
 
 type pendingMetadata struct {

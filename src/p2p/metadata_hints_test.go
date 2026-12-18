@@ -227,6 +227,40 @@ func TestStoreMetadataHintCapPrunesOldest(t *testing.T) {
 	}
 }
 
+func TestReplayGuardSerializesPerPeer(t *testing.T) {
+	p := NewMetadataRPCProvider(0, nil, nil, nil)
+	if !p.tryBeginReplay(2) {
+		t.Fatal("first begin must succeed")
+	}
+	if p.tryBeginReplay(2) {
+		t.Fatal("same-peer concurrent replay must be skipped")
+	}
+	if !p.tryBeginReplay(3) {
+		t.Fatal("different peer must not be blocked")
+	}
+	p.endReplay(2)
+	if !p.tryBeginReplay(2) {
+		t.Fatal("guard must be released after replay completes")
+	}
+	p.endReplay(2)
+	p.endReplay(3)
+}
+
+func TestReplayMetadataHintsReleasesGuardAfterFailure(t *testing.T) {
+	p, _, store := newHintProvider(t, map[int32]bool{1: true}) // peer 2 down
+	if _, err := p.PutMetadata(&PutMetadataArgs{Name: "a.txt", Hash: "h", Size: 1}); err != nil {
+		t.Fatalf("PutMetadata: %v", err)
+	}
+	p.ReplayMetadataHints(2) // fails and must release guard
+	if remaining, _ := store.ListMetadataHints(2); len(remaining) != 1 {
+		t.Fatalf("failed replay must keep hint, got %+v", remaining)
+	}
+	if !p.tryBeginReplay(2) {
+		t.Fatal("guard not released after failed replay")
+	}
+	p.endReplay(2)
+}
+
 func TestReplayAllHintsSkipsPeersThatAreNotAlive(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	p, tr, store := newHintProvider(t, map[int32]bool{1: true}) // peer 2 down, 1 alive

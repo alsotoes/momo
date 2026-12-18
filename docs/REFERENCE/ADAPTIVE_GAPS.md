@@ -38,20 +38,13 @@ Decision rules (from #1403):
 | Peer-hop observation guards | `peer-hop-observation-fixes-v1` | Peer forwards keep negotiated mode (no contextual flip/under-replication), peer hops skip data-path observations, non-controllers record local PrimarySplay feedback under `node_local_observation`. |
 | Contextual size-bucket gate | `contextual-size-routing-v1` | Rejects `size_buckets` at load when `replication_order` has no Chain/Splay; mixed orders keep buckets and emit one audit warning when PrimarySplay ignores them (#1482). |
 | Replication clock-skew telemetry | `clock-skew-telemetry-v1` | Fixed ten-minute guard unchanged; max observed future skew, skew refusal count, last refusal timestamp/source in Prometheus and `/health/detailed` (#1447). |
+| Metadata-hint replay cadence | `metadata-hint-replay-v1` | `[momofs] metadata_hint_replay_seconds` (default 300, range 5–3600), immediate ALIVE replay unchanged, per-peer replay serialization, pending-hint/replay-lag metrics and health (#1446). |
 
 ---
 
 ## 2. Remaining candidates
 
 Ordered by expected operational impact, not effort.
-
-### 2.1 Metadata-hint replay interval (5 min)
-
-- **Where:** `src/server/version_replication.go`.
-- **Risk:** after a lost hint, convergence waits up to five minutes regardless of how short the metadata cache TTL is.
-- **Precedent:** DNS negative caching and Redis active-expire sweep both scale with the TTL they enforce.
-- **Recommendation:** derive from the metadata cache TTL once it is implemented, or expose `[momofs] metadata_hint_replay` with the current default. Keep a floor to avoid a busy loop.
-- **Trigger:** metadata cache/TTL work (#1323 follow-up).
 
 ### 2.4 Connection-capacity model (4 MiB per connection, 10k clamp)
 

@@ -608,6 +608,14 @@ func loadCoordinationFailoverConfig(section *ini.Section) (ConfigurationCoordina
 	return cf, nil
 }
 
+// Metadata-hint replay sweep bounds (#1446). The default preserves the
+// historical five-minute sweep; the floor prevents a busy loop.
+const (
+	DefaultMetadataHintReplaySeconds = 300
+	MinMetadataHintReplaySeconds     = 5
+	MaxMetadataHintReplaySeconds     = 3600
+)
+
 func loadMomofsConfig(section *ini.Section) (ConfigurationMomofs, error) {
 	var momofsCfg ConfigurationMomofs
 	momofsCfg.Enabled = section.Key("enabled").MustBool(false)
@@ -619,6 +627,15 @@ func loadMomofsConfig(section *ini.Section) (ConfigurationMomofs, error) {
 		// silently do nothing.
 		return ConfigurationMomofs{}, fmt.Errorf("'metadata_ttl' is not implemented yet (no metadata cache): see https://github.com/alsotoes/momo/issues/1323: %w", syscall.ENOTSUP)
 	}
+	replay, err := optionalInt(section, "metadata_hint_replay_seconds", DefaultMetadataHintReplaySeconds)
+	if err != nil {
+		return ConfigurationMomofs{}, err
+	}
+	if replay < MinMetadataHintReplaySeconds || replay > MaxMetadataHintReplaySeconds {
+		return ConfigurationMomofs{}, fmt.Errorf("'metadata_hint_replay_seconds' must be in [%d, %d], got %d: %w",
+			MinMetadataHintReplaySeconds, MaxMetadataHintReplaySeconds, replay, syscall.EINVAL)
+	}
+	momofsCfg.MetadataHintReplaySeconds = replay
 
 	// Backward compat: accept deprecated "consistency" key but log warning
 	if consistency := section.Key("consistency").String(); consistency != "" {
