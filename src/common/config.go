@@ -1607,24 +1607,24 @@ func parseP2PPhiMode(section *ini.Section) (string, error) {
 	}
 }
 
-func p2pBoundedInt(section *ini.Section, key string, def, min, max int) (int, error) {
+func p2pBoundedInt(section *ini.Section, key string, def, lower, upper int) (int, error) {
 	if !section.HasKey(key) {
 		return def, nil
 	}
 	v, err := section.Key(key).Int()
-	if err != nil || v < min || v > max {
-		return 0, fmt.Errorf("'%s' must be an integer in [%d, %d]: %w", key, min, max, syscall.EINVAL)
+	if err != nil || v < lower || v > upper {
+		return 0, fmt.Errorf("'%s' must be an integer in [%d, %d]: %w", key, lower, upper, syscall.EINVAL)
 	}
 	return v, nil
 }
 
-func p2pBoundedFloat(section *ini.Section, key string, def, min, max float64) (float64, error) {
+func p2pBoundedFloat(section *ini.Section, key string, def, lower, upper float64) (float64, error) {
 	if !section.HasKey(key) {
 		return def, nil
 	}
 	v, err := section.Key(key).Float64()
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < min || v > max {
-		return 0, fmt.Errorf("'%s' must be a number in [%v, %v]: %w", key, min, max, syscall.EINVAL)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < lower || v > upper {
+		return 0, fmt.Errorf("'%s' must be a number in [%v, %v]: %w", key, lower, upper, syscall.EINVAL)
 	}
 	return v, nil
 }

@@ -779,43 +779,44 @@ func (g *Gossiper) suspicionLoop() {
 func (g *Gossiper) checkSuspicion() {
 	tun := g.Tunables()
 	now := time.Now()
-	peers := g.transport.Peers().All()
-	var enforcePhi bool
-	if g.phi != nil {
-		enforcePhi = g.phi.cfg.Mode == PhiModeEnforce
-	}
-
-	for _, p := range peers {
+	enforcePhi := g.phi != nil && g.phi.cfg.Mode == PhiModeEnforce
+	for _, p := range g.transport.Peers().All() {
 		if p.ID == g.cfg.LocalID {
 			continue
 		}
-		elapsed := now.Sub(p.LastSeen())
-		timeout := g.adaptiveTimeoutFor(p.ID, tun.SuspicionTimeout)
-		switch p.State() {
-		case PeerStateAlive:
-			if elapsed > timeout {
-				g.setPeerState(p, PeerStateSuspect)
-				log.Printf("Gossip: peer %d marked SUSPECT (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
-			}
-		case PeerStateSuspect:
-			if elapsed > 2*timeout {
-				g.setPeerState(p, PeerStateOffline)
-				log.Printf("Gossip: peer %d marked OFFLINE (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
-				g.cbMu.RLock()
-				onLeave := g.onLeave
-				g.cbMu.RUnlock()
-				if onLeave != nil {
-					onLeave(p.ID)
-				}
+		g.evaluatePeerSuspicion(p, now, g.adaptiveTimeoutFor(p.ID, tun.SuspicionTimeout), enforcePhi)
+	}
+}
+
+// evaluatePeerSuspicion runs the existing timeout transitions and the
+// optional phi input for one peer.
+func (g *Gossiper) evaluatePeerSuspicion(p *Peer, now time.Time, timeout time.Duration, enforcePhi bool) {
+	elapsed := now.Sub(p.LastSeen())
+	switch p.State() {
+	case PeerStateAlive:
+		if elapsed > timeout {
+			g.setPeerState(p, PeerStateSuspect)
+			log.Printf("Gossip: peer %d marked SUSPECT (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
+		}
+	case PeerStateSuspect:
+		if elapsed > 2*timeout {
+			g.setPeerState(p, PeerStateOffline)
+			log.Printf("Gossip: peer %d marked OFFLINE (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
+			g.cbMu.RLock()
+			onLeave := g.onLeave
+			g.cbMu.RUnlock()
+			if onLeave != nil {
+				onLeave(p.ID)
 			}
 		}
-		if g.phi != nil {
-			dec := g.phi.Evaluate(p.ID, now, enforcePhi)
-			if enforcePhi && dec.Suspect && p.State() == PeerStateAlive {
-				g.setPeerState(p, PeerStateSuspect)
-				log.Printf("Gossip: peer %d marked SUSPECT (phi=%.2f > %.2f)", p.ID, dec.Phi, g.phi.cfg.Threshold)
-			}
-		}
+	}
+	if g.phi == nil {
+		return
+	}
+	dec := g.phi.Evaluate(p.ID, now, enforcePhi)
+	if enforcePhi && dec.Suspect && p.State() == PeerStateAlive {
+		g.setPeerState(p, PeerStateSuspect)
+		log.Printf("Gossip: peer %d marked SUSPECT (phi=%.2f > %.2f)", p.ID, dec.Phi, g.phi.cfg.Threshold)
 	}
 }
 
