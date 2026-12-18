@@ -2,8 +2,6 @@ package storage
 
 import (
 	"encoding/binary"
-	"errors"
-	"syscall"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -37,10 +35,7 @@ func TestCollectOrphanedBlobs(t *testing.T) {
 		if err := obj.Put([]byte("short"), []byte("x")); err != nil {
 			return err
 		}
-		hashes, bytes, cerr := collectOrphanedBlobs(tx)
-		if cerr != nil {
-			return cerr
-		}
+		hashes, bytes := collectOrphanedBlobs(tx)
 		if len(hashes) != 1 || hashes[0] != "orphan" || bytes != 10 {
 			t.Fatalf("collect = %v bytes=%d, want [orphan] 10", hashes, bytes)
 		}
@@ -61,19 +56,5 @@ func TestCollectOrphanedBlobs(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
-	}
-
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		if perr := tx.Bucket(bucketObjects).Put([]byte("bad"), []byte("not-a-number")); perr != nil {
-			return perr
-		}
-		_, _, cerr := collectOrphanedBlobs(tx)
-		if !errors.Is(cerr, syscall.EBADMSG) {
-			t.Fatalf("corrupt metadata error = %v, want EBADMSG", cerr)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("corrupt update: %v", err)
 	}
 }

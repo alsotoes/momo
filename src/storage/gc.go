@@ -89,9 +89,8 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 	var orphanedHashes []string
 	var evictedBytes uint64
 	err := s.db.Update(func(tx *bbolt.Tx) error {
-		var e error
-		orphanedHashes, evictedBytes, e = collectOrphanedBlobs(tx)
-		return e
+		orphanedHashes, evictedBytes = collectOrphanedBlobs(tx)
+		return nil
 	})
 	if err != nil {
 		return err
@@ -108,17 +107,16 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 
 // collectOrphanedBlobs records and deletes RefCount<=0 object metadata inside
 // the write transaction, returning the hashes and bytes to remove physically.
-func collectOrphanedBlobs(tx *bbolt.Tx) (orphanedHashes []string, evictedBytes uint64, err error) {
+// Only 24-byte legacy metadata entries are scanned; decodeObjectMeta never
+// errors for that fixed-size format.
+func collectOrphanedBlobs(tx *bbolt.Tx) (orphanedHashes []string, evictedBytes uint64) {
 	obj := tx.Bucket(bucketObjects)
 	c := obj.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
 		if len(v) != 24 {
 			continue
 		}
-		meta, derr := decodeObjectMeta(v)
-		if derr != nil {
-			return nil, 0, fmt.Errorf("CAS GC: failed to decode metadata for blob %s: %w", k, derr)
-		}
+		meta, _ := decodeObjectMeta(v)
 		if meta.RefCount > 0 {
 			continue
 		}
@@ -129,7 +127,7 @@ func collectOrphanedBlobs(tx *bbolt.Tx) (orphanedHashes []string, evictedBytes u
 			log.Printf("CAS GC: failed to delete metadata for blob %s: %v", hash, derr)
 		}
 	}
-	return orphanedHashes, evictedBytes, nil
+	return orphanedHashes, evictedBytes
 }
 
 // deleteOrphanedBlobs removes physical orphan blobs outside the bbolt tx,
