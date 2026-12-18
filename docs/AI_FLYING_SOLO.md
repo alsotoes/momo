@@ -31,10 +31,10 @@ The authoritative surface for how agents, plugins and automation operate in this
 - **Rule 70**: Steering rule → reviewer script sync — update `ai_reviewer.py` when adding rules that affect PR review/labeling/commenting/merge
 - **Rule 71**: Master CI gate before new work — wait for all master CI workflows to finish and pass before creating a new branch
 - **Rule 72**: Issue Ownership Gate — assign the issue to `alsotoes`, ensure `bug`/`enhancement` + `automation` labels, before starting any work
-- **Rule 73**: Spec-First Implementation Mandate — every new feature / spec-driven change MUST author an OpenSpec change (`openspec/changes/<id>/`) linked to a GitHub issue BEFORE implementation; the PR MUST include the spec and `Resolves #ISSUE_ID`. Trivial internal bug fixes are exempt from a formal spec but still need a tracking issue; external/fork PRs also require issue + `Resolves #N`
+- **Rule 73**: Spec-First Implementation Mandate — every new feature / spec-driven change MUST author an OpenSpec change (`openspec/changes/<id>/`) linked to a GitHub issue BEFORE implementation; the PR MUST include the spec and `Resolves #ISSUE_ID`. Trivial internal bug fixes are exempt from a formal spec but still need a tracking issue; external/fork PRs also require issue + `Resolves #N`. Docs-only / blog-only PRs (all changed files under `docs/`, zero code/config/spec surface) are exempt from the OpenSpec requirement but still require a tracking issue; rationale posts anchor `artifacts` to an existing spec/ADR
 - **Rule 74**: Seam-Over-Plugins — adaptive/mutating behavior (degraded-read, self-heal/rebuild, R4 momofs FS semantics) MUST be a compile-time Go interface seam (constructor/functional-option injection + compiled-in registry, selected by declarative policy); external dynamic plugins forbidden in the data path (read-only policy feeds only); fast paths concrete/zero-indirect; core trust invariants stay in the auditable core. See `docs/momofs/PLUGIN_ARCHITECTURE.md`
 - **Rule 75**: No Networked pprof on Unauthenticated Listeners — profiling via file-based `go test -cpuprofile/-memprofile` flags only; no `net/http/pprof` listener on the unauthenticated data path (RCE-class surface); future admin endpoint = loopback/Unix socket only, boot-enabled, TLS if it leaves loopback
-- **Rule 76**: Blog Post Per Ratified Change — every ratified feature/enhancement OpenSpec change MUST ship a Hugo-format post in `docs/blog/posts/` (same PR or immediately-following) with date=anchor issue/PR `createdAt` (or earliest code/plan commit), implemented-state grounding (no `docs/momofs/` design presented as shipped), ⚡ Bolt/🛡 Sentinel tags where relevant, plus `artifacts`/`related` front matter. `no-blog` justification exempts internal-only changes. Reviewer enforces (Rule 70)
+- **Rule 76**: Blog Post Per Ratified Change — every ratified feature/enhancement OpenSpec change MUST ship a Hugo-format post in `docs/blog/posts/` (same PR or immediately-following) with date=anchor issue/PR `createdAt` (or earliest code/plan commit), implemented-state grounding (no `docs/momofs/` design presented as shipped), ⚡ Bolt/🛡 Sentinel tags where relevant, plus `artifacts`/`related` front matter. `related` links MUST be bidirectional (`blog_check.py` enforces back-links; add the new slug to each sibling's `related` list). `no-blog` justification exempts internal-only changes. Reviewer enforces (Rule 70)
 - **Rule 77**: ADR Mandate — every ratified feature/enhancement OpenSpec change MUST have an ADR in `docs/adr/NNNN-<change-id>.md` following `docs/adr/template.md`, linking spec + issue + PR + blog post; status `Proposed` → `Accepted` on merge; supersession = new ADR + `Deprecated` old (Fowler)
 - **Rule 78**: ADR-Spec Synchronization — ADRs are auto-generated from specs via `make adr-sync` (context ← proposal, decision ← requirement summaries, status ← tasks.md checkboxes, blog link ← issue match); `make adr-sync-check` validates parity and runs in CI; ADR status never hand-edited
 - **Rule 79**: No Direct Push to Master — all changes go through issue → branch → PR (`Resolves #ISSUE_ID`) → CI → reviewer → merge `--merge --delete-branch`. Doc-only / pre-commit-regen / trivial-refactor / CI-fix / emergency-hotfix exceptions may bypass, but must be tagged in the commit message
@@ -43,6 +43,8 @@ The authoritative surface for how agents, plugins and automation operate in this
 - **Rule 92**: Educational Blog Posts — every post must be a teachable narrative (Real Problem → Why Obvious Solutions Failed → Solution → Principle → Verification → Failure Modes → When NOT to Use), not a changelog.
 - **Rule 93**: Duplicate Jules PR/Branch Consolidation — when Jules opens multiple PRs/branches for the same task, keep the merged canonical PR, close the duplicate with `--delete-branch`, close its auto-trace issue as superseded, and prune the remote. Complements Rule 80 (one PR rebuild) and Rule 90 (reviewer-created issues). Incident: #1112 (merged) vs #1114 (closed).
 - **Rule 94**: Post-Merge Master Gate Verification — merging is not done; wait for the full master run set + Sonar master gate = OK on the merge SHA before reporting done. A red post-merge gate is a same-session hotfix duty. PR checks are never master evidence (Sonar leak-period asymmetry, #1184).
+- **Rule 96**: Transient Infrastructure Flake Triage — rerun a failed job once (`gh run rerun <run-id> --failed`) for non-code infra signals (setup hang, ephemeral-port race, sub-µs bench noise); if it passes, log a flake issue / allowlist entry instead of a fix PR
+- **Rule 97**: Agent Issue-Creation Idempotency — verify an issue was not already created before retrying `gh issue create` after an error; never create duplicate tracking issues (Rule 20)
 
 ## Pre-Flight Checklist
 
@@ -50,11 +52,13 @@ Before starting any autonomous work, verify:
 
 1. **Branch**: `git branch --show-current` shows `master`
 2. **Master is up to date**: `git pull` reports "Already up to date"
-3. **No uncommitted changes**: `git status` shows clean working tree
+3. **No uncommitted changes**: `git status` shows clean working tree. Exception: `.projectmem/summary.md` is auto-modified by project memory tooling and is exempt from the clean-tree gate — never stage or commit it in unrelated work.
 4. **GitHub CLI authenticated**: `gh auth status` shows active account
-5. **Master CI is all-green (Rule 71)**: All CI workflows on `master` must be complete and passing before creating a new branch:
+5. **Master CI is all-green (Rule 71)**: All CI workflows on `master` must be complete and passing before creating a new branch. Filter by the current `origin/master` SHA because `--limit 5` can omit runs (master has more than five workflows):
    ```bash
-   gh run list --branch master --limit 5
+   HEAD=$(git rev-parse origin/master)
+   gh run list --branch master --limit 30 --json name,conclusion,status,headSha \
+     --jq '.[] | select(.headSha|startswith("'"${HEAD:0:8}"'")) | "\(.status) \(.conclusion // "-") \(.name)"'
    ```
    - If any run shows `in_progress` or `queued`: **WAIT**. Poll every 60 seconds until all runs complete.
    - If any run shows `failure`: **STOP**. Diagnose and fix the failure on `master` (per Rule 64) before starting new work.
@@ -98,6 +102,8 @@ gh issue create \
 ```
 Record the issue number (`ISSUE_N`).
 
+**Idempotency (Rule 97):** If `gh issue create` errors or times out, do NOT blindly retry. Check `gh issue list --state open --search "<title>"` first and reuse the issue if it already exists — retries have created duplicates (#862/#863/#864).
+
 **Issue type guidance:**
 - **Bug fix**: `--title "Bug: ..."`, `--label "bug"`
 - **New feature**: `--title "Feature: ..."`, `--label "enhancement"`
@@ -131,7 +137,7 @@ Before implementing, select the RIGHT tool for the question — token efficiency
 
 | Question Type | First Tool (Fastest) | Fallback |
 |---------------|---------------------|----------|
-| "What did we decide about X?" / "Prior discussion on Y?" | `ctx_search "X"` or `ctx_memory get [ids]` | — |
+| "What did we decide about X?" / "Prior discussion on Y?" | `ctx_search "X"` or `ctx_memory get [ids]`; project memory via `projectmem` tools | — |
 | "Where is symbol S defined?" / "Find all usages of S" | `grep -r "S" src/` / `glob "**/*S*.go"` | — |
 | "Where is file/pattern X?" | `glob "pattern"` / `grep "pattern"` | — |
 | "What does the spec/ADR say about Z?" | `read openspec/changes/...` / `docs/adr/...` | — |
@@ -140,7 +146,7 @@ Before implementing, select the RIGHT tool for the question — token efficiency
 | "Token efficiency requested" | `caveman-compress` (inject output as session instructions) | — |
 | **Git operations** | `rtk git <cmd>` (preferred over raw `git`) | `bash "git <cmd>"` |
 
-**Rule**: Start with session memory (`ctx_search`/`ctx_memory`) → targeted tools (`grep`/`glob`/`read`). **Only** escalate to `repomix` for WHOLE-REPO questions. Never dump entire codebase when a grep answers it.
+**Rule**: Start with session memory (`ctx_search`/`ctx_memory`, `projectmem`) → targeted tools (`grep`/`glob`/`read`, `codegraph` for symbols/call paths). **Only** escalate to `repomix` for WHOLE-REPO questions. Never dump entire codebase when a grep answers it. (MemPalace is retired; use `projectmem` + `codegraph`.)
 
 ### Step 2: Create Branch
 ```bash
@@ -227,8 +233,12 @@ Wait until NO checks show `pending`. Then read the reviewer's latest review:
 gh pr view PR_N --json reviews --jq '.reviews[-1].body'
 ```
 
+**Transient infra flake (Rule 96):** If a check fails for non-code reasons — Pentest "Set up Perl" hang to the 30-minute timeout, `bind: address already in use` from `freeAddr`, or sub-µs bench noise outside the Rule 83 allowlist (`DeriveKey*`, `CrushOptimized*`) — rerun the failed job once (`gh run rerun <run-id> --failed`) before editing code. If the rerun passes, log a traceability issue and continue; only persistent failures go to Step 12.
+
 ### Step 11: Evaluate Reviewer Feedback
 - If the review contains `✅`: proceed to Step 14 (merge gate).
+- If the review contains `✅ Docs-only change — no code diff to review.` (Rule 55): proceed to Step 14.
+- Legacy docs-only PR: if `ai_reviewer.py` returned "No relevant changes to review." because `docs/*` was excluded from its diff, and every changed file is under `docs/`, with all checks green and `Resolves #N` linked — may merge under Rule 55/79 without a reviewer `✅`.
 - If the review found issues: proceed to Step 12 (address feedback).
 
 ### Step 12: Address Reviewer Feedback
@@ -268,7 +278,7 @@ If at ANY point you encounter something you don't know or understand:
 ### Step 14: Merge Gate (Rule 55)
 Verify ALL conditions before merging:
 1. All checks pass (including `benchstat`): `gh pr checks PR_N` — none `pending`, none `fail`
-2. Reviewer's latest review contains `✅`
+2. Reviewer's latest review contains `✅` (or `✅ Docs-only change — no code diff to review.`; legacy docs-only PRs with reviewer skipped may use the Rule 55 docs-only exception with all checks green and `Resolves #N`)
 3. If both conditions met, merge:
    ```bash
    gh pr merge PR_N --merge --delete-branch
@@ -485,7 +495,7 @@ Please address these and push updates."
 
 **Critical**: The `gh pr comment` command MUST be run from an authenticated `alsotoes` session (PAT), not from the `GITHUB_TOKEN` used by CI. Comments posted as `github-actions[bot]` will NOT be actioned by Jules.
 
-### Jules PR Takeover/Rebuild Protocol (Rule 79)
+### Jules PR Takeover/Rebuild Protocol (Rule 80)
 
 When a Jules PR requires significant cleanup (rogue commits, wrong dates, bogus Resolves, regressions):
 
@@ -507,7 +517,7 @@ When a Jules PR requires significant cleanup (rogue commits, wrong dates, bogus 
 - Bogus `Resolves #1` → replace with canonical auto-trace issue
 - Missing `jules`/`bug`/`enhancement`/`automation` labels
 
-### Auto-Trace Consolidation Protocol (Rule 80)
+### Auto-Trace Consolidation Protocol (Rule 81)
 
 When multiple auto-trace issues exist for one PR:
 1. Identify canonical (lowest number, OPEN).
@@ -517,7 +527,7 @@ When multiple auto-trace issues exist for one PR:
 
 **Prevention (Rule 90):** The reviewer script (`ai_reviewer.py`) must not CREATE duplicates: it searches existing OPEN auto-trace issues first (`find_existing_auto_trace`), reuses the canonical, and uses the CURRENT PR body from the API (`get_current_pr_body`) instead of the stale webhook payload. The `gemini_reviewer.yml` workflow carries `concurrency: cancel-in-progress: true` per PR so parallel pushes are serialized. If duplicates still appear, that is a Rule 90 bug — fix the script, don't just close the issues.
 
-### Phase-Based Implementation Pattern (Rule 81)
+### Phase-Based Implementation Pattern (Rule 82)
 
 For large features (estimated >1 PR):
 1. **One OpenSpec change**: `openspec/changes/<feature-id>/` with proposal.md, specs/<id>/spec.md, tasks.md.
@@ -527,7 +537,7 @@ For large features (estimated >1 PR):
 5. **Each phase PR**: `Resolves #ISSUE_N` (same issue); `tasks.md` shows phase progress.
 6. **Issue stays OPEN** until final phase merges; auto-closes via `Resolves` on last phase.
 
-### Benchmark Flake Allowlist Pattern (Rule 82)
+### Benchmark Flake Allowlist Pattern (Rule 83)
 
 When a benchmark flakes on CI:
 1. **Rerun failed job** — if passes, likely noise.
@@ -541,7 +551,7 @@ When a benchmark flakes on CI:
      # Temp file I/O (os.CreateTemp+io.Copy) in /tmp on shared runners; similar to LocalWrite
    ```
 
-### PR Rejection Protocol (Rule 83)
+### PR Rejection Protocol (Rule 84)
 
 When a PR is fundamentally incorrect (regression, wrong fix):
 1. Post detailed rejection review on PR with code analysis + empirical proof.
@@ -550,20 +560,21 @@ When a PR is fundamentally incorrect (regression, wrong fix):
 4. Delete branch: `gh api -X DELETE repos/.../git/refs/heads/<branch>`
 5. **Do NOT merge** — no salvage via partial fix; the approach is wrong.
 
-### Jules Learning File Date Fix (Rule 84)
+### Jules Learning File Date Fix (Rule 85)
 
 Jules `.jules/*.md` entries often have future/incorrect dates. During takeover:
 - Correct to PR creation date: `gh pr view PR_N --json createdAt --jq '.createdAt'` → extract date.
 - Existing pattern: `2026-08-*` / `2026-09-01` format.
 - Update entry date in `.jules/<file>.md` before commit.
 
-### Benchmark Hook Management (Rule 85)
+### Benchmark Hook Management (Rule 86)
 
 - **Implementation commits**: `git commit --no-verify` (skip hook bench regeneration).
 - **Benchmark addition commits**: Let hook run (adds new rows).
 - **Chore commits**: `chore: regenerate bench docs (pre-commit hook)` for hook output.
+- **Docs-only PR commits**: stage explicit paths with `--no-verify`; exclude hook-regenerated `.github/data/benchmark_history.csv` and `docs/REFERENCE/PERFORMANCE.md` (the hook also stages a stale `docs/PERFORMANCE.md` path; precedent #1482).
 
-### Direct-Master Doc Commits (Rule 86)
+### Direct-Master Doc Commits (Rule 87)
 
 Trivial doc fixes (typos, clarifications, link fixes) MAY commit directly to master:
 ```bash
@@ -571,7 +582,7 @@ git commit -m "docs: <description> (#ISSUE_N)" --no-verify
 ```
 Criteria: No code changes, no behavioral surface, pure markdown/typos/links.
 
-### Reviewer Re-Evaluation Trigger (Rule 87)
+### Reviewer Re-Evaluation Trigger (Rule 88)
 
 AI reviewer only re-evaluates on `synchronize` (push). To force re-eval:
 - `git commit --allow-empty -m "sync: trigger reviewer re-evaluation" && git push`
@@ -746,17 +757,19 @@ git merge master --no-edit
 
 ### Branching Before Master CI Finishes (Rule 71)
 **Pitfall**: After merging a PR, the agent immediately starts the next task and branches from `master`. But GitHub Actions is still running CI on the new `master` commit. If a CI check fails, `master` is in a broken state, and the new branch inherits the broken code.
-**Solution**: Before creating any new branch, check that all `master` CI runs are complete and green:
+**Solution**: Before creating any new branch, check that all `master` CI runs are complete and green (filter by the current `origin/master` SHA; `--limit 5` can miss runs):
 ```bash
-gh run list --branch master --limit 5
+HEAD=$(git rev-parse origin/master)
+gh run list --branch master --limit 30 --json name,conclusion,status,headSha \
+  --jq '.[] | select(.headSha|startswith("'"${HEAD:0:8}"'")) | "\(.status) \(.conclusion // "-") \(.name)"'
 ```
 If any runs are `in_progress` or `queued`, wait. If any failed, fix `master` first. Only branch from a fully validated `master`.
 
-### Jules PR Takeover Without Rebuild (Rule 79)
+### Jules PR Takeover Without Rebuild (Rule 80)
 **Pitfall**: Taking over a Jules PR and pushing incremental fixes instead of a clean rebuild. Jules PRs often contain rogue commits (go.mod/go.sum reverts, bazil restore, future-dated learning entries, bogus Resolves). Incremental fixes compound the problems; the reviewer sees merge-inflated diffs and spurious violations.
 **Solution**: Always do a clean rebuild on current master on a maintainer-owned branch: `git checkout -b fix/<N>-<slug> origin/master`, cherry-pick only the legitimate fix, fix dates, drop rogue changes, and open a replacement PR (never force-push the contributor branch per Rule 61).
 
-### Auto-Trace Proliferation Without Consolidation (Rule 80)
+### Auto-Trace Proliferation Without Consolidation (Rule 81)
 **Pitfall**: Multiple auto-trace issues created for the same PR (e.g., #982/#983 for #981, #977/#978/#979 for #976). Each auto-trace clutters the tracker and the PR body lacks a proper `Resolves`.
 **Solution**: Immediately consolidate to one canonical issue (lowest number, OPEN), close dups with `gh issue close <dups> --comment "Duplicate of #<canonical> (canonical tracker for PR #<N>). Closed per Rule 20."`, update PR body with `Resolves #<canonical>`. If new auto-trace appears during takeover (stale reviewer read), close it immediately.
 
@@ -770,31 +783,31 @@ If any runs are `in_progress` or `queued`, wait. If any failed, fix `master` fir
 **Pitfall**: Jules opens more than one PR/branch for the same task across parallel runs (e.g., #1112 and #1114 both implementing the aws-chunked zero-alloc parse). You merge one, and the twin lingers open with its own auto-trace issue and a stale branch.
 **Solution**: After merging the canonical PR, list open PRs (`gh pr list --state open`), identify the duplicate by title/diff, close it with an explanatory comment (`gh pr close <dup> --delete-branch` referencing the canonical PR/commit), close its auto-trace issue as superseded (pointing at the canonical tracking issue), then `git fetch --prune` to drop the remote branch. Confirm no related PRs remain open.
 
-### Monolithic Feature in One PR (Rule 81)
+### Monolithic Feature in One PR (Rule 82)
 **Pitfall**: Attempting to implement a large feature (e.g., R6 metadata HA) in a single massive PR. The diff is unreadable, reviewer cannot verify, CI timeout risk, all-or-nothing merge risk.
 **Solution**: Split into phases with shared OpenSpec change. Phase 0 = spec authoring; Phase N = implementation + test. Each phase = separate PR with `Resolves #ISSUE_N` (same issue). tasks.md tracks phase progress. Issue auto-closes on final phase merge.
 
-### Benchmark Flake Ignored (Rule 82)
+### Benchmark Flake Ignored (Rule 83)
 **Pitfall**: A benchmark flakes on CI (e.g., `LocalWrite/64MiB`, `S3PutSpool/64MiB`) and the agent either blocks the PR or merges with a false regression. The benchmark involves temp file I/O on shared runners — it's noise, not regression.
 **Solution**: Rerun failed job. If passes, confirm noise via local HEAD^1 vs HEAD comparison (binary-identical code). Add to `.github/workflows/benchmark_compare.yml` allowlist with rationale comment matching precedent. Allowlisted benches exceed 5% alloc without failing CI.
 
-### Merging a Regression Instead of Rejecting (Rule 83)
+### Merging a Regression Instead of Rejecting (Rule 84)
 **Pitfall**: A PR introduces a regression (e.g., #985 breaks hierarchical S3 keys) but the agent merges it because tests pass (tests don't cover the regressed case). The "fix" is fundamentally wrong.
 **Solution**: Post detailed rejection review with code analysis + empirical proof. Close PR with rationale. Close auto-trace issues. Delete branch. **Do NOT merge** — no salvage via partial fix; the approach is wrong.
 
-### Jules Learning File Future Date (Rule 84)
+### Jules Learning File Future Date (Rule 85)
 **Pitfall**: Jules `.jules/*.md` entries use future dates (e.g., `2026-09-10` when today is `2026-09-01`). The learning file is a knowledge base, not a prediction log.
 **Solution**: During takeover, correct date to PR creation date: `gh pr view PR_N --json createdAt --jq '.createdAt'` → extract date. Existing pattern: `2026-08-*` / `2026-09-01` format.
 
-### Benchmark Hook Churn in Implementation Commit (Rule 85)
+### Benchmark Hook Churn in Implementation Commit (Rule 86)
 **Pitfall**: An implementation commit includes the pre-commit hook's benchmark regeneration (200+ lines of `PERFORMANCE.md` + `benchmark_history.csv` churn), bloating the diff and hiding the actual change.
 **Solution**: For implementation commits, use `git commit --no-verify` to skip the hook. Let the hook run on benchmark-addition commits. For pure implementation commits, `--no-verify` keeps diff clean.
 
-### Trivial Doc Fix via PR Instead of Direct Master (Rule 86)
+### Trivial Doc Fix via PR Instead of Direct Master (Rule 87)
 **Pitfall**: Opening a PR for a typo fix or link correction. Wastes CI time and review slots.
 **Solution**: For pure doc fixes (typos, links, clarifications, zero code/behavior): `git commit -m "docs: <description> (#ISSUE_N)" --no-verify` directly on master. Criteria: no code changes, no behavioral surface.
 
-### Reviewer Stale Verdict After Branch Update (Rule 87)
+### Reviewer Stale Verdict After Branch Update (Rule 88)
 **Pitfall**: After syncing or updating a PR branch, the agent assumes the old reviewer verdict (on the old head) is still valid. The reviewer must re-evaluate on the new head.
 **Solution**: A push triggers `synchronize` → reviewer re-runs. Verify `gh pr checks PR_N` shows `review` as `pass` on the new head. If stuck, push an empty sync commit: `git commit --allow-empty -m "sync: trigger reviewer re-evaluation" && git push`. Never force-push a contributor branch (Rule 61).
 

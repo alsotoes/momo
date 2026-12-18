@@ -155,6 +155,7 @@ teaches:
 - [ ] Shows measurements (benchmarks, profiles, prod metrics)
 - [ ] Lists failure modes and how they're handled
 - [ ] Explicitly states when NOT to use the pattern
+- [ ] `related` entries are bidirectional — every target post lists the new post back (`blog_check.py` enforces both-way links)
 - [ ] All repository/spec/PR/doc pointers live in `References / Dig deeper`
 - [ ] No `$…$` LaTeX (the site has no math renderer)
 - [ ] Tone is human ("we", "our", "I") not institutional
