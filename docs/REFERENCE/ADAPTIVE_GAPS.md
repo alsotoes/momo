@@ -41,6 +41,7 @@ Decision rules (from #1403):
 | Metadata-hint replay cadence | `metadata-hint-replay-v1` | `[momofs] metadata_hint_replay_seconds` (default 300, range 5–3600), immediate ALIVE replay unchanged, per-peer replay serialization, pending-hint/replay-lag metrics and health (#1446). |
 | Connection-capacity model | `connection-capacity-model-v1` | `[server] connection_capacity_model` (`fixed` default 4 MiB / `derived` buffer-based), capacity basis/clamps in `/health/detailed` + `momo_connection_*` gauges (#1448). |
 | Gossip/SWIM runtime tunables | `gossip-runtime-tunables-v1` | Atomic snapshot for heartbeat/suspicion/ping timeouts, fanout, indirect ping count; protected `POST /reload-tunables`; `gossip_tunables` health + `momo_gossip_*` gauges; defaults and wire unchanged (#1449). |
+| Phi-accrual failure detection | `phi-failure-detector-v1` | Opt-in `off`/`warn`/`enforce` phi streaming suspicion input with bounded window/threshold, threshold/2 hysteresis, evaluations, and `phi_failure_detector` health + `momo_phi_*` telemetry; default off and wire unchanged (#1459). |
 
 ---
 

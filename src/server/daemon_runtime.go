@@ -313,6 +313,9 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	if rt.gossip != nil {
 		rt.metrics.SetGossipTunables(rt.gossip.Tunables)
 		rt.metrics.SetReloadTunables(rt.applyTunablesPatch)
+		if st := rt.gossip.PhiStatus(); st.Mode != p2p.PhiModeOff {
+			rt.metrics.SetPhiStatus(rt.gossip.PhiStatus)
+		}
 	}
 	if rt.scatterGather != nil {
 		rt.metrics.SetClusterStats(newP2PClusterStats(rt.scatterGather, rt.leaseManager))

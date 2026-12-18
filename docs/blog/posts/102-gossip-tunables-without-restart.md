@@ -13,7 +13,7 @@ categories:
   - p2p
 summary: "Gossip and SWIM timings were fixed at boot, so changing heartbeat, suspicion, or fanout meant a restart and membership reconvergence. An atomic tunables snapshot, bounded admin reload endpoint, and active-value telemetry let operators tune safely at runtime without wire changes."
 artifacts: [{type: spec, path: openspec/changes/gossip-runtime-tunables-v1}, {type: adr, path: docs/adr/0152-gossip-runtime-tunables-v1.md}, {type: issue, id: "1449"}]
-related: ["026-metrics-observability", "101-connection-capacity-from-buffers"]
+related: ["026-metrics-observability", "101-connection-capacity-from-buffers", "103-phi-accrual-without-guessing"]
 difficulty: "intermediate"
 pattern: "bounded-runtime-snapshot"
 teaches:
