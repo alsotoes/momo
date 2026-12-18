@@ -8,8 +8,10 @@ Each strategy offers a different balance between write performance, data redunda
 > reordered at runtime by `[replication_order]` (see
 > [REPLICATION_ORDER](REPLICATION_ORDER.md)). With `size_buckets`, primary
 > server-coordinated uploads pick `Chain` or `Splay` by payload size;
-> client-driven `PrimarySplay` is unaffected (#1482), and peer forwards always
-> obey the primary's negotiated mode (#1483).
+> client-driven `PrimarySplay` is unaffected and logs one audit warning when
+> buckets are configured (PrimarySplay-only orders with buckets are rejected at
+> load, #1482), and peer forwards always obey the primary's negotiated mode
+> (#1483).
 
 In the **Balanced Primary** model, the primary node for any given object is deterministically chosen using the CRUSH-lite algorithm based on the content hash. The total number of copies (primary + secondaries) is determined by the global **`replication_factor`**.
 

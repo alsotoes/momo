@@ -63,9 +63,11 @@ Momo utilizes a decentralized polymorphic engine. The **metrics/polymorphic cont
 > and do not record data-path samples). Non-controller nodes record local
 > PrimarySplay feedback when `node_local_observation=true`; with
 > `node_local_observation=false` that feedback is dropped on non-controllers by
-> design (documented in the reference). Known limitation: client-driven `PrimarySplay`
-> negotiates mode before payload size is known, so size buckets do not affect it
-> (tracked in #1482). Disabled by default: the operator sequence is used
+> design (documented in the reference). Client-driven `PrimarySplay` negotiates
+> mode before payload size is known, so size buckets do not affect it: a
+> PrimarySplay-only or None-only `replication_order` with `size_buckets` is
+> rejected at load (`EINVAL`), while mixed orders stay valid and log one audit
+> warning when PrimarySplay ignores buckets (#1482). Disabled by default: the operator sequence is used
 > verbatim, with only threshold crossings moving the index.
     *   **Under high load:** Switch to a *less* robust strategy (e.g., Splay -> Chain).
     *   **Under low load:** After a `fallback_interval`, switch to a *more* robust strategy (e.g., Chain -> Splay).

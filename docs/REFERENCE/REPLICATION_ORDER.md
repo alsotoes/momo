@@ -41,7 +41,7 @@ live in [CONFIGURATION](../GUIDES/CONFIGURATION.md#replication_order-optional-11
 | Live switch | `promotion_policy` | `promote_top` | Reorder reacts to active mode: promote new top when durability allows, or only realign (`follow_active`). |
 | Decentralized | `node_local_observation`, `gossip_aggregation` | false | Every node records local samples and publishes a bounded digest in SWIM `MsgLoad`; controller merges per-peer **deltas** once per snapshot. |
 | Non-stationary | `score_decay_seconds`, `score_decay_factor`, `canary_interval_seconds`, `canary_mode` | 0/0.1/-1 | Decay only idle modes; optional canary switch probes a demoted mode (off by default). |
-| Contextual | `size_buckets` | empty | `OrderForSize(meta.Size)` routes primary server-coordinated Chain/Splay uploads by payload size. |
+| Contextual | `size_buckets` | empty | `OrderForSize(meta.Size)` routes primary server-coordinated Chain/Splay uploads by payload size; requires a Chain/Splay mode in `replication_order` (orders without one are rejected at load). |
 | Persistence | `persist_interval_seconds` | 0 | Saves/restores stats in `<data_dir>/replication_order.db` (`replication_mode_perf`). |
 
 ## Boundaries and caveats
@@ -58,8 +58,11 @@ live in [CONFIGURATION](../GUIDES/CONFIGURATION.md#replication_order-optional-11
   elect controllers away from the client target.
 - **PrimarySplay size buckets.** Client-driven PrimarySplay negotiates its mode
   before payload size is known, so `size_buckets` do not change it; only
-  primary server-coordinated Chain/Splay uploads are routed by size. Tracked as
-  [#1482](https://github.com/alsotoes/momo/issues/1482).
+  primary server-coordinated Chain/Splay uploads are routed by size. A
+  PrimarySplay-only (or None-only) `replication_order` with `size_buckets` is
+  rejected at config load with `EINVAL`; mixed orders stay valid and emit one
+  `AUDIT:` log line per daemon when a PrimarySplay upload ignores buckets
+  ([#1482](https://github.com/alsotoes/momo/issues/1482)).
 - **Peer hops.** Peer-forwarded uploads keep the primary's negotiated mode and
   do not record data-path observations; contextual routing and observations
   happen once, at the primary (#1483).
