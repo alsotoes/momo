@@ -223,6 +223,9 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_scatter_timeout_total` | counter | Scatter-gather timeout expiries (R5) |
     | `momo_request_latency_seconds` | histogram | Request latency by operation (opt-in, R5) |
     | `momo_replication_latency_seconds` | histogram | Replication latency (opt-in, R5) |
+    | `momo_replication_clock_skew_seconds` | gauge | Max observed future skew on replication-mode updates (#1447) |
+    | `momo_replication_clock_skew_refusals_total` | counter | Mode updates refused beyond the fixed ten-minute clock-skew guard (#1447) |
+    | `momo_replication_clock_skew_last_refusal_timestamp_seconds` | gauge | Unix time of the last clock-skew refusal (#1447) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -242,7 +245,12 @@ This section controls the behavior of the decentralized polymorphic system and t
 > it. Whatever the node learns (replication mode, adaptive thresholds) is stored
 > per node under the data directory and restored on restart; see
 > [ARCHITECTURE §7b](../ARCHITECTURE.md#7b-state-persistence-and-what-survives-a-restart).
-> `/health/detailed` exposes the learned state per node (#1287).
+> `/health/detailed` exposes the learned state per node (#1287) and a
+> `replication_clock_skew` block (#1447: max observed skew, refusal count, last
+> refusal timestamp and sanitized source). The replication clock-skew guard is
+> fixed at ten minutes and is intentionally not configurable: fix the time
+> source on the offending node, do not weaken the guard. See
+> [ADAPTIVE_GAPS](../REFERENCE/ADAPTIVE_GAPS.md).
 
 ### [server] — Network Deadlines (optional, #1149)
 

@@ -20,6 +20,43 @@ type ReplicationState struct {
 	mu   sync.RWMutex
 	mode int
 	data common.ReplicationData
+
+	// Clock-skew telemetry (#1447). Guarded by mu; scrape-time reads only.
+	maxObservedSkew     time.Duration
+	skewRefusals        uint64
+	lastRefusalUnixNano int64
+	lastRefusalSource   string
+}
+
+// ReplicationStateTelemetry is a point-in-time snapshot of the clock-skew
+// guard's observations and refusals (#1447).
+type ReplicationStateTelemetry struct {
+	MaxObservedSkew     time.Duration
+	RefusalCount        uint64
+	LastRefusalUnixNano int64
+	LastRefusalSource   string
+}
+
+const maxRefusalSourceLen = 128
+
+func sanitizeRefusalSource(source string) string {
+	s := common.SanitizeLog(source)
+	if len(s) > maxRefusalSourceLen {
+		s = s[:maxRefusalSourceLen]
+	}
+	return s
+}
+
+// telemetry returns a snapshot of the clock-skew telemetry.
+func (s *ReplicationState) telemetry() ReplicationStateTelemetry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return ReplicationStateTelemetry{
+		MaxObservedSkew:     s.maxObservedSkew,
+		RefusalCount:        s.skewRefusals,
+		LastRefusalUnixNano: s.lastRefusalUnixNano,
+		LastRefusalSource:   s.lastRefusalSource,
+	}
 }
 
 // NewReplicationState returns a state initialized to ReplicationNone.
@@ -52,18 +89,37 @@ func (s *ReplicationState) set(mode int, timestamp int64) common.ReplicationData
 // A zero timestamp keeps the legacy unconditional behavior for manual CLI
 // invocations and older callers.
 func (s *ReplicationState) apply(mode int, timestamp int64) (common.ReplicationData, bool) {
-	return s.applyAt(mode, timestamp, time.Now())
+	return s.applyFrom(mode, timestamp, "")
+}
+
+// applyFrom is apply with the remote source recorded for clock-skew refusals.
+func (s *ReplicationState) applyFrom(mode int, timestamp int64, source string) (common.ReplicationData, bool) {
+	return s.applyAtFrom(mode, timestamp, time.Now(), source)
 }
 
 // applyAt is apply with an explicit clock.
 func (s *ReplicationState) applyAt(mode int, timestamp int64, now time.Time) (common.ReplicationData, bool) {
+	return s.applyAtFrom(mode, timestamp, now, "")
+}
+
+// applyAtFrom is applyAt with an explicit source. The ten-minute guard and
+// ordering semantics are unchanged; telemetry only records what was observed.
+func (s *ReplicationState) applyAtFrom(mode int, timestamp int64, now time.Time, source string) (common.ReplicationData, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if timestamp > 0 {
+		if skew := time.Duration(timestamp - now.UnixNano()); skew > s.maxObservedSkew {
+			s.maxObservedSkew = skew
+		}
+	}
 	if timestamp > 0 && s.data.TimeStamp > 0 && timestamp <= s.data.TimeStamp {
 		return s.data, false
 	}
 	if timestamp > 0 && timestamp > now.Add(maxReplicationClockSkew).UnixNano() {
+		s.skewRefusals++
+		s.lastRefusalUnixNano = now.UnixNano()
+		s.lastRefusalSource = sanitizeRefusalSource(source)
 		return s.data, false
 	}
 	return s.setLocked(mode, timestamp), true

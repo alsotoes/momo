@@ -213,6 +213,9 @@ func (rt *daemonRuntime) awaitShutdown(ctx context.Context) {
 // telemetry. It never fails the daemon; individual features degrade.
 func (rt *daemonRuntime) startTelemetry(ctx context.Context) {
 	rt.metrics = NewMetricsCollector()
+	if rt.state != nil {
+		rt.metrics.SetReplicationStateTelemetry(rt.state.telemetry)
+	}
 	if rt.rebuildSrc != nil {
 		rt.rebuildSrc.SetMetrics(rt.metrics)
 	}

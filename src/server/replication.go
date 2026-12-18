@@ -216,7 +216,7 @@ func (h *modeChangeHandler) apply(conn transport.Communicator, remoteAddr string
 	// hop re-dials with a fresh handshake time, so using it here would make each
 	// hop look newer and propagate forever.
 	ts := replicationJson.TimeStamp
-	newState, applied := h.state.apply(replicationJson.New, ts)
+	newState, applied := h.state.applyFrom(replicationJson.New, ts, remoteAddr)
 	if !applied {
 		log.Printf("AUDIT: Ignored replication update mode=%d ts=%d from %s (current ts=%d; stale, duplicate, or beyond the %s clock skew)",
 			replicationJson.New, ts, remoteAddr, newState.TimeStamp, maxReplicationClockSkew)

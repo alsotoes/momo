@@ -296,6 +296,20 @@ aggregation (which merges only per-peer sample deltas since the last snapshot).
 Reports older than the sender's heartbeat are simply replaced; there is no
 reconciliation because the signal is advisory.
 
+### Replication-mode clock-skew telemetry
+
+Mode-change propagation accepts an update only when its timestamp is newer than
+the last applied one, and refuses timestamps more than ten minutes in the
+future. That fixed guard is not configurable; instead each node records the
+maximum observed future skew, the skew refusal count, and the last refusal
+timestamp/sanitized source (#1447). The metrics exporter emits
+`momo_replication_clock_skew_seconds`,
+`momo_replication_clock_skew_refusals_total`, and
+`momo_replication_clock_skew_last_refusal_timestamp_seconds` with no source
+label (bounded cardinality); `/health/detailed` includes the
+`replication_clock_skew` object with `last_refusal_source`. Fix lagging NTP on
+the refusing node's peers rather than loosening the guard.
+
 ## Future Work
 
 - Compression for large heartbeat payloads

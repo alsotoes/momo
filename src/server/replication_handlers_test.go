@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -110,6 +111,21 @@ func TestApplyModeChangeFromPeer(t *testing.T) {
 	// Stale update is acknowledged but not applied.
 	if _, applied, ok := h.apply(fakeConn(`{"new":2,"timestamp":50}`), "peer"); !ok || applied {
 		t.Fatalf("stale: ok=%v applied=%v", ok, applied)
+	}
+}
+
+func TestApplyModeChangeRefusalRecordsRemoteSource(t *testing.T) {
+	cfg := common.Configuration{Daemons: []*common.Daemon{{Data: t.TempDir()}}}
+	h := newTestModeChangeHandler(cfg, 0)
+	future := time.Now().Add(maxReplicationClockSkew + time.Minute).UnixNano()
+	payload := fmt.Sprintf(`{"new":1,"timestamp":%d}`, future)
+	_, applied, ok := h.apply(fakeConn(payload), "10.1.2.3:4567")
+	if !ok || applied {
+		t.Fatalf("beyond-skew apply: ok=%v applied=%v", ok, applied)
+	}
+	tel := h.state.telemetry()
+	if tel.RefusalCount != 1 || tel.LastRefusalSource != "10.1.2.3:4567" {
+		t.Fatalf("refusal telemetry = %+v", tel)
 	}
 }
 

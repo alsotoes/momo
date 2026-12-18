@@ -37,6 +37,7 @@ Decision rules (from #1403):
 | Replication-order runtime fixes | `replication-order-runtime-fixes-v1` | Live mode switch on reorder (`promotion_policy`), delta-only gossip merge, idle-only decay with optional canary keys, placement-accurate single-target PrimarySplay feedback, live size-bucket routing. |
 | Peer-hop observation guards | `peer-hop-observation-fixes-v1` | Peer forwards keep negotiated mode (no contextual flip/under-replication), peer hops skip data-path observations, non-controllers record local PrimarySplay feedback under `node_local_observation`. |
 | Contextual size-bucket gate | `contextual-size-routing-v1` | Rejects `size_buckets` at load when `replication_order` has no Chain/Splay; mixed orders keep buckets and emit one audit warning when PrimarySplay ignores them (#1482). |
+| Replication clock-skew telemetry | `clock-skew-telemetry-v1` | Fixed ten-minute guard unchanged; max observed future skew, skew refusal count, last refusal timestamp/source in Prometheus and `/health/detailed` (#1447). |
 
 ---
 
@@ -51,14 +52,6 @@ Ordered by expected operational impact, not effort.
 - **Precedent:** DNS negative caching and Redis active-expire sweep both scale with the TTL they enforce.
 - **Recommendation:** derive from the metadata cache TTL once it is implemented, or expose `[momofs] metadata_hint_replay` with the current default. Keep a floor to avoid a busy loop.
 - **Trigger:** metadata cache/TTL work (#1323 follow-up).
-
-### 2.2 Replication clock-skew guard (10 min)
-
-- **Where:** `src/server/replication_state.go`.
-- **Risk:** nodes with poor NTP reject otherwise valid mode changes; loosening it accepts stale updates.
-- **Precedent:** distributed leases and TSO systems treat clock error as a correctness input, not a tunable preference.
-- **Recommendation:** keep it fixed; expose the observed skew and refusal count as telemetry so operators can fix time sources instead of weakening the guard.
-- **Trigger:** observability work, not a config change.
 
 ### 2.4 Connection-capacity model (4 MiB per connection, 10k clamp)
 
