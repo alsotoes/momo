@@ -23,6 +23,7 @@ related:
   - 100-hints-that-wait-for-the-sweep
   - 101-connection-capacity-from-buffers
   - 102-gossip-tunables-without-restart
+  - 103-phi-accrual-without-guessing
 ---
 
 Momo was designed as a "metrics-driven controller" — a cluster that changes its

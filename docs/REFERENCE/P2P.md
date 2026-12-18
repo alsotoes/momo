@@ -203,6 +203,29 @@ Per-peer RTT is tracked using an exponentially weighted moving average (EWMA, al
 adaptive_timeout = max(SuspicionTimeout, min(RTT * 10, 5 * SuspicionTimeout))
 ```
 
+### Phi-Accrual Failure Detection
+
+SWIM's timeout detector remains the primary failure signal. An optional
+phi-accrual detector (#1459) can additionally score inter-arrival times from
+liveness contacts (heartbeat/ping/ack) over a bounded per-peer window:
+
+- `[p2p] phi_accrual_mode`: `off` (default, no tracker, unchanged SWIM), `warn`
+  (observe/counters only, no state changes), or `enforce` (additional
+  suspicion trigger when phi exceeds the threshold).
+- Bounds: `phi_window_size` 16–512 (default 100), `phi_min_samples` 2–64
+  (default 8, must not exceed the window), `phi_threshold` 1–20 (default 8).
+  Invalid values fail load with `EINVAL` naming the key.
+- Hysteresis: after a phi-triggered suspicion, the per-peer latch clears only
+  when phi drops below `threshold/2`, preventing post-recovery oscillation.
+  Existing timeout transitions and ALIVE recovery paths are unchanged.
+- Memory is bounded: at most 256 tracked peers and one fixed window each.
+- Telemetry: `/health/detailed` `phi_failure_detector` block (mode/config,
+  per-peer scores, threshold crossings/suspicions) and `/metrics`
+  `momo_phi_score{peer="<id>"}`, `momo_phi_threshold_crossings_total`,
+  `momo_phi_suspicions_total`, `momo_phi_enabled`.
+- No wire changes; decisions are local so mixed-version clusters remain
+  compatible. Use `warn` to evaluate latency/false positives before `enforce`.
+
 ### Runtime Tunables Snapshot
 
 Gossip/SWIM timings and fanout are held in an atomic snapshot with version and

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,8 +146,23 @@ type MetricsCollector struct {
 	// snapshot (#1449). Nil renders zero gauges and omits the health block.
 	gossipTunables func() p2p.GossipTunables
 
+	// phiStatus optionally supplies the phi-accrual failure detector status
+	// (#1459). Nil renders zero gauges/counters and omits the health block.
+	phiStatus func() p2p.PhiStatus
+
 	reloadTunablesMu sync.RWMutex
 	reloadTunables   func([]byte) error
+}
+
+// PhiFailureDetectorHealth is the /health/detailed phi detector block (#1459).
+type PhiFailureDetectorHealth struct {
+	Mode               string             `json:"mode"`
+	WindowSize         int                `json:"window_size"`
+	MinSamples         int                `json:"min_samples"`
+	Threshold          float64            `json:"threshold"`
+	Scores             map[string]float64 `json:"scores"`
+	ThresholdCrossings uint64             `json:"threshold_crossings"`
+	Suspicions         uint64             `json:"suspicions"`
 }
 
 // GossipTunablesHealth is the /health/detailed gossip tunables block (#1449).
@@ -179,6 +195,26 @@ func (m *MetricsCollector) SetConnectionCapacity(fn func() ConnectionCapacityInf
 // SetGossipTunables installs the gossip/SWIM tunables provider (#1449).
 func (m *MetricsCollector) SetGossipTunables(fn func() p2p.GossipTunables) {
 	m.gossipTunables = fn
+}
+
+// SetPhiStatus installs the phi-accrual failure detector provider (#1459).
+func (m *MetricsCollector) SetPhiStatus(fn func() p2p.PhiStatus) {
+	m.phiStatus = fn
+}
+
+// phiStatusNow tolerates a panicking provider (Rule 37).
+func (m *MetricsCollector) phiStatusNow() (st *p2p.PhiStatus) {
+	if m.phiStatus == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in phi status provider: %v (errno=%d)", r, syscall.EIO)
+			st = nil
+		}
+	}()
+	snap := m.phiStatus()
+	return &snap
 }
 
 // SetReloadTunables installs the admin reload-tunables callback (#1449).
@@ -538,6 +574,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeMetadataHintMetrics(w)
 	m.writeConnectionCapacityMetrics(w)
 	m.writeGossipTunablesMetrics(w)
+	m.writePhiMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
 	m.writeLatencyHistograms(w)
@@ -647,6 +684,41 @@ func (m *MetricsCollector) writeGossipTunablesMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_tunables_version Gossip tunables snapshot version.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_tunables_version gauge\n")
 	_, _ = fmt.Fprintf(w, "momo_gossip_tunables_version %d\n", t.Version)
+}
+
+// writePhiMetrics emits phi-accrual failure detector telemetry (#1459).
+// Peer IDs are bounded by cluster size; no high-cardinality labels are added.
+func (m *MetricsCollector) writePhiMetrics(w io.Writer) {
+	var st p2p.PhiStatus
+	enabled := 0
+	if snap := m.phiStatusNow(); snap != nil && snap.Mode != "" && snap.Mode != p2p.PhiModeOff {
+		st = *snap
+		enabled = 1
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_phi_enabled Whether phi-accrual failure detection is enabled.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_phi_enabled gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_phi_enabled %d\n", enabled)
+
+	_, _ = fmt.Fprintf(w, "# HELP momo_phi_score Current phi suspicion score per peer.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_phi_score gauge\n")
+	if enabled == 1 {
+		ids := make([]int, 0, len(st.Scores))
+		for id := range st.Scores {
+			ids = append(ids, int(id))
+		}
+		sort.Ints(ids)
+		for _, id := range ids {
+			_, _ = fmt.Fprintf(w, "momo_phi_score{peer=\"%d\"} %.3f\n", id, st.Scores[int32(id)])
+		}
+	}
+
+	_, _ = fmt.Fprintf(w, "# HELP momo_phi_threshold_crossings_total Phi threshold crossings.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_phi_threshold_crossings_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_phi_threshold_crossings_total %d\n", st.Crossings)
+
+	_, _ = fmt.Fprintf(w, "# HELP momo_phi_suspicions_total Phi-triggered suspicion transitions.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_phi_suspicions_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_phi_suspicions_total %d\n", st.Suspicions)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -896,6 +968,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ConnectionCapacity *ConnectionCapacityInfo `json:"connection_capacity,omitempty"`
 		// GossipTunables is omitted when no gossip tunables provider is installed (#1449).
 		GossipTunables *GossipTunablesHealth `json:"gossip_tunables,omitempty"`
+		// PhiFailureDetector is omitted when phi detection is disabled (#1459).
+		PhiFailureDetector *PhiFailureDetectorHealth `json:"phi_failure_detector,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -998,6 +1072,23 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var phiHealth *PhiFailureDetectorHealth
+	if st := m.phiStatusNow(); st != nil && st.Mode != "" && st.Mode != p2p.PhiModeOff {
+		scores := make(map[string]float64, len(st.Scores))
+		for id, score := range st.Scores {
+			scores[strconv.Itoa(int(id))] = score
+		}
+		phiHealth = &PhiFailureDetectorHealth{
+			Mode:               st.Mode,
+			WindowSize:         st.WindowSize,
+			MinSamples:         st.MinSamples,
+			Threshold:          st.Threshold,
+			Scores:             scores,
+			ThresholdCrossings: st.Crossings,
+			Suspicions:         st.Suspicions,
+		}
+	}
+
 	resp := DetailedHealthResponse{
 		NodeID:                  0, // Will be filled by server
 		UptimeSeconds:           uptime,
@@ -1014,6 +1105,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		MetadataHints:           metadataHints,
 		ConnectionCapacity:      m.connectionCapacityNow(),
 		GossipTunables:          gossipTunables,
+		PhiFailureDetector:      phiHealth,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

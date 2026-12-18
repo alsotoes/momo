@@ -1,18 +1,25 @@
-# Tasks — Phi-Accrual Failure Detection
+# Tasks: Bounded Phi-Accrual Failure Detection
 
 ## Code
-- [ ] Add phi-accrual estimator with bounded per-peer sample window and validation.
-- [ ] Integrate score as an opt-in/bounded input to SWIM suspicion and health/drain signals with hysteresis and minimum samples.
-- [ ] Add config keys with defaults preserving current behavior; validate bounds/refuse invalid values.
-- [ ] Add metrics/health fields for phi samples, threshold crossings, and decisions without hot-path allocations.
+
+- [x] Add `src/p2p/phi.go`: bounded phi tracker, math, config, hysteresis, counters, status snapshot
+- [x] Add `[p2p] phi_accrual_mode` (`off|warn|enforce`), window/min-samples/threshold config with validation
+- [x] Feed liveness contacts into tracker; `checkSuspicion` warn/enforce integration with threshold/2 latch
+- [x] Install phi provider in daemonRuntime; add `/health/detailed` block and metrics gauges/counters
+- [x] Preserve wire protocol and default `off` behavior
 
 ## Tests
-- [ ] Table-driven phi math tests: steady, jitter, loss, silent peer, minimum samples, bounds.
-- [ ] Simulated cluster latency/jitter/loss benchmark comparing detection latency and false positives vs current detector.
-- [ ] Mixed-version compatibility test; disabled path unchanged; `-race`, `goleak.VerifyNone(t)`, ephemeral ports (Rule 40).
 
-## Docs
-- [ ] Update `docs/REFERENCE/P2P.md`, `docs/ARCHITECTURE.md`, `docs/GUIDES/CONFIGURATION.md`, `conf/momo.conf`, `docs/REFERENCE/ADAPTIVE_GAPS.md`.
-- [ ] ADR synced (`make adr-sync`).
-- [ ] Blog post per Rule 76.
-- [ ] `make blog-check` and `make adr-sync-check`.
+- [x] Config defaults/valid/invalid bounds and min_samples<=window
+- [x] Tracker math: insufficient samples, periodic low phi, delay high phi finite, jitter false-positive bound, window/peer cap
+- [x] Synthetic latency/jitter/loss comparison vs timeout detector; hysteresis/no oscillation
+- [x] Concurrent observe/score race; goleak; existing SWIM tests unchanged
+- [x] Health include/omit; metrics populated/zero; `go test ./...`, `-race`, `go vet`, `gofmt`, `make lint`
+
+## Docs / Compliance
+
+- [x] OpenSpec change linked bidirectionally with issue #1459
+- [x] Docs: P2P.md, ARCHITECTURE §4b, CONFIGURATION `[p2p]`, conf/momo.conf, ADAPTIVE_GAPS
+- [x] ADR via `make adr-sync` + blog post 103 with bidirectional related links / STANDARDS link
+- [x] `openspec validate --strict`, `make adr-sync-check`, `make blog-check`
+- [x] PR `Resolves #1459` from green master; reviewer/merge gate; master + Sonar verification

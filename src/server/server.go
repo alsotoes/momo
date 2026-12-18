@@ -376,6 +376,12 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 		PingTimeout:       time.Duration(cfg.P2P.PingTimeout) * time.Millisecond,
 		IndirectPingCount: cfg.P2P.IndirectPingCount,
 		RTTAlpha:          0.25,
+		Phi: p2p.PhiConfig{
+			Mode:       cfg.P2P.PhiAccrualMode,
+			WindowSize: cfg.P2P.PhiWindowSize,
+			MinSamples: cfg.P2P.PhiMinSamples,
+			Threshold:  cfg.P2P.PhiThreshold,
+		},
 	}
 
 	gossip := p2p.NewGossiper(gossipCfg, transport)

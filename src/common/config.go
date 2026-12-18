@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -1592,6 +1593,71 @@ func parseP2PTimeouts(section *ini.Section, cfg *ConfigurationP2P) error {
 	return nil
 }
 
+// parseP2PPhiMode validates [p2p] phi_accrual_mode, defaulting to off.
+func parseP2PPhiMode(section *ini.Section) (string, error) {
+	mode := strings.TrimSpace(section.Key("phi_accrual_mode").String())
+	if mode == "" {
+		mode = "off"
+	}
+	switch mode {
+	case "off", "warn", "enforce":
+		return mode, nil
+	default:
+		return "", fmt.Errorf("'phi_accrual_mode' must be \"off\", \"warn\", or \"enforce\", got %q: %w", mode, syscall.EINVAL)
+	}
+}
+
+func p2pBoundedInt(section *ini.Section, key string, def, lower, upper int) (int, error) {
+	if !section.HasKey(key) {
+		return def, nil
+	}
+	v, err := section.Key(key).Int()
+	if err != nil || v < lower || v > upper {
+		return 0, fmt.Errorf("'%s' must be an integer in [%d, %d]: %w", key, lower, upper, syscall.EINVAL)
+	}
+	return v, nil
+}
+
+func p2pBoundedFloat(section *ini.Section, key string, def, lower, upper float64) (float64, error) {
+	if !section.HasKey(key) {
+		return def, nil
+	}
+	v, err := section.Key(key).Float64()
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < lower || v > upper {
+		return 0, fmt.Errorf("'%s' must be a number in [%v, %v]: %w", key, lower, upper, syscall.EINVAL)
+	}
+	return v, nil
+}
+
+// parseP2PPhiConfig parses and validates the bounded phi-accrual settings
+// (#1459). Absent keys keep the default-safe off mode and historical values.
+func parseP2PPhiConfig(section *ini.Section, cfg *ConfigurationP2P) error {
+	mode, err := parseP2PPhiMode(section)
+	if err != nil {
+		return err
+	}
+	window, err := p2pBoundedInt(section, "phi_window_size", 100, 16, 512)
+	if err != nil {
+		return err
+	}
+	minSamples, err := p2pBoundedInt(section, "phi_min_samples", 8, 2, 64)
+	if err != nil {
+		return err
+	}
+	if minSamples > window {
+		return fmt.Errorf("'phi_min_samples' must not exceed 'phi_window_size': %w", syscall.EINVAL)
+	}
+	threshold, err := p2pBoundedFloat(section, "phi_threshold", 8, 1, 20)
+	if err != nil {
+		return err
+	}
+	cfg.PhiAccrualMode = mode
+	cfg.PhiWindowSize = window
+	cfg.PhiMinSamples = minSamples
+	cfg.PhiThreshold = threshold
+	return nil
+}
+
 // loadP2PConfig loads the [p2p] section from the configuration.
 func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 	var p2pCfg ConfigurationP2P
@@ -1634,6 +1700,9 @@ func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 	}
 
 	if perr := parseP2PTimeouts(section, &p2pCfg); perr != nil {
+		return ConfigurationP2P{}, perr
+	}
+	if perr := parseP2PPhiConfig(section, &p2pCfg); perr != nil {
 		return ConfigurationP2P{}, perr
 	}
 

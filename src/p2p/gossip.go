@@ -31,6 +31,8 @@ type GossipConfig struct {
 	PingTimeout       time.Duration
 	IndirectPingCount int
 	RTTAlpha          float64
+	// Phi configures the optional phi-accrual failure detector (#1459).
+	Phi PhiConfig
 }
 
 // DefaultGossipConfig returns sensible defaults for gossip.
@@ -154,6 +156,9 @@ type Gossiper struct {
 	// Nil disables publishing; receivers then keep no load view.
 	loadProvider func() PeerLoad
 
+	// phi tracks optional phi-accrual failure detection (#1459). Nil in off mode.
+	phi *phiTracker
+
 	rtt          *rttTracker
 	pendingMu    sync.Mutex
 	pendingPings map[uint64]*pendingPing
@@ -172,7 +177,26 @@ func NewGossiper(cfg GossipConfig, transport Transport) *Gossiper {
 	}
 	initial := gossipTunablesFromConfig(cfg)
 	g.tunables.Store(&initial)
+	if cfg.Phi.Mode == PhiModeWarn || cfg.Phi.Mode == PhiModeEnforce {
+		g.phi = newPhiTracker(cfg.Phi)
+	}
 	return g
+}
+
+// PhiStatus returns the bounded phi detector status; mode off when disabled.
+func (g *Gossiper) PhiStatus() PhiStatus {
+	if g.phi == nil {
+		return PhiStatus{Mode: PhiModeOff}
+	}
+	return g.phi.Status(time.Now())
+}
+
+// touchPeer records a liveness contact for phi scoring and updates lastSeen.
+func (g *Gossiper) touchPeer(peer *Peer) {
+	if g.phi != nil {
+		g.phi.Observe(peer.ID, time.Now())
+	}
+	peer.Touch()
 }
 
 // Tunables returns a copy of the current runtime gossip tunables snapshot.
@@ -620,7 +644,7 @@ func (g *Gossiper) handlePing(rpc *RPC) {
 	}
 
 	if peer := g.transport.Peers().Get(rpc.From); peer != nil {
-		peer.Touch()
+		g.touchPeer(peer)
 		if peer.State() == PeerStateSuspect || peer.State() == PeerStateOffline {
 			peer.SetState(PeerStateAlive)
 			log.Printf("Gossip: peer %d restored to ALIVE via ping (was %d)", rpc.From, peer.State())
@@ -666,7 +690,7 @@ func (g *Gossiper) handleAck(rpc *RPC) {
 	}
 
 	if peer := g.transport.Peers().Get(rpc.From); peer != nil {
-		peer.Touch()
+		g.touchPeer(peer)
 		if peer.State() == PeerStateSuspect || peer.State() == PeerStateOffline {
 			peer.SetState(PeerStateAlive)
 			log.Printf("Gossip: peer %d restored to ALIVE via ack (was %d)", rpc.From, peer.State())
@@ -755,32 +779,44 @@ func (g *Gossiper) suspicionLoop() {
 func (g *Gossiper) checkSuspicion() {
 	tun := g.Tunables()
 	now := time.Now()
-	peers := g.transport.Peers().All()
-
-	for _, p := range peers {
+	enforcePhi := g.phi != nil && g.phi.cfg.Mode == PhiModeEnforce
+	for _, p := range g.transport.Peers().All() {
 		if p.ID == g.cfg.LocalID {
 			continue
 		}
-		elapsed := now.Sub(p.LastSeen())
-		timeout := g.adaptiveTimeoutFor(p.ID, tun.SuspicionTimeout)
-		switch p.State() {
-		case PeerStateAlive:
-			if elapsed > timeout {
-				g.setPeerState(p, PeerStateSuspect)
-				log.Printf("Gossip: peer %d marked SUSPECT (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
-			}
-		case PeerStateSuspect:
-			if elapsed > 2*timeout {
-				g.setPeerState(p, PeerStateOffline)
-				log.Printf("Gossip: peer %d marked OFFLINE (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
-				g.cbMu.RLock()
-				onLeave := g.onLeave
-				g.cbMu.RUnlock()
-				if onLeave != nil {
-					onLeave(p.ID)
-				}
+		g.evaluatePeerSuspicion(p, now, g.adaptiveTimeoutFor(p.ID, tun.SuspicionTimeout), enforcePhi)
+	}
+}
+
+// evaluatePeerSuspicion runs the existing timeout transitions and the
+// optional phi input for one peer.
+func (g *Gossiper) evaluatePeerSuspicion(p *Peer, now time.Time, timeout time.Duration, enforcePhi bool) {
+	elapsed := now.Sub(p.LastSeen())
+	switch p.State() {
+	case PeerStateAlive:
+		if elapsed > timeout {
+			g.setPeerState(p, PeerStateSuspect)
+			log.Printf("Gossip: peer %d marked SUSPECT (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
+		}
+	case PeerStateSuspect:
+		if elapsed > 2*timeout {
+			g.setPeerState(p, PeerStateOffline)
+			log.Printf("Gossip: peer %d marked OFFLINE (last seen %v ago, timeout=%v)", p.ID, elapsed, timeout)
+			g.cbMu.RLock()
+			onLeave := g.onLeave
+			g.cbMu.RUnlock()
+			if onLeave != nil {
+				onLeave(p.ID)
 			}
 		}
+	}
+	if g.phi == nil {
+		return
+	}
+	dec := g.phi.Evaluate(p.ID, now, enforcePhi)
+	if enforcePhi && dec.Suspect && p.State() == PeerStateAlive {
+		g.setPeerState(p, PeerStateSuspect)
+		log.Printf("Gossip: peer %d marked SUSPECT (phi=%.2f > %.2f)", p.ID, dec.Phi, g.phi.cfg.Threshold)
 	}
 }
 
@@ -901,7 +937,7 @@ func (g *Gossiper) handleHeartbeat(rpc *RPC) {
 	}
 
 	if peer := g.transport.Peers().Get(rpc.From); peer != nil {
-		peer.Touch()
+		g.touchPeer(peer)
 		if peer.State() == PeerStateSuspect || peer.State() == PeerStateOffline {
 			peer.SetState(PeerStateAlive)
 			log.Printf("Gossip: peer %d restored to ALIVE via heartbeat (was %d)", rpc.From, peer.State())

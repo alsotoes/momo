@@ -238,6 +238,10 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_gossip_fanout` | gauge | Active gossip fanout, 0 = adaptive (#1449) |
     | `momo_gossip_indirect_ping_count` | gauge | Active indirect ping helper count (#1449) |
     | `momo_gossip_tunables_version` | gauge | Gossip tunables snapshot version (#1449) |
+    | `momo_phi_enabled` | gauge | Whether phi-accrual failure detection is enabled (#1459) |
+    | `momo_phi_score{peer}` | gauge | Current phi suspicion score per tracked peer (#1459) |
+    | `momo_phi_threshold_crossings_total` | counter | Phi threshold crossings (#1459) |
+    | `momo_phi_suspicions_total` | counter | Phi-triggered suspicion transitions (#1459) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -566,6 +570,26 @@ Becomes a SWIM indirect ping fan-out.
     -   **Description:** The timeout in seconds for scatter-gather query responses. Queries that don't respond within this window are skipped.
     -   **Type:** Integer
     -   **Default:** `5`
+
+-   **`phi_accrual_mode`**
+    -   **Description:** Optional phi-accrual failure detector input (adaptive models). `off` (default) preserves existing SWIM behavior with no tracker; `warn` observes contacts and records scores/crossings without changing peer state; `enforce` additionally marks an ALIVE peer SUSPECT when phi exceeds `phi_threshold`, with threshold/2 hysteresis to prevent oscillation. No wire changes; decisions are local.
+    -   **Type:** String (`off`, `warn`, `enforce`)
+    -   **Default:** `off`
+
+-   **`phi_window_size`**
+    -   **Description:** Bounded inter-arrival sample window per peer for phi accrual. Valid range `16`–`512`; invalid values fail load with `EINVAL`.
+    -   **Type:** Integer
+    -   **Default:** `100`
+
+-   **`phi_min_samples`**
+    -   **Description:** Minimum intervals before phi is scored. Valid range `2`–`64` and must not exceed `phi_window_size`.
+    -   **Type:** Integer
+    -   **Default:** `8`
+
+-   **`phi_threshold`**
+    -   **Description:** Phi suspicion threshold. Valid range `1`–`20`; `enforce` triggers suspicion above it and clears the per-peer latch below half of it.
+    -   **Type:** Float
+    -   **Default:** `8`
 
 -   **`lease_timeout`**
     -   **Description:** The timeout in seconds for lease-based consensus on destructive operations. **Not implemented** — callers pass their own lease duration (the S3 delete path uses 10s), so setting this key is a **load error** (#1323). The default of 10 is what the delete path already uses.

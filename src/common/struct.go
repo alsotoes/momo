@@ -265,6 +265,15 @@ type ConfigurationP2P struct {
 	PingTimeout int
 	// IndirectPingCount is the number of peers to ask for indirect pings.
 	IndirectPingCount int
+	// PhiAccrualMode enables phi-accrual failure detection: off (default),
+	// warn (observe only), or enforce (#1459).
+	PhiAccrualMode string
+	// PhiWindowSize is the bounded inter-arrival sample window (16..512).
+	PhiWindowSize int
+	// PhiMinSamples is the minimum intervals before phi is scored (2..64).
+	PhiMinSamples int
+	// PhiThreshold is the phi suspicion threshold (1..20).
+	PhiThreshold float64
 	// WriteTimeout is the P2P transport write deadline, in seconds. Default 5.
 	WriteTimeout int
 	// ReadTimeout is the P2P transport read deadline, in seconds. Default 30.
