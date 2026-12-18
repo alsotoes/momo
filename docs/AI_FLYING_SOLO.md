@@ -45,6 +45,7 @@ The authoritative surface for how agents, plugins and automation operate in this
 - **Rule 94**: Post-Merge Master Gate Verification — merging is not done; wait for the full master run set + Sonar master gate = OK on the merge SHA before reporting done. A red post-merge gate is a same-session hotfix duty. PR checks are never master evidence (Sonar leak-period asymmetry, #1184).
 - **Rule 96**: Transient Infrastructure Flake Triage — rerun a failed job once (`gh run rerun <run-id> --failed`) for non-code infra signals (setup hang, ephemeral-port race, sub-µs bench noise); if it passes, log a flake issue / allowlist entry instead of a fix PR
 - **Rule 97**: Agent Issue-Creation Idempotency — verify an issue was not already created before retrying `gh issue create` after an error; never create duplicate tracking issues (Rule 20)
+- **Rule 98**: Issue Research Notes and Triage Clearance — research the issue, record implementation research notes on the issue, remove the `triage` label after notes land, then create the branch and implement
 
 ## Pre-Flight Checklist
 
@@ -88,7 +89,26 @@ gh issue edit ISSUE_N --add-label <bug|enhancement>
 gh issue edit ISSUE_N --add-label automation
 ```
 
-Only proceed to implementation (Step 2) once the issue is assigned to `$GIT_USER` and carries both the category label and the `automation` label. Issues lacking an assignee or the `automation` label are orphaned and MUST be remediated before work begins.
+Only proceed to implementation (Step 2) once the issue is assigned to `$GIT_USER` and carries both the category label and the `automation` label. Issues lacking an assignee or the `automation` label are orphaned and MUST be remediated before work begins. If the issue carries the `triage` label, complete Step 0b before creating the branch.
+
+### Step 0b: Issue Research Notes & Triage Clearance (Rule 98)
+
+Before creating a branch or writing implementation code:
+
+1. **Research**: read the issue, its linked code/docs, and relevant specs/ADRs. Identify current behavior, constraints/dependencies, and the smallest approach that satisfies the acceptance criteria (note rejected alternatives).
+2. **Post research notes on the issue**: append an `## Implementation research notes` section to the issue body (or post a detailed issue comment) covering:
+   - current behavior with file/function pointers;
+   - constraints/dependencies and wire/config/default-preservation rules;
+   - chosen approach and rejected alternatives;
+   - planned tests, docs, ADR, and blog/`no-blog` artifacts;
+   - planned OpenSpec change id.
+3. **Clear triage**: once the notes are posted, remove only `triage`, keeping category, automation, severity/design/security labels and assignee:
+   ```bash
+   gh issue edit ISSUE_N --remove-label triage
+   ```
+4. **Spec link**: add `Spec: openspec/changes/<change-id>` to the issue body once the OpenSpec change is authored (Step 1b).
+
+Only after the notes are on the issue and `triage` is removed may the agent create the branch (Step 2) and start implementation. `triage` means "unrefined" — it must not remain on an issue while work is in flight.
 
 ### Step 1: Create GitHub Issue
 ```bash
@@ -662,6 +682,10 @@ gh pr edit PR_N --add-label automation  # for AI-driven work
 **Pitfall**: Starting implementation on a pre-existing or batch issue that is unassigned or missing the `automation` label (e.g., the #606–#623 batch, where all issues lacked an assignee).
 **Solution**: Before any work, run the Issue Ownership Gate (Step 0): assign the issue to `$GIT_USER` (from `git config user.name`) and validate/add the category + `automation` labels via `gh issue edit ISSUE_N`. Treat missing assignee/labels as a blocking condition.
 
+### Implementing Before Research Notes / Clearing Triage (Rule 98)
+**Pitfall**: Starting implementation on a triaged issue without recording research on the issue, or leaving the `triage` label on an issue that is already in flight (e.g., #1446).
+**Solution**: Complete Step 0b: append `## Implementation research notes` to the issue (current behavior + code pointers, constraints, chosen approach/rejected alternatives, tests/docs/spec plan, `Spec:` link), then run `gh issue edit ISSUE_N --remove-label triage` before creating the branch.
+
 ### Jules PR Comments Posted as Bot (Rule 69)
 **Pitfall**: Posting reviewer feedback or STOP comments as `github-actions[bot]` on a Jules-created PR. Jules only recognizes comments from `alsotoes` and will silently ignore bot comments, causing Jules to continue working or miss feedback.
 **Solution**: Before posting any comment on a PR, check for the `jules` label. If present, ensure the `gh pr comment` command runs from an authenticated `alsotoes` session (PAT), not the `GITHUB_TOKEN` used by CI:
@@ -847,6 +871,8 @@ When manual intervention is happening, automated agents MUST be told to STOP. No
    │         Master CI failed? → STOP, diagnose and fix on master (Rule 64)
    │
 ├─ 0.5 Issue Ownership Gate (Rule 72): assign issue to $GIT_USER + validate labels (bug|enhancement, automation)
+    │
+    ├─ 0.6 Issue Research Notes & Triage Clearance (Rule 98): post research notes on the issue, then remove triage
     │
     ├─ 1. Create issue (label: bug|enhancement, assignee: $GIT_USER)
    ├─ 2. Create branch off master (fix/ or feature/)
