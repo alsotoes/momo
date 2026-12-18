@@ -13,7 +13,7 @@ categories:
   - metrics
 summary: "The ten-minute future-timestamp guard protects replication-mode updates from bad or hostile clocks, but refusals were invisible. Recording max observed skew, refusal count, and last refusal timestamp/source gives operators telemetry to fix time sources without weakening the guard."
 artifacts: [{type: spec, path: openspec/changes/clock-skew-telemetry-v1}, {type: adr, path: docs/adr/0145-clock-skew-telemetry-v1.md}, {type: issue, id: "1447"}]
-related: ["026-metrics-observability", "066-thresholds-that-learn"]
+related: ["026-metrics-observability", "066-thresholds-that-learn", "101-connection-capacity-from-buffers"]
 difficulty: "intermediate"
 pattern: "observe-the-guard"
 teaches:

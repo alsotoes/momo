@@ -518,8 +518,13 @@ type ConfigurationServer struct {
 	// a handshake, in seconds. Default 60.
 	MetadataDeadline int
 	// MaxConcurrentConnections bounds simultaneous replication connections
-	// accepted by the propagation server. Default 1000.
+	// accepted by the propagation server. Default 1000. This is the
+	// replication bound; admission capacity is sized separately (#1448).
 	MaxConcurrentConnections int
+	// ConnectionCapacityModel selects the admission per-connection memory
+	// estimate: "fixed" (default, historical 4 MiB) or "derived" (opt-in
+	// buffer-based estimate, #1448).
+	ConnectionCapacityModel string
 	// HomeostasisIntervalSeconds is how often the admission controller samples
 	// host CPU/memory pressure, in seconds. Default 10.
 	HomeostasisIntervalSeconds int

@@ -471,6 +471,7 @@ func defaultServerConfig() ConfigurationServer {
 		HandshakeTimeout:                    10,
 		MetadataDeadline:                    60,
 		MaxConcurrentConnections:            1000,
+		ConnectionCapacityModel:             "fixed",
 		HomeostasisIntervalSeconds:          10,
 		DialTimeoutSeconds:                  10,
 		IdleTimeoutSeconds:                  30,
@@ -494,10 +495,29 @@ func loadServerConfig(section *ini.Section) (ConfigurationServer, error) {
 	if err := parseServerTimeouts(section, &cfg); err != nil {
 		return ConfigurationServer{}, err
 	}
+	if err := parseServerCapacityModel(section, &cfg); err != nil {
+		return ConfigurationServer{}, err
+	}
 	if err := validateServerConfig(cfg); err != nil {
 		return ConfigurationServer{}, err
 	}
 	return cfg, nil
+}
+
+// parseServerCapacityModel validates [server] connection_capacity_model (#1448).
+// An absent or empty value keeps the historical "fixed" estimate.
+func parseServerCapacityModel(section *ini.Section, cfg *ConfigurationServer) error {
+	model := strings.TrimSpace(section.Key("connection_capacity_model").String())
+	if model == "" {
+		model = "fixed"
+	}
+	switch model {
+	case "fixed", "derived":
+		cfg.ConnectionCapacityModel = model
+		return nil
+	default:
+		return fmt.Errorf("'connection_capacity_model' must be \"fixed\" or \"derived\", got %q: %w", model, syscall.EINVAL)
+	}
 }
 
 // applyServerInts applies the historical optional server keys, ignoring

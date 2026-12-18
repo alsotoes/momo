@@ -294,7 +294,18 @@ rule and the cluster converges as a side effect (stigmergy, not scheduling).
   controller sized from the host's FD limit and cgroup/RAM ceiling (clamped
   32–10000); every 10 seconds CPU and memory pressure are sampled, shedding to
   50% above 80% and 25% above 90% so a loaded node stops accepting rather than
-  thrashing.
+  thrashing. The per-connection RAM estimate is selected by
+  `[server] connection_capacity_model`: `fixed` (default) keeps the historical
+  4 MiB; `derived` (opt-in, #1448) sums bounded buffer allowances (S3 head
+  64 KiB, stream chunk 64 KiB, network/bufio 128 KiB, stack 32 KiB, overhead
+  128 KiB) × 4 safety factor, clamped to [512 KiB, 16 MiB]. The capacity probe
+  basis (capacity, current/limit/active, estimate, usable RAM, FD/RAM ceilings,
+  clamps, binding constraint, replication limit) is exposed in
+  `/health/detailed` under `connection_capacity` and via
+  `momo_connection_capacity`, `momo_connection_current_limit`,
+  `momo_connection_active`, and `momo_connection_estimated_ram_bytes`.
+  `[server] max_concurrent_connections` remains a replication/propagation
+  bound, not the admission capacity.
 - **Adaptive metadata RPC timeout**: 10× the cluster's measured mean RTT, clamped
   to 500 ms–10 s, so a fast cluster fails over quickly and a slow one is not
   declared dead prematurely.
