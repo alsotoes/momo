@@ -88,28 +88,10 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 
 	var orphanedHashes []string
 	var evictedBytes uint64
-
 	err := s.db.Update(func(tx *bbolt.Tx) error {
-		obj := tx.Bucket(bucketObjects)
-		c := obj.Cursor()
-		for k, v := c.First(); k != nil; k, v = c.Next() {
-			if len(v) != 24 {
-				continue
-			}
-			meta, err := decodeObjectMeta(v)
-			if err != nil {
-				return fmt.Errorf("CAS GC: failed to decode metadata for blob %s: %w", k, err)
-			}
-			if meta.RefCount <= 0 {
-				hash := string(k)
-				orphanedHashes = append(orphanedHashes, hash)
-				evictedBytes += uint64(max64(meta.Size, 0))
-				if err := obj.Delete([]byte(hash)); err != nil {
-					log.Printf("CAS GC: failed to delete metadata for blob %s: %v", hash, err)
-				}
-			}
-		}
-		return nil
+		var e error
+		orphanedHashes, evictedBytes, e = collectOrphanedBlobs(tx)
+		return e
 	})
 	if err != nil {
 		return err
@@ -122,6 +104,32 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 		log.Printf("CAS GC: removed %d orphaned blob(s) (%d bytes)", len(orphanedHashes), evictedBytes)
 	}
 	return nil
+}
+
+// collectOrphanedBlobs records and deletes RefCount<=0 object metadata inside
+// the write transaction, returning the hashes and bytes to remove physically.
+func collectOrphanedBlobs(tx *bbolt.Tx) (orphanedHashes []string, evictedBytes uint64, err error) {
+	obj := tx.Bucket(bucketObjects)
+	c := obj.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		if len(v) != 24 {
+			continue
+		}
+		meta, derr := decodeObjectMeta(v)
+		if derr != nil {
+			return nil, 0, fmt.Errorf("CAS GC: failed to decode metadata for blob %s: %w", k, derr)
+		}
+		if meta.RefCount > 0 {
+			continue
+		}
+		hash := string(k)
+		orphanedHashes = append(orphanedHashes, hash)
+		evictedBytes += uint64(max64(meta.Size, 0))
+		if derr := obj.Delete([]byte(hash)); derr != nil {
+			log.Printf("CAS GC: failed to delete metadata for blob %s: %v", hash, derr)
+		}
+	}
+	return orphanedHashes, evictedBytes, nil
 }
 
 // deleteOrphanedBlobs removes physical orphan blobs outside the bbolt tx,
