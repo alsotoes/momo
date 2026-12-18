@@ -121,11 +121,45 @@ type MetricsCollector struct {
 	// learnedState optionally supplies the runtime-learned inventory rendered
 	// by /health/detailed (#1287). Nil omits the block (backward compatible).
 	learnedState func() *LearnedState
+
+	// replicationTelemetry optionally supplies clock-skew guard observations
+	// and refusals (#1447). Nil renders zero Prometheus series and omits the
+	// health block.
+	replicationTelemetry func() ReplicationStateTelemetry
 }
 
 // SetLearnedState installs the learned-state provider for /health/detailed.
 func (m *MetricsCollector) SetLearnedState(fn func() *LearnedState) {
 	m.learnedState = fn
+}
+
+// SetReplicationStateTelemetry installs the replication clock-skew telemetry
+// provider (#1447).
+func (m *MetricsCollector) SetReplicationStateTelemetry(fn func() ReplicationStateTelemetry) {
+	m.replicationTelemetry = fn
+}
+
+// ReplicationClockSkewHealth is the /health/detailed clock-skew block (#1447).
+type ReplicationClockSkewHealth struct {
+	MaxObservedSkewSeconds float64 `json:"max_observed_skew_seconds"`
+	RefusalCount           uint64  `json:"refusal_count"`
+	LastRefusalUnixNano    int64   `json:"last_refusal_unix_nano"`
+	LastRefusalSource      string  `json:"last_refusal_source"`
+}
+
+// replicationTelemetryNow tolerates a panicking provider (Rule 37).
+func (m *MetricsCollector) replicationTelemetryNow() (t *ReplicationStateTelemetry) {
+	if m.replicationTelemetry == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in replication telemetry provider: %v (errno=%d)", r, syscall.EIO)
+			t = nil
+		}
+	}()
+	snap := m.replicationTelemetry()
+	return &snap
 }
 
 // histogramBucketsSeconds are the fixed <= bucket upper bounds for the
@@ -407,6 +441,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# TYPE momo_dedup_hits_total counter\n")
 	fmt.Fprintf(w, "momo_dedup_hits_total %d\n", m.dedupHitsTotal.Load())
 
+	m.writeReplicationClockSkewMetrics(w)
 	m.writeStorageMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
@@ -415,6 +450,27 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# HELP momo_build_info Build information.\n")
 	fmt.Fprintf(w, "# TYPE momo_build_info gauge\n")
 	fmt.Fprintf(w, "momo_build_info{hostname=\"%s\"} 1\n", m.hostname)
+}
+
+// writeReplicationClockSkewMetrics emits the replication-mode clock-skew guard
+// telemetry (#1447). Source is intentionally not a Prometheus label: remote
+// addresses are unbounded cardinality and stay in /health/detailed only.
+func (m *MetricsCollector) writeReplicationClockSkewMetrics(w io.Writer) {
+	var t ReplicationStateTelemetry
+	if snap := m.replicationTelemetryNow(); snap != nil {
+		t = *snap
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_replication_clock_skew_seconds Max observed future skew on replication-mode updates.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_replication_clock_skew_seconds gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_replication_clock_skew_seconds %.6f\n", t.MaxObservedSkew.Seconds())
+
+	_, _ = fmt.Fprintf(w, "# HELP momo_replication_clock_skew_refusals_total Replication-mode updates refused beyond the clock-skew guard.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_replication_clock_skew_refusals_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_replication_clock_skew_refusals_total %d\n", t.RefusalCount)
+
+	_, _ = fmt.Fprintf(w, "# HELP momo_replication_clock_skew_last_refusal_timestamp_seconds Unix time of the last clock-skew refusal.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_replication_clock_skew_last_refusal_timestamp_seconds gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_replication_clock_skew_last_refusal_timestamp_seconds %.6f\n", float64(t.LastRefusalUnixNano)/1e9)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -656,6 +712,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ScatterQueriesPending   uint64      `json:"scatter_queries_pending"`
 		// LearnedState is omitted when no provider is installed (#1287).
 		LearnedState *LearnedState `json:"learned_state,omitempty"`
+		// ReplicationClockSkew is omitted when no provider is installed (#1447).
+		ReplicationClockSkew *ReplicationClockSkewHealth `json:"replication_clock_skew,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -721,6 +779,16 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		state = "degraded"
 	}
 
+	var clockSkew *ReplicationClockSkewHealth
+	if tp := m.replicationTelemetryNow(); tp != nil {
+		clockSkew = &ReplicationClockSkewHealth{
+			MaxObservedSkewSeconds: tp.MaxObservedSkew.Seconds(),
+			RefusalCount:           tp.RefusalCount,
+			LastRefusalUnixNano:    tp.LastRefusalUnixNano,
+			LastRefusalSource:      sanitizeRefusalSource(tp.LastRefusalSource),
+		}
+	}
+
 	resp := DetailedHealthResponse{
 		NodeID:                  0, // Will be filled by server
 		UptimeSeconds:           uptime,
@@ -733,6 +801,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		PeersOffline:            peersOffline,
 		ReplicationMode:         repMode,
 		LearnedState:            m.learnedStateNow(),
+		ReplicationClockSkew:    clockSkew,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

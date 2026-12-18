@@ -11,7 +11,7 @@ categories:
   - metrics
 summary: "Every control loop that switches replication modes needs a threshold, and every fixed threshold is wrong for someone. This change lets the controller learn the node's own baseline, with hard clamps and a deliberate 5-point dead zone so it cannot oscillate."
 artifacts: [{type: spec, path: openspec/changes/adaptive-thresholds-v1}, {type: adr, path: docs/adr/0017-adaptive-thresholds-v1.md}]
-related: ["063-gossip-load-without-a-coordinator", "064-failing-over-coordination-in-seconds"]
+related: ["063-gossip-load-without-a-coordinator", "064-failing-over-coordination-in-seconds", "099-when-the-clock-says-tomorrow"]
 difficulty: "intermediate"
 pattern: "adaptive-control"
 teaches:

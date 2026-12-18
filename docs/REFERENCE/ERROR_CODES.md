@@ -36,6 +36,15 @@ Below is a list of common `errno` values that might be encountered and their spe
 | `ENETDOWN` | Network is down | Network interface not available. | Returned when the replication server goroutine panics (`src/momo.go`). |
 | `EADDRINUSE` | Address already in use | Port binding conflict. | Logged by `src/p2p/tcp_transport.go` when the P2P gossip listener fails to bind (port already in use). Not currently surfaced for the daemon's main server bind port. |
 
+**Replication clock-skew refusal (no wire error):** a mode-change payload whose
+timestamp is more than ten minutes in the future is ignored (not applied, no
+error code returned to the peer). The guard is fixed; operators diagnose bad
+clocks with `momo_replication_clock_skew_seconds`,
+`momo_replication_clock_skew_refusals_total`, and
+`momo_replication_clock_skew_last_refusal_timestamp_seconds` in `/metrics`, plus
+the `replication_clock_skew` block in `/health/detailed` (`last_refusal_source`;
+see #1447).
+
 ## Application-Specific Exit Codes
 
 Fatal startup errors exit with a cause-specific status (`fatalExit` in
