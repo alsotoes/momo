@@ -99,3 +99,24 @@ func TestPlacementFingerprintWireBounds(t *testing.T) {
 		t.Fatal("oversized decode must fail")
 	}
 }
+
+func TestGossipPlacementProviderObserverAndHandler(t *testing.T) {
+	tr := newFailoverTransport(1, 2)
+	g := NewGossiper(DefaultGossipConfig(1), tr)
+	g.SetPlacementProvider(func() string { return "fingerprint-a" })
+	var gotPeer int32 = -1
+	var gotFP string
+	g.SetPlacementObserver(func(peerID int32, fp string) { gotPeer, gotFP = peerID, fp })
+	g.broadcastLoad([]*Peer{tr.pm.Get(2)})
+	tr.mu.Lock()
+	last := tr.sent[len(tr.sent)-1]
+	tr.mu.Unlock()
+	if last.Type != MsgPlacement || string(last.Payload) != "fingerprint-a" {
+		t.Fatalf("placement advert=%+v payload=%q", last.Type, last.Payload)
+	}
+	g.handlePlacement(&RPC{From: 2, Payload: []byte("fingerprint-b")})
+	if gotPeer != 2 || gotFP != "fingerprint-b" {
+		t.Fatalf("observer got peer=%d fp=%q", gotPeer, gotFP)
+	}
+	g.handlePlacement(&RPC{From: 2, Payload: nil}) // malformed ignored
+}
