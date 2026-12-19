@@ -275,3 +275,29 @@ func TestAutoDrainRuntimeStartAndMigrationPeers(t *testing.T) {
 		t.Fatalf("empty migration: %v", err)
 	}
 }
+
+func TestRebalanceRunPassHonorsPausedQoS(t *testing.T) {
+	s, err := storage.NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.EnableRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, PauseLatencyMs: 10, ResumeLatencyMs: 5}); err != nil {
+		t.Fatalf("qos: %v", err)
+	}
+	s.RecoveryQoS().ObserveForeground(100, 0)
+	r := &rebalanceRunner{store: s, pusher: &DaemonRebuildSource{}, cmap: common.NewClusterMap([]*common.Daemon{{Host: "a"}})}
+	ran := false
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	r.runPass(ctx, "placement", func() (int, error) { ran = true; return 0, nil })
+	if ran {
+		t.Fatal("paused QoS must skip rebalance pass")
+	}
+	// Unpaused QoS runs the pass.
+	s.RecoveryQoS().ObserveForeground(0, 0)
+	r.runPass(context.Background(), "placement", func() (int, error) { ran = true; return 1, nil })
+	if !ran {
+		t.Fatal("unpaused QoS should run rebalance pass")
+	}
+}

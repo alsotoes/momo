@@ -786,7 +786,7 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
 Optional disabled-by-default shared scheduler for background scrub/rebuild (and future EC repair). Zero rates/concurrency mean unlimited, preserving historical behavior. `scrub_*` and `rebuild_*` token buckets are per-second; `max_concurrency` caps concurrent background slots; foreground latency/disk pressure pauses work with hysteresis (`pause_latency_ms` / `resume_latency_ms`, `disk_pause_percent`).
 
 -   **`enabled`** — Boolean, default `false`.
--   **`scrub_bytes_per_sec`**, **`scrub_ops_per_sec`**, **`rebuild_bytes_per_sec`**, **`rebuild_ops_per_sec`** — `>= 0`, default `0` (unlimited).
+-   **`scrub_bytes_per_sec`**, **`scrub_ops_per_sec`**, **`rebuild_bytes_per_sec`**, **`rebuild_ops_per_sec`**, **`rebalance_bytes_per_sec`**, **`rebalance_ops_per_sec`** — `>= 0`, default `0` (unlimited). Rebalance passes use the shared pause/rate budget while `[rebalance] max_bandwidth_mbps` remains the push limiter.
 -   **`max_concurrency`** — `>= 0`, default `0` (unlimited).
 -   **`pause_latency_ms` / `resume_latency_ms`** — `>= 0`, `resume <= pause`; default `0`.
 -   **`disk_pause_percent`** — `0..100`, default `0` (disabled).
