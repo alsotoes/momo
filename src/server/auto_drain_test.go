@@ -171,6 +171,70 @@ func TestAutoDrainMetricsHealthAndPlacementExclusion(t *testing.T) {
 	}
 }
 
+func TestAutoDrainRunLoopAndSampler(t *testing.T) {
+	cfg := autoDrainCfg()
+	cfg.IntervalSeconds = 1
+	cfg.SustainSamples = 1
+	done := make(chan struct{})
+	ctrl := newAutoDrainController(cfg, func() (autoDrainHealth, bool) {
+		return autoDrainHealth{ReadLatencyMs: 999}, true
+	}, nil, func(ctx context.Context) error { return nil }, func() { close(done) }, NewMetricsCollector())
+	ctrl.cfg.ReadLatencyMs = 100
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go ctrl.Run(ctx)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not trigger within interval")
+	}
+
+	// Threshold reason coverage for memory, goroutine and latency signals.
+	if r := ctrl.thresholdReason(autoDrainHealth{MemoryPercent: 99}); r == "" {
+		t.Fatal("memory reason missing")
+	}
+	if r := ctrl.thresholdReason(autoDrainHealth{Goroutines: 10001}); r == "" {
+		t.Fatal("goroutine reason missing")
+	}
+	if r := ctrl.thresholdReason(autoDrainHealth{ReadLatencyMs: 200}); r == "" {
+		t.Fatal("latency reason missing")
+	}
+
+	// Sampler returns valid bounded values with a real CAS store.
+	s, err := storage.NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	mc := NewMetricsCollector()
+	mc.RecordOperationLatency("download", 20*time.Millisecond)
+	sample := newAutoDrainSampler(s, mc)
+	h, ok := sample()
+	if !ok || h.ReadLatencyMs <= 0 || h.Goroutines <= 0 {
+		t.Fatalf("sampler = %+v ok=%v", h, ok)
+	}
+	// Non-CAS store path still works.
+	if h, ok := newAutoDrainSampler(nil, nil)(); !ok || h.Goroutines <= 0 {
+		t.Fatalf("nil-store sampler = %+v ok=%v", h, ok)
+	}
+}
+
+func TestAutoDrainObservePeerDrain(t *testing.T) {
+	cm := common.NewClusterMap([]*common.Daemon{{Host: "a"}, {Host: "b"}})
+	rt := &daemonRuntime{cmap: cm}
+	rt.observePeerDrain(1, true)
+	if !cm.Nodes[1].Drained.Load() {
+		t.Fatal("peer drain not applied")
+	}
+	rt.observePeerDrain(1, false)
+	if cm.Nodes[1].Drained.Load() {
+		t.Fatal("peer undrain not applied")
+	}
+	rt.observePeerDrain(99, true) // out of range must be ignored
+	rt2 := &daemonRuntime{}
+	rt2.observePeerDrain(0, true)
+}
+
 func TestAutoDrainRuntimeMigrateNoRebuildSource(t *testing.T) {
 	rt := &daemonRuntime{cfg: common.Configuration{AutoDrain: autoDrainCfg()}}
 	if err := rt.autoDrainMigrate(context.Background()); err != nil {
