@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sync"
 	"syscall"
 
 	"github.com/alsotoes/momo/src/common"
@@ -14,10 +15,16 @@ import (
 // inner BlobStore (#1444). Tenant blobs live under the physical namespace
 // tenantID + "/" + hash so identical content hashes cannot be read across
 // tenants; legacy node-wide blobs remain accessible via the legacy fallback.
+type tenantCipher struct {
+	id     string
+	cipher *momocrypto.Cipher
+}
+
 type TenantEncryptedBlobStore struct {
 	inner     BlobStore
 	defCipher *momocrypto.Cipher
-	ciphers   map[string]*momocrypto.Cipher
+	ciphers   map[string][]tenantCipher // per tenant, active first
+	mu        sync.RWMutex
 }
 
 var _ BlobStore = (*TenantEncryptedBlobStore)(nil)
@@ -37,7 +44,7 @@ func NewTenantEncryptedBlobStore(inner BlobStore, defaultEncKeyHex string, tenan
 		}
 		def = c
 	}
-	ciphers := make(map[string]*momocrypto.Cipher, len(tenantKeys))
+	ciphers := make(map[string][]tenantCipher, len(tenantKeys))
 	for id, hexKey := range tenantKeys {
 		if id == "" {
 			return nil, fmt.Errorf("empty tenant id: %w", syscall.EINVAL)
@@ -46,7 +53,7 @@ func NewTenantEncryptedBlobStore(inner BlobStore, defaultEncKeyHex string, tenan
 		if err != nil {
 			return nil, fmt.Errorf("tenant %q encryption key: %w", id, syscall.EINVAL)
 		}
-		ciphers[id] = c
+		ciphers[id] = []tenantCipher{{cipher: c}}
 	}
 	return &TenantEncryptedBlobStore{inner: inner, defCipher: def, ciphers: ciphers}, nil
 }
@@ -71,36 +78,110 @@ func (t *TenantEncryptedBlobStore) GetBlob(hash string) (io.ReadCloser, error) {
 	return decryptFrom(t.inner, hash, t.defCipher)
 }
 
-// PutBlobForTenant encrypts content under the tenant's key in its namespace.
-func (t *TenantEncryptedBlobStore) PutBlobForTenant(tenantID, hash string, content io.Reader) error {
-	cipher, ok := t.ciphers[tenantID]
+// RotateTenantKey makes keyID/keyHex the active tenant key while retaining
+// older keys for decrypting existing blobs (bounded to 8 versions) (#1445).
+func (t *TenantEncryptedBlobStore) RotateTenantKey(tenantID, keyID, keyHex string) error {
+	if tenantID == "" || keyID == "" {
+		return fmt.Errorf("rotation requires tenant id and key id: %w", syscall.EINVAL)
+	}
+	c, err := momocrypto.NewCipherFromHex(keyHex)
+	if err != nil {
+		return fmt.Errorf("tenant %q rotation key: %w", tenantID, syscall.EINVAL)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	list := t.ciphers[tenantID]
+	next := []tenantCipher{{id: keyID, cipher: c}}
+	for _, kc := range list {
+		if kc.id == keyID {
+			continue
+		}
+		next = append(next, kc)
+		if len(next) >= 8 {
+			break
+		}
+	}
+	t.ciphers[tenantID] = next
+	return nil
+}
+
+// RetireTenantKey removes a key version so blobs encrypted under it fail
+// closed (crypto-shredding) unless another retained key can read them (#1445).
+func (t *TenantEncryptedBlobStore) RetireTenantKey(tenantID, keyID string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	list, ok := t.ciphers[tenantID]
 	if !ok {
 		return fmt.Errorf("missing encryption key for tenant %q: %w", tenantID, syscall.EACCES)
 	}
-	return encryptInto(t.inner, tenantBlobKey(tenantID, hash), cipher, content)
+	kept := list[:0]
+	found := false
+	for _, kc := range list {
+		if kc.id == keyID {
+			found = true
+			continue
+		}
+		kept = append(kept, kc)
+	}
+	if !found {
+		return fmt.Errorf("key id %q not found for tenant %q: %w", keyID, tenantID, syscall.ENOENT)
+	}
+	if len(kept) == 0 {
+		delete(t.ciphers, tenantID)
+	} else {
+		t.ciphers[tenantID] = kept
+	}
+	return nil
+}
+
+func tenantBlobKeyWithID(tenantID, keyID, hash string) string {
+	if keyID == "" {
+		return tenantBlobKey(tenantID, hash)
+	}
+	return fmt.Sprintf("t-%x-%x-%s", []byte(tenantID), []byte(keyID), hash)
+}
+
+// PutBlobForTenant encrypts content under the tenant's active key in its
+// key-versioned namespace.
+func (t *TenantEncryptedBlobStore) PutBlobForTenant(tenantID, hash string, content io.Reader) error {
+	t.mu.RLock()
+	list, ok := t.ciphers[tenantID]
+	t.mu.RUnlock()
+	if !ok || len(list) == 0 {
+		return fmt.Errorf("missing encryption key for tenant %q: %w", tenantID, syscall.EACCES)
+	}
+	active := list[0]
+	return encryptInto(t.inner, tenantBlobKeyWithID(tenantID, active.id, hash), active.cipher, content)
 }
 
 // GetBlobForTenant decrypts a tenant blob; missing key fails closed, missing
 // tenant copy falls back to legacy node-wide blob when available. Never looks
 // in another tenant's namespace (cross-tenant denial).
 func (t *TenantEncryptedBlobStore) GetBlobForTenant(tenantID, hash string) (io.ReadCloser, error) {
-	cipher, ok := t.ciphers[tenantID]
-	if !ok {
+	t.mu.RLock()
+	list, ok := t.ciphers[tenantID]
+	t.mu.RUnlock()
+	if !ok || len(list) == 0 {
 		return nil, fmt.Errorf("missing encryption key for tenant %q: %w", tenantID, syscall.EACCES)
 	}
-	rc, err := decryptFrom(t.inner, tenantBlobKey(tenantID, hash), cipher)
-	if err == nil {
-		return rc, nil
-	}
-	if p, ok := t.inner.(blobPresence); !ok || !t.present(p, tenantBlobKey(tenantID, hash)) {
-		// Compatible legacy fallback: pre-existing node-wide blob.
-		if t.defCipher != nil {
-			if lrc, lerr := decryptFrom(t.inner, hash, t.defCipher); lerr == nil {
-				return lrc, nil
-			}
+	presence, _ := t.inner.(blobPresence)
+	for _, kc := range list {
+		key := tenantBlobKeyWithID(tenantID, kc.id, hash)
+		if presence != nil && !t.present(presence, key) {
+			continue
+		}
+		rc, err := decryptFrom(t.inner, key, kc.cipher)
+		if err == nil {
+			return rc, nil
 		}
 	}
-	return nil, err
+	// Compatible legacy fallback: pre-existing node-wide or untagged tenant blob.
+	if t.defCipher != nil {
+		if lrc, lerr := decryptFrom(t.inner, hash, t.defCipher); lerr == nil {
+			return lrc, nil
+		}
+	}
+	return nil, fmt.Errorf("tenant blob not found for %q key versions: %w", tenantID, syscall.ENOENT)
 }
 
 func (t *TenantEncryptedBlobStore) present(p blobPresence, key string) bool {
@@ -110,7 +191,19 @@ func (t *TenantEncryptedBlobStore) present(p blobPresence, key string) bool {
 
 func (t *TenantEncryptedBlobStore) DeleteBlob(hash string) error { return t.inner.DeleteBlob(hash) }
 func (t *TenantEncryptedBlobStore) DeleteBlobForTenant(tenantID, hash string) error {
-	return t.inner.DeleteBlob(tenantBlobKey(tenantID, hash))
+	keys := []string{tenantBlobKey(tenantID, hash)}
+	t.mu.RLock()
+	list := t.ciphers[tenantID]
+	t.mu.RUnlock()
+	for _, kc := range list {
+		keys = append(keys, tenantBlobKeyWithID(tenantID, kc.id, hash))
+	}
+	for _, key := range keys {
+		if err := t.inner.DeleteBlob(key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (t *TenantEncryptedBlobStore) Close() error { return t.inner.Close() }
 

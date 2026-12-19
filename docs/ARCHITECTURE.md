@@ -1002,3 +1002,13 @@ invalid keys fail closed (`EACCES`/`EINVAL`); legacy `PutBlob`/`GetBlob` use the
 default cipher and `GetBlobForTenant` falls back to legacy blobs when the
 tenant copy is absent (no silent re-encryption). Server/S3 metadata binding
 continues with #1445.
+
+
+### 4l-ter. Tenant Key Rotation Data Path (#1445)
+`TenantEncryptedBlobStore.RotateTenantKey` prepends a new active key version
+(key ID + cipher, bounded to 8) and writes use the key-versioned namespace
+`t-<hex tenant>-<hex keyID>-<hash>`; reads try retained key versions then
+legacy fallback. `RetireTenantKey` removes a version so blobs only under it
+fail closed, and retiring the last key removes tenant access (crypto-shredding).
+No silent re-encryption; startup key-registry/secret-provider binding remains
+follow-up integration.
