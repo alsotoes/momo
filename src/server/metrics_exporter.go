@@ -114,6 +114,12 @@ type MetricsCollector struct {
 	rebalanceCycles   atomic.Uint64
 	rebalanceFailures atomic.Uint64
 
+	// #1450 auto-drain counters and status.
+	autoDrainTriggers  atomic.Uint64
+	autoDrainCompleted atomic.Uint64
+	autoDrainAborts    atomic.Uint64
+	autoDrainStatus    func() AutoDrainStatus
+
 	// #1451 load-aware read redirection counters.
 	loadRedirectAttempts   atomic.Uint64
 	loadRedirectSuccesses  atomic.Uint64
@@ -185,6 +191,21 @@ type AccessHeatHealth struct {
 	TotalObservations uint64 `json:"total_observations"`
 	EvictionsHot      uint64 `json:"evictions_hot"`
 	EvictionsFallback uint64 `json:"evictions_fallback"`
+}
+
+// AutoDrainHealth is the /health/detailed self-drain block (#1450).
+type AutoDrainHealth struct {
+	Enabled              bool    `json:"enabled"`
+	Draining             bool    `json:"draining"`
+	Triggered            uint64  `json:"triggered"`
+	Completed            uint64  `json:"completed"`
+	Aborted              uint64  `json:"aborted"`
+	ConsecutiveUnhealthy int     `json:"consecutive_unhealthy"`
+	LastReason           string  `json:"last_reason,omitempty"`
+	DiskPercent          float64 `json:"disk_percent"`
+	MemoryPercent        float64 `json:"memory_percent"`
+	Goroutines           int     `json:"goroutines"`
+	ReadLatencyMs        float64 `json:"read_latency_ms"`
 }
 
 // ReadCacheHealth is the /health/detailed server read-cache block (#1466).
@@ -481,6 +502,23 @@ func (m *MetricsCollector) AddAuditPruned(n uint64) { m.auditPrunedTotal.Add(n) 
 // IncRebalanceFailures counts rebalance pushes that failed or were aborted.
 func (m *MetricsCollector) IncRebalanceFailures() { m.rebalanceFailures.Add(1) }
 
+// #1450 auto-drain counters/status.
+func (m *MetricsCollector) IncAutoDrainTriggers()  { m.autoDrainTriggers.Add(1) }
+func (m *MetricsCollector) IncAutoDrainCompleted() { m.autoDrainCompleted.Add(1) }
+func (m *MetricsCollector) IncAutoDrainAborts()    { m.autoDrainAborts.Add(1) }
+func (m *MetricsCollector) SetAutoDrainStatus(fn func() AutoDrainStatus) {
+	m.autoDrainStatus = fn
+}
+
+// AverageRequestLatencyMs returns the mean recorded request latency in ms.
+func (m *MetricsCollector) AverageRequestLatencyMs() float64 {
+	_, count, sum := m.requestLatency.samples()
+	if count == 0 {
+		return 0
+	}
+	return (sum / float64(count)) * 1000
+}
+
 // #1451 load-redirect counters.
 func (m *MetricsCollector) IncLoadRedirectAttempts()   { m.loadRedirectAttempts.Add(1) }
 func (m *MetricsCollector) IncLoadRedirectSuccesses()  { m.loadRedirectSuccesses.Add(1) }
@@ -648,6 +686,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writePhiMetrics(w)
 	m.writeAccessHeatMetrics(w)
 	m.writeReadCacheMetrics(w)
+	m.writeAutoDrainMetrics(w)
 	m.writeLoadRedirectMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
@@ -845,6 +884,33 @@ func (m *MetricsCollector) writeLoadRedirectMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_cohesion_total Read redirects triggered by swarm cohesion.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_cohesion_total counter\n")
 	_, _ = fmt.Fprintf(w, "momo_load_redirect_cohesion_total %d\n", st.Cohesion)
+}
+
+// writeAutoDrainMetrics emits #1450 self-drain counters and state.
+func (m *MetricsCollector) writeAutoDrainMetrics(w io.Writer) {
+	st := AutoDrainStatus{}
+	if m.autoDrainStatus != nil {
+		st = m.autoDrainStatus()
+	}
+	draining := 0
+	if st.Draining {
+		draining = 1
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_auto_drain_triggers_total Self-drain triggers.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_auto_drain_triggers_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_auto_drain_triggers_total %d\n", st.Triggered)
+	_, _ = fmt.Fprintf(w, "# HELP momo_auto_drain_completed_total Self-drains completed.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_auto_drain_completed_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_auto_drain_completed_total %d\n", st.Completed)
+	_, _ = fmt.Fprintf(w, "# HELP momo_auto_drain_aborted_total Self-drains aborted safely.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_auto_drain_aborted_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_auto_drain_aborted_total %d\n", st.Aborted)
+	_, _ = fmt.Fprintf(w, "# HELP momo_auto_drain_draining Current draining state (1 draining).\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_auto_drain_draining gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_auto_drain_draining %d\n", draining)
+	_, _ = fmt.Fprintf(w, "# HELP momo_auto_drain_consecutive_unhealthy Consecutive unhealthy samples.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_auto_drain_consecutive_unhealthy gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_auto_drain_consecutive_unhealthy %d\n", st.ConsecutiveUnhealthy)
 }
 
 // writeReadCacheMetrics emits #1466 bounded read-cache telemetry.
@@ -1125,6 +1191,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		LoadRedirect *LoadRedirectHealth `json:"load_redirect,omitempty"`
 		// ReadCache is omitted when the read cache is not armed (#1466).
 		ReadCache *ReadCacheHealth `json:"read_cache,omitempty"`
+		// AutoDrain is omitted when self-drain is not enabled (#1450).
+		AutoDrain *AutoDrainHealth `json:"auto_drain,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -1227,6 +1295,20 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var autoDrain *AutoDrainHealth
+	if m.autoDrainStatus != nil {
+		st := m.autoDrainStatus()
+		if st.Enabled {
+			autoDrain = &AutoDrainHealth{
+				Enabled: true, Draining: st.Draining, Triggered: st.Triggered,
+				Completed: st.Completed, Aborted: st.Aborted,
+				ConsecutiveUnhealthy: st.ConsecutiveUnhealthy, LastReason: st.LastReason,
+				DiskPercent: st.DiskPercent, MemoryPercent: st.MemoryPercent,
+				Goroutines: st.Goroutines, ReadLatencyMs: st.ReadLatencyMs,
+			}
+		}
+	}
+
 	var readCache *ReadCacheHealth
 	if rp, ok := m.storageOverride.(readCacheStatsProvider); ok && rp != nil {
 		st := rp.ReadCacheStats()
@@ -1305,6 +1387,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		AccessHeat:              accessHeat,
 		LoadRedirect:            loadRedirect,
 		ReadCache:               readCache,
+		AutoDrain:               autoDrain,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

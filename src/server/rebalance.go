@@ -437,7 +437,7 @@ func (r *rebalanceRunner) liveHolders(ctx context.Context, hash string) (map[int
 	sem := make(chan struct{}, r.domainProbe)
 
 	for _, n := range r.cmap.Nodes {
-		if n == nil || n.Weight <= 0 || n.ID == r.self {
+		if n == nil || n.Weight <= 0 || n.Drained.Load() || n.ID == r.self {
 			continue
 		}
 		id := n.ID
@@ -535,7 +535,7 @@ func pickDifferentDomainTarget(cmap *common.ClusterMap, holders map[int]bool, co
 	bestTier, bestDisk, bestInflight := loadTierSaturated+1, uint8(255), ^uint32(0)
 	found := false
 	for _, n := range cmap.Nodes {
-		if n == nil || n.Weight <= 0 || n.Domain == concentrated || holders[n.ID] {
+		if n == nil || n.Weight <= 0 || n.Drained.Load() || n.Domain == concentrated || holders[n.ID] {
 			continue
 		}
 		tier, disk, inflight := peerLoadTier(int32(n.ID), rc)

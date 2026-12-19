@@ -53,6 +53,9 @@ type daemonRuntime struct {
 	orderObserver    dataPathObserver
 	orderSampleCount atomic.Uint64
 
+	autoDrain   *autoDrainController
+	selfDrained atomic.Bool
+
 	handlersWG sync.WaitGroup
 	closeOnce  sync.Once
 
@@ -206,7 +209,69 @@ func (rt *daemonRuntime) Run(ctx context.Context) error {
 	if !rt.startCluster(ctx) {
 		return nil
 	}
+	rt.startAutoDrain(ctx)
 	return rt.acceptLoop(ctx)
+}
+
+// startAutoDrain starts the opt-in apoptosis controller (#1450). Disabled by default.
+func (rt *daemonRuntime) startAutoDrain(ctx context.Context) {
+	if !rt.cfg.AutoDrain.Enabled {
+		return
+	}
+	mark := func(drained bool) {
+		if rt.cmap != nil && rt.serverId >= 0 && rt.serverId < len(rt.cmap.Nodes) && rt.cmap.Nodes[rt.serverId] != nil {
+			rt.cmap.Nodes[rt.serverId].Drained.Store(drained)
+		}
+	}
+	ctrl := newAutoDrainController(rt.cfg.AutoDrain, newAutoDrainSampler(rt.store, rt.metrics), mark, rt.autoDrainMigrate, func() {
+		rt.selfDrained.Store(true)
+		rt.closeServer()
+	}, rt.metrics)
+	rt.autoDrain = ctrl
+	rt.metrics.SetAutoDrainStatus(ctrl.Status)
+	if rt.gossip != nil {
+		rt.gossip.SetDrainProvider(ctrl.Draining)
+	}
+	go ctrl.Run(ctx)
+}
+
+// observePeerDrain updates the local placement map when a peer advertises
+// self-drain state over gossip (#1450).
+func (rt *daemonRuntime) observePeerDrain(peerID int32, draining bool) {
+	if rt.cmap == nil || peerID < 0 || int(peerID) >= len(rt.cmap.Nodes) {
+		return
+	}
+	if n := rt.cmap.Nodes[peerID]; n != nil {
+		n.Drained.Store(draining)
+	}
+}
+
+// autoDrainMigrate runs bounded placement migration passes until local blobs
+// are no longer owned (or ctx times out).
+func (rt *daemonRuntime) autoDrainMigrate(ctx context.Context) error {
+	cs, ok := rt.store.(*storage.CASStore)
+	if !ok || rt.rebuildSrc == nil || rt.rebuildSrc.cmap == nil {
+		return nil
+	}
+	rt.rebuildSrc.SetStore(cs)
+	rc := rt.cfg.Rebalance
+	if rc.MaxShedPerCycle <= 0 {
+		rc.MaxShedPerCycle = 64
+	}
+	runner := newRebalanceRunner(cs, rt.rebuildSrc, rt.rebuildSrc.cmap, rt.serverId, rt.cfg.Global.ReplicationFactor, rc)
+	for pass := 0; pass < 16; pass++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		moved, err := runner.placementRebalanceCycle(ctx)
+		if err != nil {
+			return err
+		}
+		if moved == 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("auto-drain migration exceeded pass bound: %w", syscall.ETIMEDOUT)
 }
 
 // awaitShutdown closes the listener when the context is canceled.
@@ -320,6 +385,7 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 		rt.scatterGather, rt.leaseManager, rt.oprfProvider, rt.gossip = bootstrapP2P(ctx, rt.cfg, rt.serverId, rt.daemons, rt.store, rt.rebuildSrc, loadSampler)
 	}
 	if rt.gossip != nil {
+		rt.gossip.SetDrainObserver(rt.observePeerDrain)
 		rt.metrics.SetGossipTunables(rt.gossip.Tunables)
 		rt.metrics.SetReloadTunables(rt.applyTunablesPatch)
 		if st := rt.gossip.PhiStatus(); st.Mode != p2p.PhiModeOff {
@@ -382,6 +448,9 @@ func (rt *daemonRuntime) acceptLoop(ctx context.Context) error {
 	for {
 		connection, err := rt.server.Accept()
 		if err != nil {
+			if rt.selfDrained.Load() {
+				return nil // auto-drain completed: listener intentionally closed
+			}
 			select {
 			case <-ctx.Done():
 				return nil // Shutting down gracefully
@@ -727,6 +796,11 @@ func (rt *daemonRuntime) readMetadata(comm transport.Communicator, remoteAddr st
 // announceMetadataStatus decides whether the payload can be skipped (dedup)
 // and tells the client which status to use.
 func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, remoteAddr string, meta common.FileMetadata, storageKey string) (canDedup bool, ok bool) {
+	if rt.autoDrain != nil && rt.autoDrain.Draining() {
+		log.Printf("AUDIT: rejecting new write from %s while self-draining", remoteAddr)
+		rt.metrics.IncErrors()
+		return false, false
+	}
 	// ⚡ Bolt: Content-Addressable Deduplication Check.
 	exists, err := rt.store.Has(meta.Hash)
 	if err != nil {

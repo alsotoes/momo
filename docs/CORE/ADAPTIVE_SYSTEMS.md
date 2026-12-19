@@ -544,7 +544,7 @@ Effort: Medium. Temporal indexing + time-travel. Phase 6-8.
 | 3 | Pheromone-based replica selection | Ant colony | ~100 lines | Implemented (Phase 1, #1129) |
 | 6 | Epigenetic environment detection | Epigenetics | Low | Implemented (Phase 1, #1129) |
 | 10 | Homeostatic feedback loops | Homeostasis | Low | Implemented: Admission Backpressure (Phase 1, #1129) |
-| 4 | Apoptosis (self-decommissioning) | Apoptosis | Medium | Planned (Phase 3) |
+| 4 | Apoptosis (self-decommissioning) | Apoptosis | Medium | Implemented opt-in (`auto-drain-v1`, #1450): bounded symmetric health sampling (disk/memory/goroutines/read latency), hysteresis + cooldown, draining keeps reads served and rejects new writes, bounded migration, gossip drain advertisement, fail-safe abort on telemetry/migration failure |
 | 11 | Swarm-based mode propagation | Swarm intelligence | Low (extends existing) | Partial/implemented — any node may originate and forward a mode change with payload-clock ordering (#1144), a joining node triggers local shedding from its neighbours (#1143), and opt-in load-aware read redirection (#1451) adds bounded neighbour *cohesion*: a node redirects reads to a healthy placement replica when its in-flight load exceeds the fresh peer median × `cohesion_ratio` (or when saturated), with cooldown, one verified hop, and local fallback |
 
 ### Phase 2-5 (Intelligence)

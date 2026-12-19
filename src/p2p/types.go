@@ -139,6 +139,8 @@ const (
 	MsgHasBlobResponse MessageType = 28
 	// #1466: bounded cooperative cache advertisement (max 8 hashes).
 	MsgCache MessageType = 29
+	// #1450: gossip self-drain state (1-byte 0/1).
+	MsgDrain MessageType = 30
 )
 
 // RPC is a remote procedure call exchanged between peers.
@@ -537,6 +539,22 @@ func (p *Peer) CachedHashes() []string {
 
 // CacheAdvertisementMaxHashes bounds a single cache advertisement (#1466).
 const CacheAdvertisementMaxHashes = 8
+
+// EncodeDrainState encodes the 1-byte gossip self-drain state (#1450).
+func EncodeDrainState(draining bool) []byte {
+	if draining {
+		return []byte{1}
+	}
+	return []byte{0}
+}
+
+// DecodeDrainState validates the 1-byte gossip self-drain state (#1450).
+func DecodeDrainState(data []byte) (bool, error) {
+	if len(data) != 1 || (data[0] != 0 && data[0] != 1) {
+		return false, fmt.Errorf("invalid drain state payload: %w", syscall.EBADMSG)
+	}
+	return data[0] == 1, nil
+}
 
 // EncodeCacheAdvertisement encodes up to 8 fixed-width 64-byte hash ids.
 // Payload: [1 byte count][count * 64 bytes ASCII hash].

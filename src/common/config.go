@@ -39,6 +39,8 @@ const (
 	sectionCache = "cache"
 	// sectionClientCache is the optional [client_cache] section (#1466).
 	sectionClientCache = "client_cache"
+	// sectionAutoDrain is the optional [auto_drain] section (#1450).
+	sectionAutoDrain = "auto_drain"
 	// sectionTenants is the name of the [tenants] section in the configuration file (R8, #936).
 	sectionTenants = "tenants"
 	// sectionACL is the prefix of the per-bucket ACL sections, `[acl.<bucket>]`.
@@ -294,6 +296,13 @@ func GetConfig(path string) (Configuration, error) {
 			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionClientCache, err)
 		}
 	}
+	config.AutoDrain = defaultAutoDrainConfig()
+	if adSec, adErr := cfg.GetSection(sectionAutoDrain); adErr == nil {
+		config.AutoDrain, err = loadAutoDrainConfig(adSec)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionAutoDrain, err)
+		}
+	}
 
 	// Load [momofs] section (optional). consistency=cached is deprecated:
 	// kernel-level consistency makes it redundant, so it is ignored with an
@@ -399,6 +408,37 @@ const (
 	defaultDomainBudgetSecs  = 10
 	defaultPlacementScanCap  = 64
 )
+
+func defaultAutoDrainConfig() ConfigurationAutoDrain {
+	return ConfigurationAutoDrain{
+		Enabled: false, IntervalSeconds: 5, DiskPercent: 95, MemoryPercent: 90,
+		GoroutineCount: 10000, ReadLatencyMs: 0, SustainSamples: 3,
+		CooldownSeconds: 300, TimeoutSeconds: 30,
+	}
+}
+
+func loadAutoDrainConfig(section *ini.Section) (ConfigurationAutoDrain, error) {
+	cfg := defaultAutoDrainConfig()
+	cfg.Enabled = section.Key("enabled").MustBool(false)
+	cfg.IntervalSeconds = section.Key("interval_seconds").MustInt(cfg.IntervalSeconds)
+	cfg.DiskPercent = section.Key("disk_percent").MustFloat64(cfg.DiskPercent)
+	cfg.MemoryPercent = section.Key("memory_percent").MustFloat64(cfg.MemoryPercent)
+	cfg.GoroutineCount = section.Key("goroutine_count").MustInt(cfg.GoroutineCount)
+	cfg.ReadLatencyMs = section.Key("read_latency_ms").MustFloat64(cfg.ReadLatencyMs)
+	cfg.SustainSamples = section.Key("sustain_samples").MustInt(cfg.SustainSamples)
+	cfg.CooldownSeconds = section.Key("cooldown_seconds").MustInt(cfg.CooldownSeconds)
+	cfg.TimeoutSeconds = section.Key("timeout_seconds").MustInt(cfg.TimeoutSeconds)
+	if cfg.IntervalSeconds <= 0 || cfg.SustainSamples < 1 || cfg.TimeoutSeconds <= 0 || cfg.GoroutineCount < 1 {
+		return ConfigurationAutoDrain{}, fmt.Errorf("interval_seconds, timeout_seconds, sustain_samples and goroutine_count must be positive: %w", syscall.EINVAL)
+	}
+	if cfg.CooldownSeconds < 0 || cfg.ReadLatencyMs < 0 {
+		return ConfigurationAutoDrain{}, fmt.Errorf("cooldown_seconds and read_latency_ms must be non-negative: %w", syscall.EINVAL)
+	}
+	if cfg.DiskPercent <= 0 || cfg.DiskPercent > 100 || cfg.MemoryPercent <= 0 || cfg.MemoryPercent > 100 {
+		return ConfigurationAutoDrain{}, fmt.Errorf("disk_percent and memory_percent must be in (0, 100]: %w", syscall.EINVAL)
+	}
+	return cfg, nil
+}
 
 func defaultCacheConfig() ConfigurationCache {
 	return ConfigurationCache{Enabled: false, MaxBytes: 8 << 20, TTLSeconds: 60}

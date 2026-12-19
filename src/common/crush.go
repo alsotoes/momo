@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"sort"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -22,6 +23,8 @@ type Node struct {
 	// spread replicas across independent failure units (R1, #929). Empty means
 	// unclassified; all unclassified nodes share one default domain.
 	Domain string
+	// Drained excludes this node from new placements (#1450 self-drain).
+	Drained atomic.Bool
 }
 
 // ClusterMap defines the topology of the storage cluster.
@@ -43,6 +46,9 @@ func NewClusterMap(daemons []*Daemon) *ClusterMap {
 			weight = 0
 		}
 		nodes[i] = &Node{ID: i, Weight: weight, Addr: d.Host, Domain: d.FailureDomain}
+		if d.Drain {
+			nodes[i].Drained.Store(true)
+		}
 	}
 	return &ClusterMap{Nodes: nodes}
 }
@@ -89,7 +95,7 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 	eligible := make([]*Node, 0, len(m.Nodes))
 	domainsConfigured := false
 	for _, node := range m.Nodes {
-		if node != nil && node.Weight > 0 {
+		if node != nil && node.Weight > 0 && !node.Drained.Load() {
 			eligible = append(eligible, node)
 			if node.Domain != "" {
 				domainsConfigured = true
@@ -136,7 +142,7 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 		// ⚡ Bolt: Use Weighted Rendezvous Hashing (WRH) formula: -weight / log(score).
 		// This provides mathematically perfect load balancing for heterogeneous nodes.
 		var finalScore float64
-		if floatVal > 0 && floatVal < 1.0 && node.Weight > 0 {
+		if floatVal > 0 && floatVal < 1.0 && node.Weight > 0 && !node.Drained.Load() {
 			finalScore = -float64(node.Weight) / math.Log(floatVal)
 		} else {
 			finalScore = 0

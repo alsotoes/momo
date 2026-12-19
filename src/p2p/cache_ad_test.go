@@ -43,3 +43,41 @@ func TestCacheAdvertisementRoundTripAndBounds(t *testing.T) {
 		t.Fatalf("peer cache = %v", got)
 	}
 }
+
+func TestDrainStateEncodeDecode(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		got, err := DecodeDrainState(EncodeDrainState(want))
+		if err != nil || got != want {
+			t.Fatalf("drain roundtrip got %v err %v", got, err)
+		}
+	}
+	for _, bad := range [][]byte{nil, {}, {2}, {1, 0}} {
+		if _, err := DecodeDrainState(bad); err == nil || !errors.Is(err, syscall.EBADMSG) {
+			t.Errorf("bad drain payload %v: %v", bad, err)
+		}
+	}
+}
+
+func TestGossipDrainBroadcastAndObserve(t *testing.T) {
+	tr := newFailoverTransport(1, 2)
+	g := NewGossiper(DefaultGossipConfig(1), tr)
+	g.SetDrainProvider(func() bool { return true })
+	var observedPeer int32 = -1
+	var observed bool
+	g.SetDrainObserver(func(peerID int32, draining bool) { observedPeer = peerID; observed = draining })
+	peer := tr.pm.Get(2)
+	g.broadcastLoad([]*Peer{peer})
+	tr.mu.Lock()
+	sent := len(tr.sent)
+	last := tr.sent[len(tr.sent)-1]
+	tr.mu.Unlock()
+	if sent == 0 || last.Type != MsgDrain {
+		t.Fatalf("expected MsgDrain broadcast, sent=%d", sent)
+	}
+	g.handleDrain(&RPC{From: 2, Payload: EncodeDrainState(true)})
+	if observedPeer != 2 || !observed {
+		t.Fatalf("observer got peer=%d draining=%v", observedPeer, observed)
+	}
+	// Malformed payload is ignored without panicking.
+	g.handleDrain(&RPC{From: 2, Payload: []byte{9}})
+}
