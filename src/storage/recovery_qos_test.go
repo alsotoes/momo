@@ -168,6 +168,9 @@ func TestRecoveryQoSWaitDoneAndAcquireDoneCancel(t *testing.T) {
 	}
 	rel2()
 	// Bucket wait done cancellation.
+	if q3, err := newRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, ScrubOpsPerSec: 0.5}); err != nil || q3 == nil {
+		t.Fatalf("fractional rate newQoSBucket branch: q=%v err=%v", q3, err)
+	}
 	q2, _ := newRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, ScrubOpsPerSec: 1})
 	if err := q2.WaitDone(context.Background(), done, RecoveryScrub, 2, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("bucket WaitDone err=%v want Canceled", err)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -212,9 +211,6 @@ func (s *CASStore) rebuildQoSAcquire(hash string) (func(), error) {
 		return func() { /* QoS disabled: no slot to release */ }, nil
 	}
 	if err := q.WaitDone(context.Background(), s.closeCh, RecoveryRebuild, 1, 1); err != nil {
-		if !errors.Is(err, context.Canceled) {
-			log.Printf("STORAGE REBUILD: qos wait failed for %s: %v", hash, err)
-		}
 		return nil, err
 	}
 	return q.AcquireDone(context.Background(), s.closeCh)
