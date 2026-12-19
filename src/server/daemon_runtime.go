@@ -53,8 +53,10 @@ type daemonRuntime struct {
 	orderObserver    dataPathObserver
 	orderSampleCount atomic.Uint64
 
-	autoDrain   *autoDrainController
-	selfDrained atomic.Bool
+	autoDrain            *autoDrainController
+	selfDrained          atomic.Bool
+	placementFingerprint string
+	placementMismatch    atomic.Bool
 
 	handlersWG sync.WaitGroup
 	closeOnce  sync.Once
@@ -245,6 +247,22 @@ func (rt *daemonRuntime) startAutoDrain(ctx context.Context) {
 
 // observePeerDrain updates the local placement map when a peer advertises
 // self-drain state over gossip (#1450).
+// observePeerPlacement compares a peer fingerprint against local placement and
+// surfaces mismatches without hiding reads (#1438).
+func (rt *daemonRuntime) observePeerPlacement(peerID int32, fp string) {
+	if rt.placementFingerprint == "" || fp == "" {
+		return
+	}
+	if fp != rt.placementFingerprint {
+		if !rt.placementMismatch.Swap(true) {
+			log.Printf("AUDIT: placement fingerprint mismatch from peer %d (local=%s peer=%s); refusing new writes", peerID, rt.placementFingerprint, fp)
+		}
+		if rt.metrics != nil {
+			rt.metrics.SetPlacementStatus(rt.placementFingerprint, true)
+		}
+	}
+}
+
 func (rt *daemonRuntime) observePeerDrain(peerID int32, draining bool) {
 	if rt.cmap == nil || peerID < 0 || int(peerID) >= len(rt.cmap.Nodes) {
 		return
@@ -297,6 +315,7 @@ func (rt *daemonRuntime) awaitShutdown(ctx context.Context) {
 // telemetry. It never fails the daemon; individual features degrade.
 func (rt *daemonRuntime) startTelemetry(ctx context.Context) {
 	rt.metrics = NewMetricsCollector()
+	rt.metrics.SetPlacementStatus(rt.placementFingerprint, rt.placementMismatch.Load())
 	if rt.state != nil {
 		rt.metrics.SetReplicationStateTelemetry(rt.state.telemetry)
 	}
@@ -383,6 +402,7 @@ func (rt *daemonRuntime) reloadFn(ctx context.Context) func() error {
 func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	// ⚡ Bolt: Pre-build the ClusterMap during boot to avoid per-request allocations.
 	rt.cmap = common.NewClusterMap(rt.daemons)
+	rt.placementFingerprint = common.PlacementFingerprint(rt.cmap)
 
 	var loadSampler func() p2p.PeerLoad
 	if rt.cfg.P2P.Enabled {
@@ -394,6 +414,8 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	}
 	if rt.gossip != nil {
 		rt.gossip.SetDrainObserver(rt.observePeerDrain)
+		rt.gossip.SetPlacementProvider(func() string { return rt.placementFingerprint })
+		rt.gossip.SetPlacementObserver(rt.observePeerPlacement)
 		rt.metrics.SetGossipTunables(rt.gossip.Tunables)
 		rt.metrics.SetReloadTunables(rt.applyTunablesPatch)
 		if st := rt.gossip.PhiStatus(); st.Mode != p2p.PhiModeOff {
@@ -804,6 +826,11 @@ func (rt *daemonRuntime) readMetadata(comm transport.Communicator, remoteAddr st
 // announceMetadataStatus decides whether the payload can be skipped (dedup)
 // and tells the client which status to use.
 func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, remoteAddr string, meta common.FileMetadata, storageKey string) (canDedup bool, ok bool) {
+	if rt.placementMismatch.Load() {
+		log.Printf("AUDIT: refusing new write from %s: placement fingerprint mismatch", remoteAddr)
+		rt.metrics.IncErrors()
+		return false, false
+	}
 	if rt.autoDrain != nil && rt.autoDrain.Draining() {
 		log.Printf("AUDIT: rejecting new write from %s while self-draining", remoteAddr)
 		rt.metrics.IncErrors()

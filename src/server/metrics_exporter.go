@@ -124,6 +124,10 @@ type MetricsCollector struct {
 	rebalanceCycles   atomic.Uint64
 	rebalanceFailures atomic.Uint64
 
+	// #1438 placement identity status.
+	placementFingerprint atomic.Value
+	placementMismatch    atomic.Bool
+
 	// #1450 auto-drain counters and status.
 	autoDrainTriggers  atomic.Uint64
 	autoDrainCompleted atomic.Uint64
@@ -201,6 +205,20 @@ type AccessHeatHealth struct {
 	TotalObservations uint64 `json:"total_observations"`
 	EvictionsHot      uint64 `json:"evictions_hot"`
 	EvictionsFallback uint64 `json:"evictions_fallback"`
+}
+
+// PlacementHealth is the /health/detailed placement identity block (#1438).
+type PlacementHealth struct {
+	Fingerprint string `json:"fingerprint"`
+	Mismatch    bool   `json:"mismatch"`
+}
+
+// SetPlacementStatus records local placement fingerprint and mismatch state.
+func (m *MetricsCollector) SetPlacementStatus(fp string, mismatch bool) {
+	if fp != "" {
+		m.placementFingerprint.Store(fp)
+	}
+	m.placementMismatch.Store(mismatch)
 }
 
 // AutoDrainHealth is the /health/detailed self-drain block (#1450).
@@ -691,6 +709,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeReplicationClockSkewMetrics(w)
 	m.writeStorageMetrics(w)
 	m.writeRawSpaceMetrics(w)
+	m.writePlacementMetrics(w)
 	m.writeMetadataHintMetrics(w)
 	m.writeConnectionCapacityMetrics(w)
 	m.writeGossipTunablesMetrics(w)
@@ -974,6 +993,20 @@ func (m *MetricsCollector) writeReadCacheMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "momo_read_cache_bytes %d\n", st.Bytes)
 }
 
+// writePlacementMetrics emits placement identity fingerprint mismatch gauge (#1438).
+func (m *MetricsCollector) writePlacementMetrics(w io.Writer) {
+	mismatch := 0
+	if m.placementMismatch.Load() {
+		mismatch = 1
+	}
+	if fp, _ := m.placementFingerprint.Load().(string); fp != "" {
+		_, _ = fmt.Fprintf(w, "# HELP momo_placement_fingerprint_info Local placement fingerprint.\n")
+		_, _ = fmt.Fprintf(w, "# TYPE momo_placement_fingerprint_info gauge\nmomo_placement_fingerprint_info{fingerprint=%q} 1\n", fp)
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_placement_fingerprint_mismatch Placement fingerprint mismatch (1 mismatch).\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_placement_fingerprint_mismatch gauge\nmomo_placement_fingerprint_mismatch %d\n", mismatch)
+}
+
 // writeRawSpaceMetrics emits raw-backend used/free/fragmented/capacity bytes
 // when the backend exposes raw space accounting (#1460).
 func (m *MetricsCollector) writeRawSpaceMetrics(w io.Writer) {
@@ -1254,6 +1287,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		AutoDrain *AutoDrainHealth `json:"auto_drain,omitempty"`
 		// RecoveryQoS is omitted when the background scheduler is disabled (#1439).
 		RecoveryQoS *storage.RecoveryQoSStats `json:"recovery_qos,omitempty"`
+		Placement   *PlacementHealth          `json:"placement,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -1354,6 +1388,11 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 			Version:             tp.Version,
 			Source:              tp.Source,
 		}
+	}
+
+	var placement *PlacementHealth
+	if fp, _ := m.placementFingerprint.Load().(string); fp != "" {
+		placement = &PlacementHealth{Fingerprint: fp, Mismatch: m.placementMismatch.Load()}
 	}
 
 	var recoveryQoS *storage.RecoveryQoSStats
@@ -1458,6 +1497,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ReadCache:               readCache,
 		AutoDrain:               autoDrain,
 		RecoveryQoS:             recoveryQoS,
+		Placement:               placement,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

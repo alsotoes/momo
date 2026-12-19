@@ -301,3 +301,24 @@ func TestRebalanceRunPassHonorsPausedQoS(t *testing.T) {
 		t.Fatal("unpaused QoS should run rebalance pass")
 	}
 }
+
+func TestPlacementMismatchGuardAndObserver(t *testing.T) {
+	mc := NewMetricsCollector()
+	cm := common.NewClusterMap([]*common.Daemon{{Host: "a"}, {Host: "b"}})
+	rt := &daemonRuntime{cmap: cm, metrics: mc, placementFingerprint: common.PlacementFingerprint(cm)}
+	rt.observePeerPlacement(1, rt.placementFingerprint)
+	if rt.placementMismatch.Load() {
+		t.Fatal("matching fingerprint must not mismatch")
+	}
+	rt.observePeerPlacement(1, "different")
+	if !rt.placementMismatch.Load() {
+		t.Fatal("different fingerprint must set mismatch")
+	}
+	if ok, can := rt.announceMetadataStatus(nil, "peer", common.FileMetadata{}, ""); ok || can {
+		t.Fatal("mismatch must refuse new writes")
+	}
+	// Empty local or peer fingerprint is ignored safely.
+	rt2 := &daemonRuntime{metrics: mc}
+	rt2.observePeerPlacement(1, "x")
+	rt.observePeerPlacement(1, "")
+}

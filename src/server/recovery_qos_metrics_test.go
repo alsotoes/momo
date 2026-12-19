@@ -79,3 +79,20 @@ func TestRawSpaceMetrics(t *testing.T) {
 		t.Fatal("raw metrics emitted when inactive")
 	}
 }
+
+func TestPlacementMetricsAndHealth(t *testing.T) {
+	mc := NewMetricsCollector()
+	fp := "abc123"
+	mc.SetPlacementStatus(fp, true)
+	out := captureMetricsOutput(mc)
+	for _, want := range []string{"momo_placement_fingerprint_info", "momo_placement_fingerprint_mismatch 1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	mc.detailedHealthHandler(rec, httptest.NewRequest(http.MethodGet, "/health/detailed", nil))
+	if !strings.Contains(rec.Body.String(), `"placement"`) || !strings.Contains(rec.Body.String(), `"mismatch":true`) {
+		t.Fatalf("health missing placement: %s", rec.Body.String())
+	}
+}

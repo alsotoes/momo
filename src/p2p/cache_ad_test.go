@@ -81,3 +81,42 @@ func TestGossipDrainBroadcastAndObserve(t *testing.T) {
 	// Malformed payload is ignored without panicking.
 	g.handleDrain(&RPC{From: 2, Payload: []byte{9}})
 }
+
+func TestPlacementFingerprintWireBounds(t *testing.T) {
+	fp := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	wire, err := EncodePlacementFingerprint(fp)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	got, err := DecodePlacementFingerprint(wire)
+	if err != nil || got != fp {
+		t.Fatalf("decode got=%q err=%v", got, err)
+	}
+	if _, err := EncodePlacementFingerprint(""); err == nil {
+		t.Fatal("empty encode must fail")
+	}
+	if _, err := DecodePlacementFingerprint(make([]byte, PlacementFingerprintMaxLen+1)); err == nil {
+		t.Fatal("oversized decode must fail")
+	}
+}
+
+func TestGossipPlacementProviderObserverAndHandler(t *testing.T) {
+	tr := newFailoverTransport(1, 2)
+	g := NewGossiper(DefaultGossipConfig(1), tr)
+	g.SetPlacementProvider(func() string { return "fingerprint-a" })
+	var gotPeer int32 = -1
+	var gotFP string
+	g.SetPlacementObserver(func(peerID int32, fp string) { gotPeer, gotFP = peerID, fp })
+	g.broadcastLoad([]*Peer{tr.pm.Get(2)})
+	tr.mu.Lock()
+	last := tr.sent[len(tr.sent)-1]
+	tr.mu.Unlock()
+	if last.Type != MsgPlacement || string(last.Payload) != "fingerprint-a" {
+		t.Fatalf("placement advert=%+v payload=%q", last.Type, last.Payload)
+	}
+	g.handlePlacement(&RPC{From: 2, Payload: []byte("fingerprint-b")})
+	if gotPeer != 2 || gotFP != "fingerprint-b" {
+		t.Fatalf("observer got peer=%d fp=%q", gotPeer, gotFP)
+	}
+	g.handlePlacement(&RPC{From: 2, Payload: nil}) // malformed ignored
+}
