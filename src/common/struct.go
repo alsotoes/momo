@@ -184,6 +184,8 @@ type ConfigurationMomofs struct {
 	MetadataShardSplitMax int
 	// MetadataShardSplitDryRun reports split plans without mutating the ring.
 	MetadataShardSplitDryRun bool
+	// MetadataShardSplitAutoComplete commits a verified split migration (#1519).
+	MetadataShardSplitAutoComplete bool
 }
 
 // ConfigurationS3 holds the optional [s3] gateway tuning configuration (R10, #938).

@@ -1,7 +1,10 @@
 package p2p
 
 import (
+	"bytes"
 	"testing"
+
+	"github.com/alsotoes/momo/src/storage"
 )
 
 func TestMetadataRing_Lookup(t *testing.T) {
@@ -205,4 +208,79 @@ func TestMetadataRing_MaybeSplitThresholdAndCap(t *testing.T) {
 	if _, err := NewRing(nil, 1).BeginSplit(false, 0); err == nil {
 		t.Fatal("empty ring split should fail")
 	}
+}
+
+func TestMetadataRingVerifyAndAutoComplete(t *testing.T) {
+	ring := NewRing([]int32{1, 2, 3}, 2)
+	if _, err := ring.CompleteIfVerified(); err == nil {
+		t.Fatal("verify without split must fail")
+	}
+	if _, err := ring.BeginSplit(false, 0); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if err := ring.VerifySplit(); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	done, err := ring.CompleteIfVerified()
+	if err != nil || !done || ring.Migrating() {
+		t.Fatalf("complete verified done=%v err=%v migrating=%v", done, err, ring.Migrating())
+	}
+	p := &MetadataRPCProvider{ring: ring}
+	if _, err := p.MigrationStatus(); err != nil {
+		t.Fatalf("status non-migrating: %v", err)
+	}
+	if done, err := p.AutoCompleteSplit(); err != nil || done {
+		t.Fatalf("auto-complete disabled/non-migrating done=%v err=%v", done, err)
+	}
+	p.SetSplitPolicy(SplitPolicy{Threshold: 1, AutoComplete: true})
+	if _, err := ring.BeginSplit(false, 0); err != nil {
+		t.Fatalf("begin2: %v", err)
+	}
+	if _, err := p.MigrationStatus(); err != nil {
+		t.Fatalf("status migrating: %v", err)
+	}
+	done, err = p.AutoCompleteSplit()
+	if err != nil || !done || ring.Migrating() {
+		t.Fatalf("auto-complete done=%v err=%v migrating=%v", done, err, ring.Migrating())
+	}
+}
+
+func TestSplitVerifyInvalidStatesAndTrigger(t *testing.T) {
+	bad := &Ring{migrating: true, pendingCount: 4, pendingShards: []int32{1, 2}, nodeIDsSlice: []int32{1}}
+	if err := bad.VerifySplit(); err == nil {
+		t.Fatal("mismatched pending count should fail")
+	}
+	noNodes := &Ring{migrating: true, pendingCount: 4, pendingShards: []int32{1, 2, 3, 4}, nodeIDsSlice: nil}
+	if err := noNodes.VerifySplit(); err == nil {
+		t.Fatal("no nodes should fail")
+	}
+	ring := NewRing([]int32{1, 2}, 2)
+	if _, err := ring.BeginSplit(false, 0); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	p := &MetadataRPCProvider{ring: ring}
+	if _, err := p.AutoCompleteSplit(); err != nil {
+		t.Fatalf("auto disabled: %v", err)
+	}
+	st, err := p.MigrationStatus()
+	if err != nil || !st.Migrating {
+		t.Fatalf("status=%+v err=%v", st, err)
+	}
+	// maybeTriggerSplit with a real CAS store and auto-complete enabled.
+	store, serr := storage.NewCASStore(t.TempDir())
+	if serr != nil {
+		t.Fatalf("store: %v", serr)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.Put("x", "h1", 1, "", bytes.NewReader([]byte("a"))); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	p.store = store
+	p.SetSplitPolicy(SplitPolicy{Threshold: 1, AutoComplete: true})
+	p.maybeTriggerSplit()
+	if ring.Migrating() {
+		t.Fatal("auto-complete should have committed verified migration")
+	}
+	// Second trigger logs/ignores without panicking.
+	p.maybeTriggerSplit()
 }

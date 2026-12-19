@@ -37,9 +37,10 @@ type Ring struct {
 
 // SplitPolicy controls dynamic metadata shard splitting (#1452).
 type SplitPolicy struct {
-	Threshold int64 // minimum metadata object count; 0 disables
-	MaxShards int   // cap; 0 uses default cap 65536
-	DryRun    bool
+	Threshold    int64 // minimum metadata object count; 0 disables
+	MaxShards    int   // cap; 0 uses default cap 65536
+	DryRun       bool
+	AutoComplete bool // commit verified migration on next metadata write
 }
 
 // SplitPlan describes a shard split/dry-run result.
@@ -189,6 +190,10 @@ func (r *Ring) Migrating() bool {
 func (r *Ring) MigrationReplicas(key string, M int) []int32 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.migrationReplicasLocked(key, M)
+}
+
+func (r *Ring) migrationReplicasLocked(key string, M int) []int32 {
 	old := r.replicasIn(r.shards, key, M)
 	if !r.migrating || len(r.pendingShards) == 0 {
 		return old
@@ -252,6 +257,41 @@ func (r *Ring) CompleteSplit() error {
 	r.migrating = false
 	r.version++
 	return nil
+}
+
+// VerifySplit validates an in-progress split before commit (#1519): migration
+// must be active, pending shards must match the pending count, and a bounded
+// deterministic sample must produce non-empty migration replica unions.
+func (r *Ring) VerifySplit() error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.migrating || len(r.pendingShards) == 0 {
+		return fmt.Errorf("no metadata shard split in progress: %w", syscall.ENOTSUP)
+	}
+	if r.pendingCount != len(r.pendingShards) || r.pendingCount <= r.shardCount {
+		return fmt.Errorf("invalid pending shard count %d (current %d): %w", r.pendingCount, r.shardCount, syscall.EINVAL)
+	}
+	if len(r.nodeIDsSlice) == 0 {
+		return fmt.Errorf("cannot verify split without nodes: %w", syscall.EINVAL)
+	}
+	for i := 0; i < 64; i++ {
+		if len(r.migrationReplicasLocked(fmt.Sprintf("verify-%d", i), r.replicaM)) == 0 {
+			return fmt.Errorf("empty migration replica union for split verification: %w", syscall.EIO)
+		}
+	}
+	return nil
+}
+
+// CompleteIfVerified commits the pending split only after VerifySplit passes
+// (#1519). Returns (completed, error).
+func (r *Ring) CompleteIfVerified() (bool, error) {
+	if err := r.VerifySplit(); err != nil {
+		return false, err
+	}
+	if err := r.CompleteSplit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // AbortSplit discards the pending ring; the old ring remains authoritative.

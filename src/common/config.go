@@ -865,6 +865,7 @@ func loadMomofsConfig(section *ini.Section) (ConfigurationMomofs, error) {
 	momofsCfg.MetadataShardSplitThreshold = section.Key("metadata_shard_split_threshold").MustInt64(0)
 	momofsCfg.MetadataShardSplitMax = section.Key("metadata_shard_split_max").MustInt(0)
 	momofsCfg.MetadataShardSplitDryRun = section.Key("metadata_shard_split_dry_run").MustBool(false)
+	momofsCfg.MetadataShardSplitAutoComplete = section.Key("metadata_shard_split_auto_complete").MustBool(false)
 	if momofsCfg.MetadataShardSplitThreshold < 0 || momofsCfg.MetadataShardSplitMax < 0 || momofsCfg.MetadataShardSplitMax > 65536 {
 		return ConfigurationMomofs{}, fmt.Errorf("invalid metadata_shard_split_* bounds: %w", syscall.EINVAL)
 	}

@@ -1367,7 +1367,8 @@ No config key is required; ENOSPC is returned when the device is full.
 Optional `[momofs]` keys: `metadata_shard_split_threshold` (metadata object
 count, default `0` disables), `metadata_shard_split_max` (shard cap, default
 `0` -> 65536, `> 65536` invalid), `metadata_shard_split_dry_run` (bool,
-default `false`). When triggered, the ring enters migrating state with doubled
+default `false`), `metadata_shard_split_auto_complete` (bool, default
+`false`; commits a verified migration on metadata writes). When triggered, the ring enters migrating state with doubled
 pending shards; metadata reads/writes/deletes route to the union of old and new
 replica sets until `CompleteSplit`; `AbortSplit` restores the old ring. Invalid
 negative bounds fail load with `EINVAL`. Existing 256-shard behavior is
