@@ -326,21 +326,7 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 			rt.metrics.SetPhiStatus(rt.gossip.PhiStatus)
 		}
 	}
-	if rt.cfg.Cache.Enabled {
-		if cp, ok := rt.store.(interface{ ReadCacheHashes(int) []string }); ok && rt.gossip != nil {
-			rt.gossip.SetCacheProvider(func() []string { return cp.ReadCacheHashes(p2p.CacheAdvertisementMaxHashes) })
-		}
-	}
-	if rt.cfg.LoadRedirect.Enabled && rt.rebuildSrc != nil && rt.gossip != nil && loadSampler != nil {
-		policy := newLoadRedirectPolicy(rt.cfg.LoadRedirect, loadRedirectDeps{
-			self: rt.serverId, cmap: rt.cmap, rf: rt.cfg.Global.ReplicationFactor,
-			localLoad: loadSampler, peerLoad: rt.gossip.PeerLoad, peerAlive: rt.gossip.PeerAlive,
-			peerCache: rt.gossip.PeerCache,
-			metrics:   rt.metrics, nodes: len(rt.daemons),
-		})
-		rt.rebuildSrc.SetRedirectPolicy(policy)
-		rt.metrics.SetLoadRedirectStatus(policy.Status)
-	}
+	rt.wireCacheAndRedirect(loadSampler)
 	if rt.scatterGather != nil {
 		rt.metrics.SetClusterStats(newP2PClusterStats(rt.scatterGather, rt.leaseManager))
 	}
@@ -368,6 +354,27 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 		return metrics.HostPressure(hostMetrics)
 	}, homeostasisInterval(rt.cfg))
 	return true
+}
+
+// wireCacheAndRedirect installs the optional gossip cache advertisement and
+// load-redirect policy after P2P bootstrap (#1466, #1451).
+func (rt *daemonRuntime) wireCacheAndRedirect(loadSampler func() p2p.PeerLoad) {
+	if rt.cfg.Cache.Enabled && rt.gossip != nil {
+		if cp, ok := rt.store.(interface{ ReadCacheHashes(int) []string }); ok {
+			rt.gossip.SetCacheProvider(func() []string { return cp.ReadCacheHashes(p2p.CacheAdvertisementMaxHashes) })
+		}
+	}
+	if !rt.cfg.LoadRedirect.Enabled || rt.rebuildSrc == nil || rt.gossip == nil || loadSampler == nil {
+		return
+	}
+	policy := newLoadRedirectPolicy(rt.cfg.LoadRedirect, loadRedirectDeps{
+		self: rt.serverId, cmap: rt.cmap, rf: rt.cfg.Global.ReplicationFactor,
+		localLoad: loadSampler, peerLoad: rt.gossip.PeerLoad, peerAlive: rt.gossip.PeerAlive,
+		peerCache: rt.gossip.PeerCache,
+		metrics:   rt.metrics, nodes: len(rt.daemons),
+	})
+	rt.rebuildSrc.SetRedirectPolicy(policy)
+	rt.metrics.SetLoadRedirectStatus(policy.Status)
 }
 
 // acceptLoop accepts connections and hands each to a goroutine.

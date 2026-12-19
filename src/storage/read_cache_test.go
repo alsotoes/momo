@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +96,34 @@ func TestOpenVerifiedBlobReadCacheRoundTripAndQuarantineClear(t *testing.T) {
 	}
 	if s.ReadCacheStats().Entries != 0 {
 		t.Fatal("quarantine must clear cache entry")
+	}
+}
+
+func TestReadCacheHashesRemoveAndBounds(t *testing.T) {
+	c := newReadCache(8, time.Minute)
+	if c.Put("", []byte("x")) {
+		t.Fatal("empty hash must not cache")
+	}
+	if c.Put(strings.Repeat("a", 64), make([]byte, 9)) {
+		t.Fatal("oversized entry must not cache")
+	}
+	a, b := []byte("aa"), []byte("bb")
+	ha, hb := common.HashBytes(a), common.HashBytes(b)
+	c.Put(ha, a)
+	c.Put(hb, b)
+	hashes := c.Hashes(1)
+	if len(hashes) != 1 {
+		t.Fatalf("Hashes(1) = %v", hashes)
+	}
+	if lim := c.Hashes(0); lim != nil {
+		t.Fatalf("Hashes(0) = %v", lim)
+	}
+	c.Remove(ha)
+	if _, ok := c.Get(ha); ok {
+		t.Fatal("removed entry must miss")
+	}
+	if st := c.Stats(); st.Entries != 1 || st.Misses == 0 {
+		t.Fatalf("stats after remove: %+v", st)
 	}
 }
 

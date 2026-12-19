@@ -3,6 +3,7 @@ package client
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +85,23 @@ func TestClientCachePersistHitCorruptExpireEvict(t *testing.T) {
 	}
 	if _, ok := clientCacheLookup(smallCfg, "b", common.HashBytes(b)); !ok {
 		t.Fatal("newest entry should remain")
+	}
+}
+
+func TestClientCacheEligibleAndRemove(t *testing.T) {
+	cfg := cacheTestConfig(t.TempDir(), 64, 60)
+	if clientCacheEligible(cfg, "short") || clientCacheEligible(cfg, strings.Repeat("z", 64)) {
+		t.Fatal("invalid hashes must not be eligible")
+	}
+	payload := []byte("remove-me")
+	h := common.HashBytes(payload)
+	clientCacheStore(cfg, "n", h, payload)
+	clientCacheRemove(cfg, "n", h)
+	if _, ok := clientCacheLookup(cfg, "n", h); ok {
+		t.Fatal("removed entry must miss")
+	}
+	if dir, err := clientCacheDir(cacheTestConfig("", 64, 60)); err != nil || dir == "" {
+		t.Fatalf("default cache dir: %q err=%v", dir, err)
 	}
 }
 

@@ -338,13 +338,19 @@ func (g *Gossiper) broadcastLoad(peers []*Peer) {
 		}
 	}
 	if cacheProvider != nil {
-		if hashes := cacheProvider(); len(hashes) > 0 {
-			rpc := &RPC{From: g.cfg.LocalID, Type: MsgCache, Payload: EncodeCacheAdvertisement(hashes)}
-			for _, peer := range peers {
-				if err := g.transport.Send(peer.ID, rpc); err != nil {
-					log.Printf("Gossip cache ad to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
-				}
-			}
+		g.broadcastCache(peers, cacheProvider())
+	}
+}
+
+// broadcastCache sends a bounded cache advertisement to peers when non-empty.
+func (g *Gossiper) broadcastCache(peers []*Peer, hashes []string) {
+	if len(hashes) == 0 {
+		return
+	}
+	rpc := &RPC{From: g.cfg.LocalID, Type: MsgCache, Payload: EncodeCacheAdvertisement(hashes)}
+	for _, peer := range peers {
+		if err := g.transport.Send(peer.ID, rpc); err != nil {
+			log.Printf("Gossip cache ad to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
 		}
 	}
 }

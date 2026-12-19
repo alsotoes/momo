@@ -159,6 +159,14 @@ func TestLoadRedirectPrefersAdvertisedCachePeer(t *testing.T) {
 	}
 }
 
+func TestWireCacheAndRedirectDisabledNoop(t *testing.T) {
+	rt := &daemonRuntime{cfg: common.Configuration{}, metrics: NewMetricsCollector()}
+	rt.wireCacheAndRedirect(nil)
+	if rt.rebuildSrc != nil {
+		t.Fatal("no-op wiring must not set redirect policy")
+	}
+}
+
 func TestLoadRedirectNoPlacementPeerRejected(t *testing.T) {
 	now := time.Now()
 	mc := NewMetricsCollector()
