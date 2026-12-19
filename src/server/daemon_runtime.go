@@ -117,6 +117,11 @@ func (rt *daemonRuntime) openStorage(ctx context.Context) error {
 		return fmt.Errorf("failed to initialize storage: %w", err)
 	}
 	rt.store = store
+	if cs, ok := store.(*storage.CASStore); ok {
+		if qerr := cs.SetReadQuorum(rt.cfg.Consistency.ReadQuorum); qerr != nil {
+			return qerr
+		}
+	}
 	if rt.cfg.Cache.Enabled {
 		if cs, ok := store.(*storage.CASStore); ok {
 			cs.EnableReadCache(rt.cfg.Cache.MaxBytes, time.Duration(rt.cfg.Cache.TTLSeconds)*time.Second)

@@ -12,7 +12,7 @@ categories:
   - p2p
 summary: "Add opt-in hysteresis-based self-drain: bounded health sampling, sustain_samples and cooldown, draining state that rejects new writes while reads continue, bounded placement migration, gossip drain advertisement, and fail-safe abort on bad telemetry or timeout."
 artifacts: [{type: spec, path: openspec/changes/auto-drain-v1}, {type: adr, path: docs/adr/0151-auto-drain-v1.md}, {type: issue, id: "1450"}]
-related: ["107-compress-before-encrypt"]
+related: ["107-compress-before-encrypt", "109-read-quorum-when-any-is-not-enough"]
 difficulty: "intermediate"
 pattern: "apoptosis-self-drain"
 teaches:

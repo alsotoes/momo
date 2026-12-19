@@ -263,6 +263,9 @@ type MetadataRPCProvider struct {
 	// quorumOverride is the configured metadata write/delete quorum (0 = strict
 	// majority of the replica set), from [momofs] metadata_quorum (#1323).
 	quorumOverride int
+	// readConsistency is the metadata read policy (#1443): any|quorum|all.
+	readMu          sync.RWMutex
+	readConsistency string
 
 	// replayMu guards replaying: per-peer in-flight guard so the ALIVE hook and
 	// periodic sweep cannot interleave duplicate hint replays (#1446).
@@ -297,6 +300,22 @@ func NewMetadataRPCProvider(localID int32, transport Transport, ring *Ring, stor
 		resolvePending: make(map[uint64]chan *ResolveMetadataReply),
 		RPCTimeout:     MetadataRPCTimeout,
 	}
+}
+
+// SetReadConsistency configures the metadata read quorum policy (#1443).
+func (m *MetadataRPCProvider) SetReadConsistency(mode string) error {
+	if mode == "" {
+		mode = "any"
+	}
+	switch mode {
+	case "any", "quorum", "all":
+	default:
+		return fmt.Errorf("invalid metadata read consistency %q: %w", mode, syscall.EINVAL)
+	}
+	m.readMu.Lock()
+	m.readConsistency = mode
+	m.readMu.Unlock()
+	return nil
 }
 
 // SetWriteQuorum configures how many replicas must acknowledge a metadata write
@@ -1090,7 +1109,10 @@ func (m *MetadataRPCProvider) ResolveMetadata(args *ResolveMetadataArgs) (*Resol
 		return &ResolveMetadataReply{Error: "no replicas"}, fmt.Errorf("metadata resolve: no replicas for shard %q: %w", shardKey, syscall.ENOTSUP)
 	}
 
-	found := m.collectReplicaRecords(replicas, args.Name)
+	found, responded := m.collectReplicaRecords(replicas, args.Name)
+	if err := m.checkReadQuorum(len(replicas), responded); err != nil {
+		return &ResolveMetadataReply{Error: "read quorum not met"}, err
+	}
 	if len(found) == 0 {
 		return &ResolveMetadataReply{Error: "not found", VectorClock: nil}, fmt.Errorf("metadata resolve: %q not found on any replica: %w", args.Name, syscall.ENOENT)
 	}
@@ -1118,9 +1140,28 @@ type winnerRecord struct {
 
 // collectReplicaRecords reads from the local replica (when this node is one) and
 // every remote replica concurrently, keeping only records that exist.
-func (m *MetadataRPCProvider) collectReplicaRecords(replicas []int32, name string) []replicaRecord {
+func (m *MetadataRPCProvider) checkReadQuorum(replicas, responded int) error {
+	m.readMu.RLock()
+	mode := m.readConsistency
+	m.readMu.RUnlock()
+	if mode == "" || mode == "any" {
+		return nil
+	}
+	need := replicas
+	if mode == "quorum" {
+		need = majorityQuorum(replicas)
+	}
+	if responded < need {
+		return fmt.Errorf("metadata read quorum not met (%d/%d, need %d): %w", responded, replicas, need, syscall.EIO)
+	}
+	return nil
+}
+
+func (m *MetadataRPCProvider) collectReplicaRecords(replicas []int32, name string) ([]replicaRecord, int) {
 	var found []replicaRecord
+	responded := 0
 	if m.isLocalReplica(replicas) {
+		responded++
 		if dm, err := m.store.GetDistributedMeta(name); err == nil {
 			found = append(found, replicaRecord{peer: m.localID, reply: &ResolveMetadataReply{
 				Hash: dm.Hash, Size: dm.Size, RemotePath: dm.RemotePath,
@@ -1130,6 +1171,13 @@ func (m *MetadataRPCProvider) collectReplicaRecords(replicas []int32, name strin
 		}
 	}
 
+	remoteFound, remoteResponded := m.collectRemoteRecords(replicas, name)
+	return append(found, remoteFound...), responded + remoteResponded
+}
+
+// collectRemoteRecords queries remote replicas concurrently and counts
+// responses (including explicit not-found replies) for read-quorum checks.
+func (m *MetadataRPCProvider) collectRemoteRecords(replicas []int32, name string) ([]replicaRecord, int) {
 	remote := make([]int32, 0, len(replicas))
 	for _, id := range replicas {
 		if id != m.localID {
@@ -1137,28 +1185,34 @@ func (m *MetadataRPCProvider) collectReplicaRecords(replicas []int32, name strin
 		}
 	}
 	type answer struct {
-		peer  int32
-		reply *ResolveMetadataReply
+		peer      int32
+		reply     *ResolveMetadataReply
+		responded bool
 	}
 	answers := make(chan answer, len(remote))
 	args := &ResolveMetadataArgs{Name: name}
 	for _, peer := range remote {
 		go func(p int32) {
 			reply, err := m.resolveSafely(p, args)
-			if err != nil || reply == nil || reply.Hash == "" {
+			if err != nil || reply == nil {
 				answers <- answer{peer: p}
 				return
 			}
-			answers <- answer{peer: p, reply: reply}
+			answers <- answer{peer: p, reply: reply, responded: true}
 		}(peer)
 	}
+	var found []replicaRecord
+	responded := 0
 	for i := 0; i < len(remote); i++ {
 		a := <-answers
-		if a.reply != nil {
-			found = append(found, replicaRecord(a))
+		if a.responded {
+			responded++
+		}
+		if a.reply != nil && a.reply.Hash != "" {
+			found = append(found, replicaRecord{peer: a.peer, reply: a.reply})
 		}
 	}
-	return found
+	return found, responded
 }
 
 // pickWinner chooses the dominating record, breaking concurrent ties

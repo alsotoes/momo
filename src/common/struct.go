@@ -520,6 +520,8 @@ type Configuration struct {
 	LoadRedirect ConfigurationLoadRedirect
 	// AutoDrain is the optional [auto_drain] self-drain config (#1450).
 	AutoDrain ConfigurationAutoDrain
+	// Consistency is the optional [consistency] read policy config (#1443).
+	Consistency ConfigurationConsistency
 	// Cache is the optional [cache] server read-cache config (#1466).
 	Cache ConfigurationCache
 	// ClientCache is the optional [client_cache] persistent client cache (#1466).
@@ -627,6 +629,12 @@ type ConfigurationCoordinationFailover struct {
 	// Cooldown suppresses repeated resignations while the node stays unhealthy,
 	// in seconds.
 	Cooldown int
+}
+
+// ConfigurationConsistency controls read consistency policy (#1443):
+// read_quorum is any (default), quorum, or all.
+type ConfigurationConsistency struct {
+	ReadQuorum string
 }
 
 // ConfigurationAutoDrain controls opt-in apoptosis-style self-drain (#1450).

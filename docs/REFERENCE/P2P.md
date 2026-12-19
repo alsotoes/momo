@@ -560,3 +560,13 @@ Load-redirect candidate selection prefers a healthy placement peer that
 advertises the requested hash while keeping alive, fresh-load, saturation,
 cooldown, and one-hop constraints unchanged. Cache advertisements are a
 selection hint only and never count as replicas or affect durability/placement.
+
+
+### Metadata read quorum (#1443)
+
+`ResolveMetadata` counts responses from the local replica and each remote
+replica (transport timeout/error does not count; explicit not-found does) and,
+when `[consistency] read_quorum` is `quorum` or `all`, requires strict majority
+or every replica respectively. Shortfall returns `EIO`; `any` (default) accepts
+any replica response. Repair of stale replicas and vector-clock/delete
+semantics are unchanged.
