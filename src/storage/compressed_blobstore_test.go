@@ -298,14 +298,21 @@ func TestCompressedBlobStoreDecompressExactAndTrailer(t *testing.T) {
 		t.Fatalf("truncated err = %v, want EBADMSG", rerr)
 	}
 
-	// Exact length: read to EOF, then a second Read is EOF.
-	inner.stored = nil
-	if err := c.PutBlob("t", bytes.NewReader(payload)); err != nil {
-		t.Fatalf("put3: %v", err)
-	}
-	rc, err = c.GetBlob("t")
+}
+
+func TestCompressedBlobStoreExactLengthRead(t *testing.T) {
+	inner := &spyCompressInner{}
+	c, err := NewCompressedBlobStore(inner, compressCfg(5, 1), t.TempDir())
 	if err != nil {
-		t.Fatalf("open3: %v", err)
+		t.Fatalf("new: %v", err)
+	}
+	payload := []byte(strings.Repeat("exact-length-", 300))
+	if err := c.PutBlob("t", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	rc, err := c.GetBlob("t")
+	if err != nil {
+		t.Fatalf("open: %v", err)
 	}
 	got, rerr := io.ReadAll(rc)
 	if rerr != nil || !bytes.Equal(got, payload) {
@@ -316,7 +323,6 @@ func TestCompressedBlobStoreDecompressExactAndTrailer(t *testing.T) {
 		t.Fatalf("read after EOF = %d,%v", n, e)
 	}
 	_ = rc.Close()
-
 }
 
 func TestCompressedBlobStoreCorruptTrailerAndLegacyVersion(t *testing.T) {
