@@ -1019,3 +1019,11 @@ follow-up integration.
 filtering over namespace metadata with prefix/suffix/hash/size/time bounds and
 an output limit (default 100, cap 1000). It scans the namespace bucket without
 adding a secondary index; invalid ranges return `EINVAL`.
+
+
+### Per-Bucket Metadata Snapshots (#1441)
+`CASStore.CreateBucketSnapshot` records metadata-only immutable snapshots for
+names under `bucket/` in `bucket_snapshots`/`bucket_snapshot_items` (bounded
+10000 objects). `RestoreBucketSnapshot` reconciles namespace metadata to a
+snapshot without copying immutable CAS blobs; missing ids return `ENOENT`.
+S3 route exposure remains follow-up integration.
