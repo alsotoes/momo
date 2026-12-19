@@ -134,6 +134,8 @@ type ConfigurationGlobal struct {
 	// EncryptionTenant is the tenant identifier for per-tenant key derivation.
 	// Defaults to "default" when empty. Used with HKDF-SHA256 to derive per-tenant keys.
 	EncryptionTenant string
+	// PlacementEpoch is the operator placement configuration epoch (#1520).
+	PlacementEpoch uint64
 	// OPRFEnabled enables threshold-OPRF confidential dedup. Defaults to
 	// EncryptionEnabled when not set explicitly.
 	OPRFEnabled bool

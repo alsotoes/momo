@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alsotoes/momo/src/common"
+	"github.com/alsotoes/momo/src/p2p"
 	"github.com/alsotoes/momo/src/storage"
 )
 
@@ -306,19 +307,24 @@ func TestPlacementMismatchGuardAndObserver(t *testing.T) {
 	mc := NewMetricsCollector()
 	cm := common.NewClusterMap([]*common.Daemon{{Host: "a"}, {Host: "b"}})
 	rt := &daemonRuntime{cmap: cm, metrics: mc, placementFingerprint: common.PlacementFingerprint(cm)}
-	rt.observePeerPlacement(1, rt.placementFingerprint)
+	rt.observePeerPlacement(1, p2p.PlacementInfo{Fingerprint: rt.placementFingerprint, Epoch: 0})
 	if rt.placementMismatch.Load() {
 		t.Fatal("matching fingerprint must not mismatch")
 	}
-	rt.observePeerPlacement(1, "different")
+	rt.observePeerPlacement(1, p2p.PlacementInfo{Fingerprint: "different", Epoch: 0})
 	if !rt.placementMismatch.Load() {
 		t.Fatal("different fingerprint must set mismatch")
 	}
 	if ok, can := rt.announceMetadataStatus(nil, "peer", common.FileMetadata{}, ""); ok || can {
 		t.Fatal("mismatch must refuse new writes")
 	}
+	rt3 := &daemonRuntime{metrics: mc, cmap: cm, placementFingerprint: rt.placementFingerprint, placementEpoch: 1}
+	rt3.observePeerPlacement(1, p2p.PlacementInfo{Fingerprint: rt.placementFingerprint, Epoch: 2})
+	if !rt3.placementMismatch.Load() {
+		t.Fatal("higher peer epoch must set mismatch")
+	}
 	// Empty local or peer fingerprint is ignored safely.
 	rt2 := &daemonRuntime{metrics: mc}
-	rt2.observePeerPlacement(1, "x")
-	rt.observePeerPlacement(1, "")
+	rt2.observePeerPlacement(1, p2p.PlacementInfo{Fingerprint: "x"})
+	rt.observePeerPlacement(1, p2p.PlacementInfo{})
 }

@@ -162,9 +162,9 @@ type Gossiper struct {
 	// drainObserver learns peers' self-drain state (#1450).
 	drainObserver func(peerID int32, draining bool)
 	// placementProvider publishes local placement fingerprint (#1438).
-	placementProvider func() string
+	placementProvider func() PlacementInfo
 	// placementObserver learns peers' placement fingerprint (#1438).
-	placementObserver func(peerID int32, fingerprint string)
+	placementObserver func(peerID int32, info PlacementInfo)
 
 	// phi tracks optional phi-accrual failure detection (#1459). Nil in off mode.
 	phi *phiTracker
@@ -765,8 +765,8 @@ func (g *Gossiper) handleDrain(rpc *RPC) {
 	}
 }
 
-func (g *Gossiper) broadcastPlacement(peers []*Peer, fp string) {
-	payload, perr := EncodePlacementFingerprint(fp)
+func (g *Gossiper) broadcastPlacement(peers []*Peer, info PlacementInfo) {
+	payload, perr := EncodePlacementInfo(info.Fingerprint, info.Epoch)
 	if perr != nil {
 		return
 	}
@@ -777,30 +777,30 @@ func (g *Gossiper) broadcastPlacement(peers []*Peer, fp string) {
 }
 
 // SetPlacementProvider installs the local placement fingerprint publisher (#1438).
-func (g *Gossiper) SetPlacementProvider(fn func() string) {
+func (g *Gossiper) SetPlacementProvider(fn func() PlacementInfo) {
 	g.cbMu.Lock()
 	g.placementProvider = fn
 	g.cbMu.Unlock()
 }
 
 // SetPlacementObserver installs the peer placement fingerprint observer (#1438).
-func (g *Gossiper) SetPlacementObserver(fn func(peerID int32, fingerprint string)) {
+func (g *Gossiper) SetPlacementObserver(fn func(peerID int32, info PlacementInfo)) {
 	g.cbMu.Lock()
 	g.placementObserver = fn
 	g.cbMu.Unlock()
 }
 
 func (g *Gossiper) handlePlacement(rpc *RPC) {
-	fp, err := DecodePlacementFingerprint(rpc.Payload)
+	info, err := DecodePlacementInfo(rpc.Payload)
 	if err != nil {
-		log.Printf("Gossip: bad placement fingerprint from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
+		log.Printf("Gossip: bad placement info from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
 		return
 	}
 	g.cbMu.RLock()
 	obs := g.placementObserver
 	g.cbMu.RUnlock()
 	if obs != nil {
-		obs(rpc.From, fp)
+		obs(rpc.From, info)
 	}
 }
 
