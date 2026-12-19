@@ -72,3 +72,39 @@ func TestDiffPlacementsReportsMovementAndDomains(t *testing.T) {
 		t.Fatalf("nil map err=%v", err)
 	}
 }
+
+func TestTreePlacementOptInDeterministicAndDomainSpread(t *testing.T) {
+	m := &ClusterMap{Nodes: []*Node{
+		{ID: 0, Addr: "a", Weight: 1, Domain: "rack-a"},
+		{ID: 1, Addr: "b", Weight: 2, Domain: "rack-a"},
+		{ID: 2, Addr: "c", Weight: 1, Domain: "rack-b"},
+		{ID: 3, Addr: "d", Weight: 1, Domain: "rack-c"},
+	}}
+	flat, err := m.Placement("obj-1", 2)
+	if err != nil || len(flat) != 2 {
+		t.Fatalf("flat=%v err=%v", flat, err)
+	}
+	if PlacementFingerprint(m) == "" {
+		t.Fatal("flat fingerprint empty")
+	}
+	m.TreePlacement = true
+	if PlacementFingerprint(m) == "" {
+		t.Fatal("tree fingerprint empty")
+	}
+	tree1, err := m.Placement("obj-1", 2)
+	if err != nil || len(tree1) != 2 {
+		t.Fatalf("tree=%v err=%v", tree1, err)
+	}
+	if tree1[0].Domain == tree1[1].Domain {
+		t.Fatalf("tree placement must spread domains: %+v", tree1)
+	}
+	tree2, _ := m.Placement("obj-1", 2)
+	if tree1[0].ID != tree2[0].ID || tree1[1].ID != tree2[1].ID {
+		t.Fatalf("tree placement not deterministic: %v vs %v", tree1, tree2)
+	}
+	noDom := &ClusterMap{TreePlacement: true, Nodes: []*Node{{ID: 0, Addr: "a", Weight: 1}, {ID: 1, Addr: "b", Weight: 1}}}
+	got, err := noDom.Placement("x", 2)
+	if err != nil || len(got) != 2 || got[0].ID == got[1].ID {
+		t.Fatalf("no-domain tree got=%v err=%v", got, err)
+	}
+}

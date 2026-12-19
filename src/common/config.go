@@ -1414,6 +1414,7 @@ func loadGlobalConfig(section *ini.Section) (ConfigurationGlobal, error) {
 	}
 
 	globalCfg.PlacementEpoch = section.Key("placement_epoch").MustUint64(0)
+	globalCfg.PlacementCrushTree = section.Key("placement_crush_tree").MustBool(false)
 	if globalCfg.EncryptionTenant == "" {
 		globalCfg.EncryptionTenant = "default"
 	}

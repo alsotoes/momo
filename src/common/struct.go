@@ -136,6 +136,8 @@ type ConfigurationGlobal struct {
 	EncryptionTenant string
 	// PlacementEpoch is the operator placement configuration epoch (#1520).
 	PlacementEpoch uint64
+	// PlacementCrushTree opts into full CRUSH tree placement (#1454).
+	PlacementCrushTree bool
 	// OPRFEnabled enables threshold-OPRF confidential dedup. Defaults to
 	// EncryptionEnabled when not set explicitly.
 	OPRFEnabled bool
