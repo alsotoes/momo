@@ -336,6 +336,26 @@ func (m *MetadataRPCProvider) MaybeSplitShards(objects int64) (SplitPlan, bool, 
 	return m.ring.MaybeSplit(objects, p)
 }
 
+// MigrationStatus reports split state and verification result (#1519).
+func (m *MetadataRPCProvider) MigrationStatus() (SplitPlan, error) {
+	state := m.ring.SplitState()
+	if !state.Migrating {
+		return state, nil
+	}
+	return state, m.ring.VerifySplit()
+}
+
+// AutoCompleteSplit commits a verified migration when enabled by policy (#1519).
+func (m *MetadataRPCProvider) AutoCompleteSplit() (bool, error) {
+	m.readMu.RLock()
+	auto := m.splitPolicy.AutoComplete
+	m.readMu.RUnlock()
+	if !auto || !m.ring.Migrating() {
+		return false, nil
+	}
+	return m.ring.CompleteIfVerified()
+}
+
 // replicasForKey returns the write/read replica set, using the union of old
 // and pending rings while a shard split migration is in progress (#1452).
 func (m *MetadataRPCProvider) replicasForKey(shardKey string) []int32 {
@@ -969,6 +989,11 @@ func (m *MetadataRPCProvider) maybeTriggerSplit() {
 		log.Printf("AUDIT: metadata shard split trigger failed: %v", serr)
 	} else if triggered {
 		log.Printf("AUDIT: metadata shard split started at %d objects", objs)
+	}
+	if completed, cerr := m.AutoCompleteSplit(); cerr != nil {
+		log.Printf("AUDIT: metadata shard split auto-complete failed: %v", cerr)
+	} else if completed {
+		log.Printf("AUDIT: metadata shard split auto-completed after verification")
 	}
 }
 

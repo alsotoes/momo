@@ -206,3 +206,38 @@ func TestMetadataRing_MaybeSplitThresholdAndCap(t *testing.T) {
 		t.Fatal("empty ring split should fail")
 	}
 }
+
+func TestMetadataRingVerifyAndAutoComplete(t *testing.T) {
+	ring := NewRing([]int32{1, 2, 3}, 2)
+	if _, err := ring.CompleteIfVerified(); err == nil {
+		t.Fatal("verify without split must fail")
+	}
+	if _, err := ring.BeginSplit(false, 0); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if err := ring.VerifySplit(); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	done, err := ring.CompleteIfVerified()
+	if err != nil || !done || ring.Migrating() {
+		t.Fatalf("complete verified done=%v err=%v migrating=%v", done, err, ring.Migrating())
+	}
+	p := &MetadataRPCProvider{ring: ring}
+	if _, err := p.MigrationStatus(); err != nil {
+		t.Fatalf("status non-migrating: %v", err)
+	}
+	if done, err := p.AutoCompleteSplit(); err != nil || done {
+		t.Fatalf("auto-complete disabled/non-migrating done=%v err=%v", done, err)
+	}
+	p.SetSplitPolicy(SplitPolicy{Threshold: 1, AutoComplete: true})
+	if _, err := ring.BeginSplit(false, 0); err != nil {
+		t.Fatalf("begin2: %v", err)
+	}
+	if _, err := p.MigrationStatus(); err != nil {
+		t.Fatalf("status migrating: %v", err)
+	}
+	done, err = p.AutoCompleteSplit()
+	if err != nil || !done || ring.Migrating() {
+		t.Fatalf("auto-complete done=%v err=%v migrating=%v", done, err, ring.Migrating())
+	}
+}
