@@ -329,6 +329,11 @@ func (s *CASStore) fetchVerifiedToLocal(hash string) (io.ReadCloser, error) {
 // the blob on mismatch so a later read (or the rebuild loop) restores it from a
 // survivor. Returns ENOENT only when no verified copy exists in the placement.
 func (s *CASStore) openVerifiedBlob(hash string) (io.ReadCloser, error) {
+	if s.readQuorum.Load() != 0 {
+		if err := s.verifyReadQuorum(hash); err != nil {
+			return nil, err
+		}
+	}
 	if rc, ok := s.cachedRead(hash); ok {
 		return rc, nil
 	}
@@ -402,6 +407,89 @@ func (s *CASStore) redirectedRead(hash string) (io.ReadCloser, bool) {
 		_ = s.quarantineMark(hash)
 	}
 	return &verifyingReadCloser{verifyingReader: vr, underlying: rc}, true
+}
+
+// SetReadQuorum configures the blob read consistency policy (#1443):
+// "any" (default), "quorum" (strict majority of local+survivors), or "all".
+func (s *CASStore) SetReadQuorum(mode string) error {
+	switch mode {
+	case "", "any":
+		s.readQuorum.Store(0)
+	case "quorum":
+		s.readQuorum.Store(1)
+	case "all":
+		s.readQuorum.Store(2)
+	default:
+		return fmt.Errorf("invalid read quorum %q: %w", mode, syscall.EINVAL)
+	}
+	return nil
+}
+
+// verifyReadQuorum verifies enough copies (local open + verified survivor
+// Fetch streams) to satisfy the configured read quorum. Any default skips it.
+// Failure maps to EIO so callers surface an explicit unavailable outcome.
+func (s *CASStore) verifyReadQuorum(hash string) error {
+	mode := s.readQuorum.Load()
+	if mode == 0 {
+		return nil
+	}
+	survivors := []Peer{}
+	if s.rebuildSource != nil {
+		if list, err := s.rebuildSource.Survivors(hash); err == nil {
+			survivors = list
+		}
+	}
+	total := 1 + len(survivors)
+	need := readQuorumNeed(mode, total)
+	verified := 0
+	if rc, err := s.blobs.GetBlob(hash); err == nil {
+		_ = rc.Close()
+		verified++
+	}
+	for _, peer := range survivors {
+		if verified >= need {
+			break
+		}
+		if s.fetchPeerVerified(hash, peer) {
+			verified++
+		}
+	}
+	if verified < need {
+		return fmt.Errorf("read quorum %d/%d not met for %s: %w", verified, need, common.SanitizeLog(hash), syscall.EIO)
+	}
+	return nil
+}
+
+func readQuorumNeed(mode int32, total int) int {
+	switch mode {
+	case 1:
+		return majorityQuorum(total)
+	case 2:
+		return total
+	default:
+		return 1
+	}
+}
+
+func (s *CASStore) fetchPeerVerified(hash string, peer Peer) bool {
+	if s.rebuildSource == nil {
+		return false
+	}
+	rc, err := s.rebuildSource.Fetch(hash, peer)
+	if err != nil {
+		return false
+	}
+	digest, herr := common.HashReader(rc)
+	_ = rc.Close()
+	return herr == nil && digest == hash
+}
+
+// majorityQuorum returns strict majority for n participants.
+func majorityQuorum(n int) int {
+	if n <= 1 {
+		return 1
+	}
+	return n/2 + 1
 }
 
 // storeVerified streams src while deriving its SHA-256 and only commits it to

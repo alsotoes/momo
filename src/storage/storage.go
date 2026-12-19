@@ -279,6 +279,9 @@ type CASStore struct {
 	// Bounded read cache (#1466). Nil until EnableReadCache arms it.
 	readCache atomic.Pointer[readCache]
 
+	// Read consistency policy (#1443): 0 any, 1 quorum, 2 all.
+	readQuorum atomic.Int32
+
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
 	metaCache    map[string]*cachedMeta

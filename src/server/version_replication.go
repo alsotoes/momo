@@ -48,6 +48,9 @@ func wireVersionReplication(ctx context.Context, cfg common.Configuration, daemo
 	// [momofs] metadata_quorum sets how many replicas must acknowledge a metadata
 	// write or delete; 0 keeps the strict-majority default (#1323).
 	provider.SetWriteQuorum(cfg.Momofs.MetadataQuorum)
+	if rerr := provider.SetReadConsistency(cfg.Consistency.ReadQuorum); rerr != nil {
+		log.Printf("AUDIT: metadata read consistency fallback to any: %v", rerr)
+	}
 	gossip.SetMetadataRPCProvider(provider)
 	installVersionReplication(ctx, cs, common.NewClusterMap(daemons), provider, self, cfg.Global.ReplicationFactor)
 	installQuorumMetadataPublish(cfg, provider, mFactor)

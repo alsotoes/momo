@@ -41,6 +41,8 @@ const (
 	sectionClientCache = "client_cache"
 	// sectionAutoDrain is the optional [auto_drain] section (#1450).
 	sectionAutoDrain = "auto_drain"
+	// sectionConsistency is the optional [consistency] section (#1443).
+	sectionConsistency = "consistency"
 	// sectionTenants is the name of the [tenants] section in the configuration file (R8, #936).
 	sectionTenants = "tenants"
 	// sectionACL is the prefix of the per-bucket ACL sections, `[acl.<bucket>]`.
@@ -303,6 +305,13 @@ func GetConfig(path string) (Configuration, error) {
 			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionAutoDrain, err)
 		}
 	}
+	config.Consistency = defaultConsistencyConfig()
+	if csSec, csErr := cfg.GetSection(sectionConsistency); csErr == nil {
+		config.Consistency, err = loadConsistencyConfig(csSec)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionConsistency, err)
+		}
+	}
 
 	// Load [momofs] section (optional). consistency=cached is deprecated:
 	// kernel-level consistency makes it redundant, so it is ignored with an
@@ -408,6 +417,23 @@ const (
 	defaultDomainBudgetSecs  = 10
 	defaultPlacementScanCap  = 64
 )
+
+func defaultConsistencyConfig() ConfigurationConsistency {
+	return ConfigurationConsistency{ReadQuorum: "any"}
+}
+
+func loadConsistencyConfig(section *ini.Section) (ConfigurationConsistency, error) {
+	cfg := defaultConsistencyConfig()
+	if v := strings.TrimSpace(strings.ToLower(section.Key("read_quorum").String())); v != "" {
+		cfg.ReadQuorum = v
+	}
+	switch cfg.ReadQuorum {
+	case "any", "quorum", "all":
+	default:
+		return ConfigurationConsistency{}, fmt.Errorf("invalid consistency read_quorum %q (valid: any, quorum, all): %w", cfg.ReadQuorum, syscall.EINVAL)
+	}
+	return cfg, nil
+}
 
 func defaultAutoDrainConfig() ConfigurationAutoDrain {
 	return ConfigurationAutoDrain{

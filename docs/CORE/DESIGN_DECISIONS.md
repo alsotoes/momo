@@ -181,3 +181,7 @@ MomoFS is comparable to Ceph for **object storage** and **distributed filesystem
 Ceph is more mature, has deeper ecosystem integration (Rook, OpenStack, QEMU, RBD), and is proven at exabyte scale. MomoFS is newer but architecturally sound — the same design principles that make Ceph work (CRUSH, embedded KV, self-healing) are present in MomoFS.
 
 **MomoFS is not trying to replace Ceph for block storage (RBD) or kernel-mounted CephFS.** MomoFS targets object storage (S3), distributed file access (FUSE), HPC parallel I/O, and cloud-native deployments. For those use cases, MomoFS is a valid alternative to Ceph with a simpler deployment story.
+
+
+### Update #1443: Tunable read quorum
+Reads default to `any` (any-replica) but opt-in `[consistency] read_quorum = quorum|all` demands strict-majority or all replica responses for metadata resolution and verified survivor reads for blobs, failing with `EIO` on shortfall. Default behavior and latency are unchanged.

@@ -777,6 +777,12 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
     -   **Default:** (none; falls back to `daemon.drive`)
 
 
+### `[consistency]` — Read Quorum Policy (#1443)
+
+Optional read consistency policy applied to metadata resolution and blob reads. Default `any` preserves existing behavior/latency; `quorum` requires a strict majority of observed replicas; `all` requires every configured replica. Shortfall returns `EIO` (mapped by S3/native error layers). Metadata vector-clock ordering/repair and tombstone-safe resolution are unchanged.
+
+-   **`read_quorum`** — Type: String. Default: `any`. Valid values: `any`, `quorum`, `all`.
+
 ### `[auto_drain]` — Hysteresis-Based Automatic Self-Drain (#1450)
 
 Optional disabled-by-default apoptosis controller. When sustained bounded health degradation is detected, the node stops accepting new writes, keeps serving reads, marks itself drained in placement, migrates owned blobs under a timeout, and closes its listener on completion. Failed or timed-out migration aborts safely (clears draining, cooldown). Peers learn drain state via gossip.

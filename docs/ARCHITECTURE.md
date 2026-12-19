@@ -924,3 +924,16 @@ and runs bounded placement-migration passes under `timeout_seconds`. Failure or
 timeout clears draining/drained (fail-safe abort) and starts cooldown; success
 closes the listener and stops accepting. Telemetry: `momo_auto_drain_*` and
 `/health/detailed` `auto_drain`. Default disabled.
+
+
+### 4h-bis. Tunable Read Quorum (#1443)
+`[consistency] read_quorum = any|quorum|all` (default `any`, preserving the
+historical any-replica read path) applies to metadata resolution and blob
+reads. Metadata resolution counts local and remote replica responses (including
+explicit not-found) and requires 1, strict majority, or all replicas; shortfall
+returns `EIO`. Blob reads count local presence plus verified survivor Fetch
+streams whose bytes re-hash to the content hash; stale or unreachable survivors
+count as failures; shortfall returns `EIO`. Existing vector-clock ordering,
+winner repair, and tombstone-safe delete semantics are unchanged. The same
+majority threshold over a participant set is the EC K-shard read-quorum seam
+for #1427.

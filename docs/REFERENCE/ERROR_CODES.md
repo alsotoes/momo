@@ -122,3 +122,5 @@ an S3 `Code`, and a message.
 | :--- | :--- |
 | `401` | `[metrics] admin_token` is configured and the request lacks a matching `Authorization: Bearer <token>`. `/health` stays open so liveness probes need no credentials. |
 | `403` | A mutating endpoint was called without an `admin_token` while the listener is bound off-loopback. Configure the token or bind to loopback; this is never allowed silently. |
+
+- `EIO`: read quorum not met (metadata responses or verified blob survivors short of `[consistency] read_quorum`).
