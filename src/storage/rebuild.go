@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -208,6 +209,17 @@ func (s *CASStore) repairBlob(hash string, cfg RebuildConfig) {
 	src := cfg.Source
 	if src == nil || cfg.Target <= 0 {
 		return
+	}
+	if q := s.recoveryQoS.Load(); q != nil {
+		if qerr := q.Wait(context.Background(), RecoveryRebuild, 1, 1); qerr != nil {
+			log.Printf("STORAGE REBUILD: qos wait failed for %s: %v", hash, qerr)
+			return
+		}
+		release, aerr := q.Acquire(context.Background())
+		if aerr != nil {
+			return
+		}
+		defer release()
 	}
 	select {
 	case <-s.rebuildDone:

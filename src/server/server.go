@@ -274,6 +274,11 @@ func newLoadSampler(store storage.Store, metrics *MetricsCollector) func() p2p.P
 				}
 			}
 		}
+		if cs, ok := store.(*storage.CASStore); ok {
+			if q := cs.RecoveryQoS(); q != nil {
+				q.ObserveForeground(metrics.AverageRequestLatencyMs(), float64(pct))
+			}
+		}
 		return p2p.PeerLoad{
 			DiskUsedPercent:  pct,
 			InflightRequests: metrics.ActiveConnections(),

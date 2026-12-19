@@ -937,3 +937,13 @@ count as failures; shortfall returns `EIO`. Existing vector-clock ordering,
 winner repair, and tombstone-safe delete semantics are unchanged. The same
 majority threshold over a participant set is the EC K-shard read-quorum seam
 for #1427.
+
+
+### 4g-bis-3. Unified Background I/O QoS (#1439)
+Optional `[recovery_qos]` arms a shared `storage.RecoveryQoS` scheduler used by
+scrub and rebuild (EC class seam for #1427): per-class ops/byte token buckets,
+bounded concurrency semaphore, cancellation-aware waits, and foreground
+pressure pause with hysteresis (pause on high latency/disk, resume only at or
+below resume latency and below disk threshold). Default disabled/zero preserves
+historical behavior; `momo_recovery_qos_*` and `/health/detailed` `recovery_qos`
+expose state.

@@ -121,6 +121,9 @@ func (rt *daemonRuntime) openStorage(ctx context.Context) error {
 		if qerr := cs.SetReadQuorum(rt.cfg.Consistency.ReadQuorum); qerr != nil {
 			return qerr
 		}
+		if qerr := cs.EnableRecoveryQoS(rt.cfg.RecoveryQoS); qerr != nil {
+			return qerr
+		}
 	}
 	if rt.cfg.Cache.Enabled {
 		if cs, ok := store.(*storage.CASStore); ok {
