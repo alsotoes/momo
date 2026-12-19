@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -185,11 +184,17 @@ func (s *CASStore) scrubAll(hashes []string) ([]string, error) {
 
 func (s *CASStore) scrubWithQoS(hash string) (bool, bool, error) {
 	if q := s.recoveryQoS.Load(); q != nil {
-		if err := q.Wait(context.Background(), RecoveryScrub, 1, 1); err != nil {
+		if err := q.Wait(s.closeCtx, RecoveryScrub, 1, 1); err != nil {
+			if s.closeCtx.Err() != nil {
+				return true, false, nil
+			}
 			return false, false, err
 		}
-		release, err := q.Acquire(context.Background())
+		release, err := q.Acquire(s.closeCtx)
 		if err != nil {
+			if s.closeCtx.Err() != nil {
+				return true, false, nil
+			}
 			return false, false, err
 		}
 		defer release()

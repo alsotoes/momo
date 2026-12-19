@@ -109,3 +109,31 @@ func TestCASStoreEnableRecoveryQoSAndScrubIntegration(t *testing.T) {
 		t.Fatal("invalid QoS config must fail")
 	}
 }
+
+func TestCASStoreCloseCancelsPausedQoSWait(t *testing.T) {
+	s, err := NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	payload := []byte("close-paused")
+	h := common.HashBytes(payload)
+	if err := s.Put("obj", h, int64(len(payload)), "", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := s.EnableRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, PauseLatencyMs: 10, ResumeLatencyMs: 5}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	s.RecoveryQoS().ObserveForeground(100, 0) // pause forever
+	s.StartScrub(ScrubConfig{Interval: time.Millisecond})
+	time.Sleep(20 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		_ = s.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close hung while QoS paused")
+	}
+}
