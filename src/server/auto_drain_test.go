@@ -245,3 +245,33 @@ func TestAutoDrainRuntimeMigrateNoRebuildSource(t *testing.T) {
 		t.Fatalf("untyped/no rebuild source should no-op: %v", err)
 	}
 }
+
+func TestAutoDrainRuntimeStartAndMigrationPeers(t *testing.T) {
+	cfg := common.Configuration{AutoDrain: autoDrainCfg()}
+	cfg.AutoDrain.IntervalSeconds = 3600
+	cfg.AutoDrain.DiskPercent = 100
+	cfg.AutoDrain.MemoryPercent = 100
+	cfg.AutoDrain.GoroutineCount = 1000000
+	rt := &daemonRuntime{cfg: cfg, metrics: NewMetricsCollector()}
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.startAutoDrain(ctx)
+	cancel()
+	if rt.autoDrain == nil {
+		t.Fatal("startAutoDrain should install controller when enabled")
+	}
+
+	// Real CAS store + rebuild source with no local blobs: migrate returns nil.
+	s, err := storage.NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	cm := common.NewClusterMap([]*common.Daemon{{Host: "a"}, {Host: "b"}})
+	rt2 := &daemonRuntime{
+		cfg:   common.Configuration{AutoDrain: autoDrainCfg(), Rebalance: common.ConfigurationRebalance{MaxShedPerCycle: 1}},
+		store: s, rebuildSrc: &DaemonRebuildSource{cmap: cm, serverID: 0, replicationFactor: 2},
+	}
+	if err := rt2.autoDrainMigrate(context.Background()); err != nil {
+		t.Fatalf("empty migration: %v", err)
+	}
+}
