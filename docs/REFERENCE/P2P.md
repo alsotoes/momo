@@ -570,3 +570,13 @@ when `[consistency] read_quorum` is `quorum` or `all`, requires strict majority
 or every replica respectively. Shortfall returns `EIO`; `any` (default) accepts
 any replica response. Repair of stale replicas and vector-clock/delete
 semantics are unchanged.
+
+
+### Metadata shard split routing (#1452)
+
+`Ring` is versioned (`SplitState`) and supports `BeginSplit`/`CompleteSplit`/
+`AbortSplit`. During migration `MigrationReplicas(key, M)` returns the deduped
+union of old and pending shard replica sets (bounded to 2M), and the metadata
+RPC provider uses that union for delete/prepareWrite/resolve so both rings
+converge. `MaybeSplit` obeys threshold, max-shard cap, dry-run, and no-ops while
+migrating.

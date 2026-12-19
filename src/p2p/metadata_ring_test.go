@@ -113,3 +113,96 @@ func TestMetadataRing_ShardKey(t *testing.T) {
 		t.Errorf("ShardKey not deterministic: %v vs %v", key1, key2)
 	}
 }
+
+func containsID(ids []int32, want int32) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMetadataRing_SplitPlanAndLifecycle(t *testing.T) {
+	ring := NewRing([]int32{1, 2, 3, 4, 5}, 3)
+	plan, err := ring.BeginSplit(true, 0)
+	if err != nil || !plan.DryRun || plan.NewShards != MetadataShards*2 || ring.Migrating() {
+		t.Fatalf("dry-run plan=%+v err=%v migrating=%v", plan, err, ring.Migrating())
+	}
+	plan, err = ring.BeginSplit(false, 0)
+	if err != nil || !plan.Migrating || plan.NewShards != plan.OldShards*2 || !ring.Migrating() {
+		t.Fatalf("begin plan=%+v err=%v", plan, err)
+	}
+	if _, err := ring.BeginSplit(false, 0); err == nil {
+		t.Fatal("concurrent begin should fail")
+	}
+	if err := ring.CompleteSplit(); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if ring.Migrating() || len(ring.shards) != plan.NewShards || len(ring.Replicas("hot-key", 3)) != 3 {
+		t.Fatalf("bad post-split state migrating=%v shards=%d", ring.Migrating(), len(ring.shards))
+	}
+}
+
+func TestMetadataRing_MigrationUnionIncludesOldAndNew(t *testing.T) {
+	ring := NewRing([]int32{1, 2, 3, 4, 5}, 3)
+	oldReplicas := ring.Replicas("hot-key", 3)
+	if _, err := ring.BeginSplit(false, 0); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	union := ring.MigrationReplicas("hot-key", 3)
+	if len(union) < len(oldReplicas) || len(union) > 6 {
+		t.Fatalf("migration union=%v old=%v", union, oldReplicas)
+	}
+	for _, id := range oldReplicas {
+		if !containsID(union, id) {
+			t.Fatalf("old replica %d missing from union %v", id, union)
+		}
+	}
+	newReplicas := ring.Replicas("hot-key", 3)
+	for _, id := range newReplicas {
+		if !containsID(union, id) {
+			t.Fatalf("new replica %d missing from union %v", id, union)
+		}
+	}
+}
+
+func TestMetadataRing_AbortSplitRestoresOldRing(t *testing.T) {
+	ring := NewRing([]int32{1, 2, 3}, 2)
+	before := ring.Replicas("k", 2)
+	if _, err := ring.BeginSplit(false, 0); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	ring.AbortSplit()
+	if ring.Migrating() || len(ring.shards) != MetadataShards {
+		t.Fatal("abort did not restore old ring")
+	}
+	got := ring.Replicas("k", 2)
+	for i, id := range got {
+		if id != before[i] {
+			t.Fatalf("abort changed replicas %v -> %v", before, got)
+		}
+	}
+}
+
+func TestMetadataRing_MaybeSplitThresholdAndCap(t *testing.T) {
+	ring := NewRing([]int32{1, 2, 3}, 2)
+	if _, triggered, err := ring.MaybeSplit(50, SplitPolicy{Threshold: 100}); triggered || err != nil {
+		t.Fatalf("below threshold triggered=%v err=%v", triggered, err)
+	}
+	plan, triggered, err := ring.MaybeSplit(100, SplitPolicy{Threshold: 100, MaxShards: MetadataShards * 2})
+	if err != nil || !triggered || plan.NewShards != MetadataShards*2 {
+		t.Fatalf("trigger plan=%+v triggered=%v err=%v", plan, triggered, err)
+	}
+	if _, err := ring.BeginSplit(false, MetadataShards); err == nil {
+		t.Fatal("cap must reject growth")
+	}
+	// Already migrating returns no-op, not error.
+	if _, trig, err := ring.MaybeSplit(200, SplitPolicy{Threshold: 1}); err != nil || trig {
+		t.Fatalf("migrating maybe split trig=%v err=%v", trig, err)
+	}
+	ring.AbortSplit()
+	if _, err := NewRing(nil, 1).BeginSplit(false, 0); err == nil {
+		t.Fatal("empty ring split should fail")
+	}
+}

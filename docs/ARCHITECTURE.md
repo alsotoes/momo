@@ -970,3 +970,14 @@ temp file for exact length, writes data first, then commits allocation and
 free-list changes in one bbolt transaction (crash-safe; restart reloads both).
 SpaceUsage and `momo_raw_{used,free,fragmented,capacity}_bytes` report state;
 ENOSPC/EFBIG/overflow errors remain explicit.
+
+
+### 4j-bis. Dynamic Metadata Shard Splitting (#1452)
+The metadata ring is versioned and starts at 256 shards. `BeginSplit` plans a
+doubled shard count (capped; dry-run supported) and enters migrating state;
+`CompleteSplit` commits atomically and `AbortSplit` discards pending state.
+While migrating, `MigrationReplicas` exposes the bounded union of old and
+pending replica sets and `MetadataRPCProvider` routes reads/writes/deletes to
+that union so records and vector clocks converge. `[momofs]
+metadata_shard_split_threshold/max/dry_run` control the opt-in trigger; default
+behavior is unchanged.

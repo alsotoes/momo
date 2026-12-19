@@ -48,6 +48,11 @@ func wireVersionReplication(ctx context.Context, cfg common.Configuration, daemo
 	// [momofs] metadata_quorum sets how many replicas must acknowledge a metadata
 	// write or delete; 0 keeps the strict-majority default (#1323).
 	provider.SetWriteQuorum(cfg.Momofs.MetadataQuorum)
+	provider.SetSplitPolicy(p2p.SplitPolicy{
+		Threshold: cfg.Momofs.MetadataShardSplitThreshold,
+		MaxShards: cfg.Momofs.MetadataShardSplitMax,
+		DryRun:    cfg.Momofs.MetadataShardSplitDryRun,
+	})
 	if rerr := provider.SetReadConsistency(cfg.Consistency.ReadQuorum); rerr != nil {
 		log.Printf("AUDIT: metadata read consistency fallback to any: %v", rerr)
 	}

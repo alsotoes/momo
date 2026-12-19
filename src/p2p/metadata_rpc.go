@@ -266,6 +266,8 @@ type MetadataRPCProvider struct {
 	// readConsistency is the metadata read policy (#1443): any|quorum|all.
 	readMu          sync.RWMutex
 	readConsistency string
+	// splitPolicy controls dynamic metadata shard splitting (#1452).
+	splitPolicy SplitPolicy
 
 	// replayMu guards replaying: per-peer in-flight guard so the ALIVE hook and
 	// periodic sweep cannot interleave duplicate hint replays (#1446).
@@ -316,6 +318,31 @@ func (m *MetadataRPCProvider) SetReadConsistency(mode string) error {
 	m.readConsistency = mode
 	m.readMu.Unlock()
 	return nil
+}
+
+// SetSplitPolicy configures dynamic metadata shard splitting (#1452).
+func (m *MetadataRPCProvider) SetSplitPolicy(p SplitPolicy) {
+	m.readMu.Lock()
+	m.splitPolicy = p
+	m.readMu.Unlock()
+}
+
+// MaybeSplitShards checks the object count threshold and triggers/aborts a
+// versioned shard split; dry-run only reports the plan.
+func (m *MetadataRPCProvider) MaybeSplitShards(objects int64) (SplitPlan, bool, error) {
+	m.readMu.RLock()
+	p := m.splitPolicy
+	m.readMu.RUnlock()
+	return m.ring.MaybeSplit(objects, p)
+}
+
+// replicasForKey returns the write/read replica set, using the union of old
+// and pending rings while a shard split migration is in progress (#1452).
+func (m *MetadataRPCProvider) replicasForKey(shardKey string) []int32 {
+	if m.ring.Migrating() {
+		return m.ring.MigrationReplicas(shardKey, m.ring.ReplicationFactor())
+	}
+	return m.ring.Replicas(shardKey, m.ring.ReplicationFactor())
 }
 
 // SetWriteQuorum configures how many replicas must acknowledge a metadata write
@@ -652,7 +679,7 @@ func (m *MetadataRPCProvider) DeleteMetadata(name string) error {
 		return fmt.Errorf("empty metadata name: %w", syscall.EINVAL)
 	}
 	shardKey := ShardKey(name)
-	replicas := m.ring.Replicas(shardKey, m.ring.ReplicationFactor())
+	replicas := m.replicasForKey(shardKey)
 	if len(replicas) == 0 {
 		return fmt.Errorf("no replicas for shard %q: %w", shardKey, syscall.ENOTSUP)
 	}
@@ -923,7 +950,26 @@ func (m *MetadataRPCProvider) PutMetadata(args *PutMetadataArgs) (*PutMetadataRe
 		return m.quorumFailureReply(args, acks, len(replicas), need), fmt.Errorf(
 			"metadata quorum not reached (%d/%d, need %d): %w", acks, len(replicas), need, syscall.EIO)
 	}
+	m.maybeTriggerSplit()
 	return &PutMetadataReply{Success: true, ExistingVClock: args.VectorClock}, nil
+}
+
+func (m *MetadataRPCProvider) maybeTriggerSplit() {
+	m.readMu.RLock()
+	threshold := m.splitPolicy.Threshold
+	m.readMu.RUnlock()
+	if threshold <= 0 || m.store == nil {
+		return
+	}
+	objs, _, err := m.store.Stats()
+	if err != nil {
+		return
+	}
+	if _, triggered, serr := m.MaybeSplitShards(objs); serr != nil && !errors.Is(serr, syscall.EBUSY) {
+		log.Printf("AUDIT: metadata shard split trigger failed: %v", serr)
+	} else if triggered {
+		log.Printf("AUDIT: metadata shard split started at %d objects", objs)
+	}
 }
 
 // prepareWrite validates the arguments, resolves the shard key and replica set,
@@ -937,7 +983,7 @@ func (m *MetadataRPCProvider) prepareWrite(args *PutMetadataArgs) ([]int32, erro
 	}
 	replicas := args.MetadataReplicas
 	if len(replicas) == 0 {
-		replicas = m.ring.Replicas(args.ShardKey, m.ring.ReplicationFactor())
+		replicas = m.replicasForKey(args.ShardKey)
 		args.MetadataReplicas = replicas
 	}
 	if len(replicas) == 0 {
@@ -1104,7 +1150,7 @@ func (m *MetadataRPCProvider) ResolveMetadata(args *ResolveMetadataArgs) (*Resol
 	if shardKey == "" {
 		shardKey = ShardKey(args.Name)
 	}
-	replicas := m.ring.Replicas(shardKey, m.ring.ReplicationFactor())
+	replicas := m.replicasForKey(shardKey)
 	if len(replicas) == 0 {
 		return &ResolveMetadataReply{Error: "no replicas"}, fmt.Errorf("metadata resolve: no replicas for shard %q: %w", shardKey, syscall.ENOTSUP)
 	}

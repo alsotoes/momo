@@ -177,6 +177,13 @@ type ConfigurationMomofs struct {
 	// MetadataHintReplaySeconds is how often pending metadata hints are swept
 	// for already-ALIVE peers. Default 300; valid range 5..3600 (#1446).
 	MetadataHintReplaySeconds int
+	// MetadataShardSplitThreshold is the metadata object count that triggers a
+	// versioned shard split (#1452); 0 disables (default).
+	MetadataShardSplitThreshold int64
+	// MetadataShardSplitMax caps shard doubling; 0 uses default 65536.
+	MetadataShardSplitMax int
+	// MetadataShardSplitDryRun reports split plans without mutating the ring.
+	MetadataShardSplitDryRun bool
 }
 
 // ConfigurationS3 holds the optional [s3] gateway tuning configuration (R10, #938).

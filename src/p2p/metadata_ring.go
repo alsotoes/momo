@@ -1,9 +1,12 @@
 package p2p
 
 import (
+	"errors"
+	"fmt"
 	"hash/crc32"
 	"sort"
 	"sync"
+	"syscall"
 )
 
 const (
@@ -18,11 +21,36 @@ const (
 // Ring implements a consistent hash ring for metadata shard ownership.
 // It uses CRC32 for fast, deterministic hashing of keys to shards.
 type Ring struct {
-	mu       sync.RWMutex
-	shards   [MetadataShards]int32 // shard -> node ID
-	vnodes   []vnodeEntry          // sorted by hash
-	nodeIDs  map[int32]struct{}    // active node IDs
-	replicaM int                   // metadata replication factor
+	mu             sync.RWMutex
+	shards         []int32 // shard -> node ID
+	shardCount     int
+	pendingShards  []int32
+	pendingCount   int
+	migrating      bool
+	version        uint64
+	vnodes         []vnodeEntry // sorted by hash
+	nodeIDs        map[int32]struct{}
+	nodeIDsSlice   []int32
+	replicaM       int
+	maxSplitShards int
+}
+
+// SplitPolicy controls dynamic metadata shard splitting (#1452).
+type SplitPolicy struct {
+	Threshold int64 // minimum metadata object count; 0 disables
+	MaxShards int   // cap; 0 uses default cap 65536
+	DryRun    bool
+}
+
+// SplitPlan describes a shard split/dry-run result.
+type SplitPlan struct {
+	Version     uint64 `json:"version"`
+	OldShards   int    `json:"old_shards"`
+	NewShards   int    `json:"new_shards"`
+	Migrating   bool   `json:"migrating"`
+	DryRun      bool   `json:"dry_run"`
+	Affected    int    `json:"affected_shards"`
+	TriggerObjs int64  `json:"trigger_objects"`
 }
 
 type vnodeEntry struct {
@@ -35,8 +63,12 @@ var crc32Table = crc32.MakeTable(crc32.Castagnoli)
 // NewRing creates a new consistent hash ring from the given node IDs.
 func NewRing(nodeIDs []int32, replicaM int) *Ring {
 	r := &Ring{
-		nodeIDs:  make(map[int32]struct{}, len(nodeIDs)),
-		replicaM: replicaM,
+		nodeIDs:        make(map[int32]struct{}, len(nodeIDs)),
+		nodeIDsSlice:   append([]int32(nil), nodeIDs...),
+		replicaM:       replicaM,
+		shardCount:     MetadataShards,
+		version:        1,
+		maxSplitShards: 65536,
 	}
 	for _, id := range nodeIDs {
 		r.nodeIDs[id] = struct{}{}
@@ -57,17 +89,27 @@ func (r *Ring) rebuild(nodeIDs []int32) {
 	sort.Slice(r.vnodes, func(i, j int) bool {
 		return r.vnodes[i].hash < r.vnodes[j].hash
 	})
-	// Assign shards to the nearest vnode clockwise
-	for s := 0; s < MetadataShards; s++ {
-		shardHash := uint32(s)
+	r.shards = r.buildShards(r.shardCount)
+	if r.migrating {
+		r.pendingShards = r.buildShards(r.pendingCount)
+	}
+}
+
+func (r *Ring) buildShards(count int) []int32 {
+	out := make([]int32, count)
+	if len(r.vnodes) == 0 {
+		return out
+	}
+	for s := 0; s < count; s++ {
 		idx := sort.Search(len(r.vnodes), func(i int) bool {
-			return r.vnodes[i].hash >= shardHash
+			return r.vnodes[i].hash >= uint32(s)
 		})
 		if idx == len(r.vnodes) {
 			idx = 0
 		}
-		r.shards[s] = r.vnodes[idx].nodeID
+		out[s] = r.vnodes[idx].nodeID
 	}
+	return out
 }
 
 // UpdateNodes updates the ring with a new set of node IDs.
@@ -75,6 +117,7 @@ func (r *Ring) rebuild(nodeIDs []int32) {
 func (r *Ring) UpdateNodes(nodeIDs []int32) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.nodeIDsSlice = append([]int32(nil), nodeIDs...)
 	r.nodeIDs = make(map[int32]struct{}, len(nodeIDs))
 	for _, id := range nodeIDs {
 		r.nodeIDs[id] = struct{}{}
@@ -87,7 +130,7 @@ func (r *Ring) Lookup(key string) int32 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	h := crc32.Checksum([]byte(key), crc32Table)
-	s := int(h % MetadataShards)
+	s := int(h % uint32(len(r.shards)))
 	return r.shards[s]
 }
 
@@ -96,7 +139,15 @@ func (r *Ring) Lookup(key string) int32 {
 func (r *Ring) Replicas(key string, M int) []int32 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	owner := r.Lookup(key)
+	return r.replicasIn(r.shards, key, M)
+}
+
+func (r *Ring) replicasIn(shards []int32, key string, M int) []int32 {
+	h := crc32.Checksum([]byte(key), crc32Table)
+	if len(shards) == 0 {
+		return nil
+	}
+	owner := shards[int(h%uint32(len(shards)))]
 	if M <= 1 {
 		return []int32{owner}
 	}
@@ -104,11 +155,8 @@ func (r *Ring) Replicas(key string, M int) []int32 {
 	seen := make(map[int32]struct{}, M)
 	replicas = append(replicas, owner)
 	seen[owner] = struct{}{}
-	h := crc32.Checksum([]byte(key), crc32Table)
-	// Walk clockwise from the owner's vnode to find M-1 distinct successors
 	vnodeHash := h
 	for len(replicas) < M && len(replicas) < len(r.nodeIDs) {
-		// Find next vnode after this hash
 		idx := sort.Search(len(r.vnodes), func(i int) bool {
 			return r.vnodes[i].hash > vnodeHash
 		})
@@ -122,10 +170,128 @@ func (r *Ring) Replicas(key string, M int) []int32 {
 		}
 		vnodeHash = r.vnodes[idx].hash
 		if vnodeHash == r.vnodes[0].hash && idx == 0 {
-			break // full circle
+			break
 		}
 	}
 	return replicas
+}
+
+// Migrating reports whether a shard split is in progress (#1452).
+func (r *Ring) Migrating() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.migrating
+}
+
+// MigrationReplicas returns the union of current and pending replica sets
+// while a split is in progress, so writes reach both sides and reads can pick
+// the newest vector-clock record. When not migrating it equals Replicas.
+func (r *Ring) MigrationReplicas(key string, M int) []int32 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	old := r.replicasIn(r.shards, key, M)
+	if !r.migrating || len(r.pendingShards) == 0 {
+		return old
+	}
+	cur := r.replicasIn(r.pendingShards, key, M)
+	seen := make(map[int32]struct{}, len(old)+len(cur))
+	out := make([]int32, 0, len(old)+len(cur))
+	for _, id := range append(old, cur...) {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// BeginSplit starts doubling the shard count (versioned ring); dryRun returns
+// the plan without mutating state. A split is bounded by maxSplitShards and
+// can be aborted before CompleteSplit.
+func (r *Ring) BeginSplit(dryRun bool, maxShards int) (SplitPlan, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.nodeIDsSlice) == 0 {
+		return SplitPlan{}, fmt.Errorf("cannot split metadata ring without nodes: %w", syscall.ENOTSUP)
+	}
+	if r.migrating {
+		return SplitPlan{}, fmt.Errorf("metadata shard split already in progress (version %d): %w", r.version, syscall.EBUSY)
+	}
+	cap := maxShards
+	if cap <= 0 {
+		cap = r.maxSplitShards
+	}
+	next := r.shardCount * 2
+	if next > cap || next > r.maxSplitShards {
+		return SplitPlan{}, fmt.Errorf("metadata shard count would exceed cap %d: %w", cap, syscall.EINVAL)
+	}
+	plan := SplitPlan{Version: r.version + 1, OldShards: r.shardCount, NewShards: next, DryRun: dryRun, Affected: next - r.shardCount}
+	if dryRun {
+		plan.Migrating = r.migrating
+		return plan, nil
+	}
+	r.pendingCount = next
+	r.pendingShards = r.buildShards(next)
+	r.migrating = true
+	r.version++
+	plan.Migrating = true
+	return plan, nil
+}
+
+// CompleteSplit commits the pending ring and clears migration state.
+func (r *Ring) CompleteSplit() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.migrating || len(r.pendingShards) == 0 {
+		return fmt.Errorf("no metadata shard split in progress: %w", syscall.ENOTSUP)
+	}
+	r.shards = r.pendingShards
+	r.shardCount = r.pendingCount
+	r.pendingShards = nil
+	r.pendingCount = 0
+	r.migrating = false
+	r.version++
+	return nil
+}
+
+// AbortSplit discards the pending ring; the old ring remains authoritative.
+func (r *Ring) AbortSplit() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.migrating {
+		return
+	}
+	r.pendingShards = nil
+	r.pendingCount = 0
+	r.migrating = false
+}
+
+// SplitState exposes ring version/shard counts for telemetry.
+func (r *Ring) SplitState() SplitPlan {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	next := r.shardCount
+	if r.migrating {
+		next = r.pendingCount
+	}
+	return SplitPlan{Version: r.version, OldShards: r.shardCount, NewShards: next, Migrating: r.migrating}
+}
+
+// MaybeSplit triggers a split when metadata volume crosses the threshold and
+// hysteresis (not already migrating) allows; threshold <= 0 disables.
+func (r *Ring) MaybeSplit(objects int64, p SplitPolicy) (SplitPlan, bool, error) {
+	if p.Threshold <= 0 || objects < p.Threshold {
+		return r.SplitState(), false, nil
+	}
+	plan, err := r.BeginSplit(p.DryRun, p.MaxShards)
+	if err != nil {
+		if errors.Is(err, syscall.EBUSY) {
+			return r.SplitState(), false, nil
+		}
+		return SplitPlan{}, false, err
+	}
+	plan.TriggerObjs = objects
+	return plan, true, nil
 }
 
 // ShardKey returns the shard key string for a given object name.
