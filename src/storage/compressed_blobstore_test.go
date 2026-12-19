@@ -257,6 +257,104 @@ func TestCompressedStoreCASRoundTripWithEncryption(t *testing.T) {
 	}
 }
 
+func TestCompressedBlobStoreDecompressExactAndTrailer(t *testing.T) {
+	inner := &spyCompressInner{}
+	cfg := compressCfg(5, 1)
+	c, err := NewCompressedBlobStore(inner, cfg, t.TempDir())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	payload := []byte(strings.Repeat("trailer-check-", 500))
+	if err := c.PutBlob("t", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	// Header declares fewer bytes than the gzip stream produces -> extra bytes error.
+	hdr := encodeCompressionHeader(compressionCodecGzip, 100)
+	inner.stored = append(hdr[:], inner.stored[compressionHeaderSize:]...)
+	rc, err := c.GetBlob("t")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_, rerr := io.ReadAll(rc)
+	_ = rc.Close()
+	if rerr == nil || !errors.Is(rerr, syscall.EBADMSG) {
+		t.Fatalf("extra-data err = %v, want EBADMSG", rerr)
+	}
+
+	// Header declares more than the stream produces -> truncated error.
+	inner.stored = nil
+	if err := c.PutBlob("t", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put2: %v", err)
+	}
+	longHdr := encodeCompressionHeader(compressionCodecGzip, uint64(len(payload)+100))
+	inner.stored = append(longHdr[:], inner.stored[compressionHeaderSize:]...)
+	rc, err = c.GetBlob("t")
+	if err != nil {
+		t.Fatalf("open2: %v", err)
+	}
+	_, rerr = io.ReadAll(rc)
+	_ = rc.Close()
+	if rerr == nil || !errors.Is(rerr, syscall.EBADMSG) {
+		t.Fatalf("truncated err = %v, want EBADMSG", rerr)
+	}
+
+	// Exact length: read to EOF, then a second Read is EOF.
+	inner.stored = nil
+	if err := c.PutBlob("t", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put3: %v", err)
+	}
+	rc, err = c.GetBlob("t")
+	if err != nil {
+		t.Fatalf("open3: %v", err)
+	}
+	got, rerr := io.ReadAll(rc)
+	if rerr != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("exact read err=%v", rerr)
+	}
+	var one [1]byte
+	if n, e := rc.Read(one[:]); n != 0 || e != io.EOF {
+		t.Fatalf("read after EOF = %d,%v", n, e)
+	}
+	_ = rc.Close()
+
+}
+
+func TestCompressedBlobStoreCorruptTrailerAndLegacyVersion(t *testing.T) {
+	inner := &spyCompressInner{}
+	c, err := NewCompressedBlobStore(inner, compressCfg(5, 1), t.TempDir())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	payload := []byte(strings.Repeat("trailer-check-", 500))
+	if err := c.PutBlob("t", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	corrupt := append([]byte(nil), inner.stored...)
+	corrupt[len(corrupt)-1] ^= 0xff
+	inner.stored = corrupt
+	rc, err := c.GetBlob("t")
+	if err == nil {
+		_, rerr := io.ReadAll(rc)
+		_ = rc.Close()
+		if rerr == nil || !errors.Is(rerr, syscall.EBADMSG) {
+			t.Fatalf("corrupt trailer err = %v, want EBADMSG", rerr)
+		}
+	}
+
+	old := encodeCompressionHeader(compressionCodecRaw, 1)
+	old[4] = 99
+	inner.stored = append(old[:], []byte("legacy-next")...)
+	rc, err = c.GetBlob("legacy-version")
+	if err != nil {
+		t.Fatalf("legacy version open: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != string(old[:])+"legacy-next" {
+		t.Fatalf("legacy version bytes = %q", got)
+	}
+}
+
 func TestCompressedBlobStoreInvalidConstruction(t *testing.T) {
 	inner := &spyCompressInner{}
 	if _, err := NewCompressedBlobStore(nil, compressCfg(5, 1), ""); err == nil {

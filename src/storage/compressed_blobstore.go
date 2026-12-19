@@ -152,7 +152,7 @@ func (c *CompressedBlobStore) maybeCompress(orig *os.File, n int64) (payload *os
 		cleanup()
 		return nil, 0, "", fmt.Errorf("compress spool: %w", syscall.EIO)
 	}
-	if clErr := gw.Close(); clErr != nil {
+	if err = gw.Close(); err != nil {
 		cleanup()
 		return nil, 0, "", fmt.Errorf("close gzip writer: %w", syscall.EIO)
 	}
