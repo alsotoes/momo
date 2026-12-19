@@ -195,3 +195,38 @@ func TestRecoveryQoSStoreCloseChCancelsBackgroundHelpers(t *testing.T) {
 		t.Fatalf("rebuildQoSAcquire after close err=%v", err)
 	}
 }
+
+func TestRecoveryQoSAcquireSuccessAndContextCancel(t *testing.T) {
+	s, err := NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.EnableRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, RebuildOpsPerSec: 1000}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	rel, err := s.rebuildQoSAcquire("h")
+	if err != nil || rel == nil {
+		t.Fatalf("rebuildQoSAcquire success path: %v", err)
+	}
+	rel()
+	// Context timeout while throttled.
+	q, _ := newRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, ScrubOpsPerSec: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := q.WaitDone(ctx, nil, RecoveryScrub, 2, 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitDone timeout err=%v", err)
+	}
+	// Context cancel while acquiring a full slot.
+	q2, _ := newRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, MaxConcurrency: 1})
+	held, err := q2.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	if _, err := q2.AcquireDone(ctx2, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquireDone ctx cancel err=%v", err)
+	}
+	held()
+}

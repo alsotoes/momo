@@ -209,7 +209,7 @@ func (s *CASStore) rebuildSet() ([]string, error) {
 func (s *CASStore) rebuildQoSAcquire(hash string) (func(), error) {
 	q := s.recoveryQoS.Load()
 	if q == nil {
-		return func() {}, nil
+		return func() { /* QoS disabled: no slot to release */ }, nil
 	}
 	if err := q.WaitDone(context.Background(), s.closeCh, RecoveryRebuild, 1, 1); err != nil {
 		if !errors.Is(err, context.Canceled) {
