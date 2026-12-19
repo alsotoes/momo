@@ -217,13 +217,13 @@ func (r *Ring) BeginSplit(dryRun bool, maxShards int) (SplitPlan, error) {
 	if r.migrating {
 		return SplitPlan{}, fmt.Errorf("metadata shard split already in progress (version %d): %w", r.version, syscall.EBUSY)
 	}
-	cap := maxShards
-	if cap <= 0 {
-		cap = r.maxSplitShards
+	maxCap := maxShards
+	if maxCap <= 0 {
+		maxCap = r.maxSplitShards
 	}
 	next := r.shardCount * 2
-	if next > cap || next > r.maxSplitShards {
-		return SplitPlan{}, fmt.Errorf("metadata shard count would exceed cap %d: %w", cap, syscall.EINVAL)
+	if next > maxCap || next > r.maxSplitShards {
+		return SplitPlan{}, fmt.Errorf("metadata shard count would exceed cap %d: %w", maxCap, syscall.EINVAL)
 	}
 	plan := SplitPlan{Version: r.version + 1, OldShards: r.shardCount, NewShards: next, DryRun: dryRun, Affected: next - r.shardCount}
 	if dryRun {
