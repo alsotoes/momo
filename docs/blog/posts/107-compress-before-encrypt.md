@@ -12,7 +12,7 @@ categories:
   - storage
 summary: "Add opt-in transparent gzip compression at rest as the outermost blob wrapper: compress plaintext then encrypt, with a fixed 16-byte header, legacy raw reads, raw fallback for incompressible data, and bounded exact-length decompression."
 artifacts: [{type: spec, path: openspec/changes/compression-at-rest-v1}, {type: adr, path: docs/adr/0115-compression-at-rest-v1.md}, {type: issue, id: "1426"}]
-related: ["106-cooperative-cache-hint-not-replica"]
+related: ["106-cooperative-cache-hint-not-replica", "108-self-drain-with-a-safe-abort"]
 difficulty: "intermediate"
 pattern: "compress-before-encrypt"
 teaches:

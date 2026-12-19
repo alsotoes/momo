@@ -910,3 +910,17 @@ against the content hash on read/write, expire by mtime, and evict oldest
 entries within the byte budget. Corrupt/stale entries are removed and fall back
 to the server; OPRF mode disables the client cache. Cache hits never bypass
 server auth/ACL because misses always run the normal server handshake.
+
+### 4g-bis-2. Automatic Self-Drain (Apoptosis, #1450)
+
+With `[auto_drain] enabled=true`, the daemon samples bounded health signals
+(disk usage, host memory pressure, goroutine count, average request latency) and
+requires `sustain_samples` consecutive unhealthy samples before triggering;
+invalid/contradictory telemetry resets the streak and cooldown suppresses retries
+after an aborted drain. On trigger the node marks itself draining (new writes
+rejected while reads continue), sets `Node.Drained` so local placement skips it,
+publishes the state via bounded gossip `MsgDrain` (type 30, 1-byte payload),
+and runs bounded placement-migration passes under `timeout_seconds`. Failure or
+timeout clears draining/drained (fail-safe abort) and starts cooldown; success
+closes the listener and stops accepting. Telemetry: `momo_auto_drain_*` and
+`/health/detailed` `auto_drain`. Default disabled.

@@ -518,6 +518,8 @@ type Configuration struct {
 	Rebalance ConfigurationRebalance
 	// LoadRedirect is the optional [load_redirect] config (#1451).
 	LoadRedirect ConfigurationLoadRedirect
+	// AutoDrain is the optional [auto_drain] self-drain config (#1450).
+	AutoDrain ConfigurationAutoDrain
 	// Cache is the optional [cache] server read-cache config (#1466).
 	Cache ConfigurationCache
 	// ClientCache is the optional [client_cache] persistent client cache (#1466).
@@ -625,6 +627,19 @@ type ConfigurationCoordinationFailover struct {
 	// Cooldown suppresses repeated resignations while the node stays unhealthy,
 	// in seconds.
 	Cooldown int
+}
+
+// ConfigurationAutoDrain controls opt-in apoptosis-style self-drain (#1450).
+type ConfigurationAutoDrain struct {
+	Enabled         bool
+	IntervalSeconds int
+	DiskPercent     float64
+	MemoryPercent   float64
+	GoroutineCount  int
+	ReadLatencyMs   float64
+	SustainSamples  int
+	CooldownSeconds int
+	TimeoutSeconds  int
 }
 
 // ConfigurationCache controls the opt-in bounded server read cache (#1466).

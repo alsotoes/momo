@@ -257,6 +257,11 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_read_cache_evictions_total` | counter | Server read-cache evictions (#1466) |
     | `momo_read_cache_entries` | gauge | Cached blobs (#1466) |
     | `momo_read_cache_bytes` | gauge | Cached bytes (#1466) |
+    | `momo_auto_drain_triggers_total` | counter | Self-drain triggers (#1450) |
+    | `momo_auto_drain_completed_total` | counter | Completed self-drains (#1450) |
+    | `momo_auto_drain_aborted_total` | counter | Safely aborted self-drains (#1450) |
+    | `momo_auto_drain_draining` | gauge | Current draining state 0/1 (#1450) |
+    | `momo_auto_drain_consecutive_unhealthy` | gauge | Consecutive unhealthy samples (#1450) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -771,6 +776,20 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
     -   **Type:** String
     -   **Default:** (none; falls back to `daemon.drive`)
 
+
+### `[auto_drain]` — Hysteresis-Based Automatic Self-Drain (#1450)
+
+Optional disabled-by-default apoptosis controller. When sustained bounded health degradation is detected, the node stops accepting new writes, keeps serving reads, marks itself drained in placement, migrates owned blobs under a timeout, and closes its listener on completion. Failed or timed-out migration aborts safely (clears draining, cooldown). Peers learn drain state via gossip.
+
+-   **`enabled`** — Type: Boolean. Default: `false`.
+-   **`interval_seconds`** — Sampling interval, must be `> 0`. Default: `5`.
+-   **`disk_percent`** — Disk threshold, must be in `(0, 100]`. Default: `95`.
+-   **`memory_percent`** — Memory threshold, must be in `(0, 100]`. Default: `90`.
+-   **`goroutine_count`** — Goroutine threshold, must be `>= 1`. Default: `10000`.
+-   **`read_latency_ms`** — Average request-latency threshold; `0` disables. Must be `>= 0`. Default: `0`.
+-   **`sustain_samples`** — Consecutive unhealthy samples before trigger, must be `>= 1`. Default: `3`.
+-   **`cooldown_seconds`** — Cooldown after aborted drain, must be `>= 0`. Default: `300`.
+-   **`timeout_seconds`** — Bounded migration timeout, must be `> 0`. Default: `30`.
 
 ### `[cache]` — Cooperative Server Read Cache (#1466)
 

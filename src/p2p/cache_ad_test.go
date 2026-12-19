@@ -43,3 +43,17 @@ func TestCacheAdvertisementRoundTripAndBounds(t *testing.T) {
 		t.Fatalf("peer cache = %v", got)
 	}
 }
+
+func TestDrainStateEncodeDecode(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		got, err := DecodeDrainState(EncodeDrainState(want))
+		if err != nil || got != want {
+			t.Fatalf("drain roundtrip got %v err %v", got, err)
+		}
+	}
+	for _, bad := range [][]byte{nil, {}, {2}, {1, 0}} {
+		if _, err := DecodeDrainState(bad); err == nil || !errors.Is(err, syscall.EBADMSG) {
+			t.Errorf("bad drain payload %v: %v", bad, err)
+		}
+	}
+}

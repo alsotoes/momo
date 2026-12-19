@@ -157,6 +157,10 @@ type Gossiper struct {
 	loadProvider func() PeerLoad
 	// cacheProvider advertises bounded cached hashes for MsgCache (#1466).
 	cacheProvider func() []string
+	// drainProvider publishes local self-drain state (#1450).
+	drainProvider func() bool
+	// drainObserver learns peers' self-drain state (#1450).
+	drainObserver func(peerID int32, draining bool)
 
 	// phi tracks optional phi-accrual failure detection (#1459). Nil in off mode.
 	phi *phiTracker
@@ -327,6 +331,7 @@ func (g *Gossiper) broadcastLoad(peers []*Peer) {
 	g.cbMu.RLock()
 	provider := g.loadProvider
 	cacheProvider := g.cacheProvider
+	drainProvider := g.drainProvider
 	g.cbMu.RUnlock()
 	if provider != nil {
 		load := provider()
@@ -340,6 +345,28 @@ func (g *Gossiper) broadcastLoad(peers []*Peer) {
 	if cacheProvider != nil {
 		g.broadcastCache(peers, cacheProvider())
 	}
+	if drainProvider != nil && drainProvider() {
+		rpc := &RPC{From: g.cfg.LocalID, Type: MsgDrain, Payload: EncodeDrainState(true)}
+		for _, peer := range peers {
+			if err := g.transport.Send(peer.ID, rpc); err != nil {
+				log.Printf("Gossip drain state to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
+			}
+		}
+	}
+}
+
+// SetDrainProvider installs the local self-drain state publisher (#1450).
+func (g *Gossiper) SetDrainProvider(fn func() bool) {
+	g.cbMu.Lock()
+	g.drainProvider = fn
+	g.cbMu.Unlock()
+}
+
+// SetDrainObserver installs the peer self-drain state observer (#1450).
+func (g *Gossiper) SetDrainObserver(fn func(peerID int32, draining bool)) {
+	g.cbMu.Lock()
+	g.drainObserver = fn
+	g.cbMu.Unlock()
 }
 
 // broadcastCache sends a bounded cache advertisement to peers when non-empty.
@@ -716,6 +743,20 @@ func (g *Gossiper) handleCache(rpc *RPC) {
 	}
 }
 
+func (g *Gossiper) handleDrain(rpc *RPC) {
+	draining, err := DecodeDrainState(rpc.Payload)
+	if err != nil {
+		log.Printf("Gossip: bad drain state from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
+		return
+	}
+	g.cbMu.RLock()
+	obs := g.drainObserver
+	g.cbMu.RUnlock()
+	if obs != nil {
+		obs(rpc.From, draining)
+	}
+}
+
 func (g *Gossiper) handleAck(rpc *RPC) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -919,6 +960,8 @@ func (g *Gossiper) HandleRPC(rpc *RPC) {
 		g.handleLoad(rpc)
 	case MsgCache:
 		g.handleCache(rpc)
+	case MsgDrain:
+		g.handleDrain(rpc)
 	case MsgQuery, MsgQueryResponse:
 		g.cbMu.RLock()
 		sg := g.scatterGather
