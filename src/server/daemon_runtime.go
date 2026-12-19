@@ -56,6 +56,7 @@ type daemonRuntime struct {
 	autoDrain            *autoDrainController
 	selfDrained          atomic.Bool
 	placementFingerprint string
+	placementEpoch       uint64
 	placementMismatch    atomic.Bool
 
 	handlersWG sync.WaitGroup
@@ -249,13 +250,13 @@ func (rt *daemonRuntime) startAutoDrain(ctx context.Context) {
 // self-drain state over gossip (#1450).
 // observePeerPlacement compares a peer fingerprint against local placement and
 // surfaces mismatches without hiding reads (#1438).
-func (rt *daemonRuntime) observePeerPlacement(peerID int32, fp string) {
-	if rt.placementFingerprint == "" || fp == "" {
+func (rt *daemonRuntime) observePeerPlacement(peerID int32, info p2p.PlacementInfo) {
+	if rt.placementFingerprint == "" || info.Fingerprint == "" {
 		return
 	}
-	if fp != rt.placementFingerprint {
+	if info.Fingerprint != rt.placementFingerprint || info.Epoch != rt.placementEpoch {
 		if !rt.placementMismatch.Swap(true) {
-			log.Printf("AUDIT: placement fingerprint mismatch from peer %d (local=%s peer=%s); refusing new writes", peerID, rt.placementFingerprint, fp)
+			log.Printf("AUDIT: placement mismatch from peer %d (local=%s@%d peer=%s@%d); refusing new writes", peerID, rt.placementFingerprint, rt.placementEpoch, info.Fingerprint, info.Epoch)
 		}
 		if rt.metrics != nil {
 			rt.metrics.SetPlacementStatus(rt.placementFingerprint, true)
@@ -403,6 +404,7 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	// ⚡ Bolt: Pre-build the ClusterMap during boot to avoid per-request allocations.
 	rt.cmap = common.NewClusterMap(rt.daemons)
 	rt.placementFingerprint = common.PlacementFingerprint(rt.cmap)
+	rt.placementEpoch = rt.cfg.Global.PlacementEpoch
 
 	var loadSampler func() p2p.PeerLoad
 	if rt.cfg.P2P.Enabled {
@@ -414,7 +416,9 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	}
 	if rt.gossip != nil {
 		rt.gossip.SetDrainObserver(rt.observePeerDrain)
-		rt.gossip.SetPlacementProvider(func() string { return rt.placementFingerprint })
+		rt.gossip.SetPlacementProvider(func() p2p.PlacementInfo {
+			return p2p.PlacementInfo{Fingerprint: rt.placementFingerprint, Epoch: rt.placementEpoch}
+		})
 		rt.gossip.SetPlacementObserver(rt.observePeerPlacement)
 		rt.metrics.SetGossipTunables(rt.gossip.Tunables)
 		rt.metrics.SetReloadTunables(rt.applyTunablesPatch)

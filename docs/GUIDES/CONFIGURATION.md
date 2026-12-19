@@ -1373,3 +1373,11 @@ pending shards; metadata reads/writes/deletes route to the union of old and new
 replica sets until `CompleteSplit`; `AbortSplit` restores the old ring. Invalid
 negative bounds fail load with `EINVAL`. Existing 256-shard behavior is
 unchanged when disabled.
+
+
+### Placement epoch (#1520)
+
+`[global] placement_epoch` (uint64, default `0`) accompanies the placement
+fingerprint in gossip advertisements (`fingerprint|epoch`). A differing
+fingerprint or epoch logs audit and refuses new writes while reads remain
+available; automatic peer config apply is intentionally out of scope.

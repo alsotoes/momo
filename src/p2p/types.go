@@ -8,6 +8,8 @@ import (
 	"log"
 	"math"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -545,20 +547,58 @@ const CacheAdvertisementMaxHashes = 8
 // PlacementFingerprintMaxLen bounds the gossip placement fingerprint payload (#1438).
 const PlacementFingerprintMaxLen = 128
 
-// EncodePlacementFingerprint validates and encodes the placement fingerprint.
+// EncodePlacementFingerprint validates and encodes the placement fingerprint
+// (legacy fingerprint-only payload, epoch 0).
 func EncodePlacementFingerprint(fp string) ([]byte, error) {
+	return EncodePlacementInfo(fp, 0)
+}
+
+// PlacementInfo carries fingerprint and configuration epoch (#1438/#1520).
+type PlacementInfo struct {
+	Fingerprint string
+	Epoch       uint64
+}
+
+// EncodePlacementInfo validates and encodes fingerprint|epoch (bounded).
+func EncodePlacementInfo(fp string, epoch uint64) ([]byte, error) {
 	if fp == "" || len(fp) > PlacementFingerprintMaxLen {
 		return nil, fmt.Errorf("invalid placement fingerprint length: %w", syscall.EINVAL)
 	}
-	return []byte(fp), nil
+	payload := fmt.Sprintf("%s|%d", fp, epoch)
+	if len(payload) > PlacementFingerprintMaxLen {
+		return nil, fmt.Errorf("placement info too long: %w", syscall.EINVAL)
+	}
+	return []byte(payload), nil
 }
 
-// DecodePlacementFingerprint validates the bounded payload.
+// DecodePlacementFingerprint decodes legacy fingerprint-only or fingerprint|epoch.
 func DecodePlacementFingerprint(data []byte) (string, error) {
-	if len(data) == 0 || len(data) > PlacementFingerprintMaxLen {
-		return "", fmt.Errorf("invalid placement fingerprint payload: %w", syscall.EBADMSG)
+	info, err := DecodePlacementInfo(data)
+	if err != nil {
+		return "", err
 	}
-	return string(data), nil
+	return info.Fingerprint, nil
+}
+
+// DecodePlacementInfo decodes the bounded placement payload; legacy payloads
+// without '|' decode with epoch 0.
+func DecodePlacementInfo(data []byte) (PlacementInfo, error) {
+	if len(data) == 0 || len(data) > PlacementFingerprintMaxLen {
+		return PlacementInfo{}, fmt.Errorf("invalid placement fingerprint payload: %w", syscall.EBADMSG)
+	}
+	s := string(data)
+	idx := strings.LastIndexByte(s, '|')
+	if idx < 0 {
+		return PlacementInfo{Fingerprint: s}, nil
+	}
+	if idx == 0 || idx == len(s)-1 {
+		return PlacementInfo{}, fmt.Errorf("invalid placement info format: %w", syscall.EBADMSG)
+	}
+	epoch, err := strconv.ParseUint(s[idx+1:], 10, 64)
+	if err != nil {
+		return PlacementInfo{}, fmt.Errorf("invalid placement epoch: %w", syscall.EBADMSG)
+	}
+	return PlacementInfo{Fingerprint: s[:idx], Epoch: epoch}, nil
 }
 
 // EncodeDrainState encodes the 1-byte gossip self-drain state (#1450).

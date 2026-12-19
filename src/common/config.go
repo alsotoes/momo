@@ -1413,6 +1413,7 @@ func loadGlobalConfig(section *ini.Section) (ConfigurationGlobal, error) {
 		}
 	}
 
+	globalCfg.PlacementEpoch = section.Key("placement_epoch").MustUint64(0)
 	if globalCfg.EncryptionTenant == "" {
 		globalCfg.EncryptionTenant = "default"
 	}
