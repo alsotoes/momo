@@ -151,41 +151,9 @@ func (s *CASStore) runScrub() (err error) {
 		return err
 	}
 
-	var quarantined []string
-	for _, hash := range hashes {
-		if q := s.recoveryQoS.Load(); q != nil {
-			if qerr := q.Wait(context.Background(), RecoveryScrub, 1, 1); qerr != nil {
-				return qerr
-			}
-			release, aerr := q.Acquire(context.Background())
-			if aerr != nil {
-				return aerr
-			}
-			canceled, ok, qerr := s.scrubBlob(hash)
-			release()
-			if qerr != nil {
-				log.Printf("STORAGE SCRUB: failed to verify blob %s: %v", hash, qerr)
-				continue
-			}
-			if canceled {
-				return nil
-			}
-			if ok {
-				quarantined = append(quarantined, hash)
-			}
-			continue
-		}
-		canceled, ok, qerr := s.scrubBlob(hash)
-		if qerr != nil {
-			log.Printf("STORAGE SCRUB: failed to verify blob %s: %v", hash, qerr)
-			continue
-		}
-		if canceled {
-			return nil
-		}
-		if ok {
-			quarantined = append(quarantined, hash)
-		}
+	quarantined, err := s.scrubAll(hashes)
+	if err != nil {
+		return err
 	}
 
 	if len(quarantined) > 0 {
@@ -194,6 +162,39 @@ func (s *CASStore) runScrub() (err error) {
 		log.Printf("STORAGE SCRUB: pass complete, %d blob(s) verified, 0 corrupted", len(hashes))
 	}
 	return nil
+}
+
+// scrubAll runs the per-blob scrub loop with optional QoS waits/acquires.
+func (s *CASStore) scrubAll(hashes []string) ([]string, error) {
+	var quarantined []string
+	for _, hash := range hashes {
+		canceled, ok, err := s.scrubWithQoS(hash)
+		if err != nil {
+			log.Printf("STORAGE SCRUB: failed to verify blob %s: %v", hash, err)
+			continue
+		}
+		if canceled {
+			return quarantined, nil
+		}
+		if ok {
+			quarantined = append(quarantined, hash)
+		}
+	}
+	return quarantined, nil
+}
+
+func (s *CASStore) scrubWithQoS(hash string) (bool, bool, error) {
+	if q := s.recoveryQoS.Load(); q != nil {
+		if err := q.Wait(context.Background(), RecoveryScrub, 1, 1); err != nil {
+			return false, false, err
+		}
+		release, err := q.Acquire(context.Background())
+		if err != nil {
+			return false, false, err
+		}
+		defer release()
+	}
+	return s.scrubBlob(hash)
 }
 
 // referencedBlobs returns the content-hash keys of all referenced (non-orphaned)

@@ -194,7 +194,7 @@ func (q *RecoveryQoS) waitWhilePaused(ctx context.Context) error {
 // Acquire acquires a concurrency slot (or no-op when unlimited).
 func (q *RecoveryQoS) Acquire(ctx context.Context) (func(), error) {
 	if q == nil || q.sem == nil {
-		return func() {}, nil
+		return func() { /* unlimited: no slot to release */ }, nil
 	}
 	select {
 	case q.sem <- struct{}{}:

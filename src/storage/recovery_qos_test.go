@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"syscall"
@@ -79,4 +80,32 @@ func TestRecoveryQoSPauseHysteresisAndStats(t *testing.T) {
 		t.Fatal("nil QoS must be inert")
 	}
 	nilQ.ObserveForeground(1, 1)
+}
+
+func TestCASStoreEnableRecoveryQoSAndScrubIntegration(t *testing.T) {
+	s, err := NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.EnableRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, ScrubOpsPerSec: 1000, MaxConcurrency: 1}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if s.RecoveryQoS() == nil {
+		t.Fatal("RecoveryQoS should be armed")
+	}
+	payload := []byte("scrub-qos")
+	h := common.HashBytes(payload)
+	if err := s.Put("obj", h, int64(len(payload)), "", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := s.runScrub(); err != nil {
+		t.Fatalf("runScrub: %v", err)
+	}
+	if st := s.RecoveryQoS().Stats(); st.Waits == 0 {
+		t.Fatalf("scrub did not use QoS: %+v", st)
+	}
+	if err := s.EnableRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, ScrubOpsPerSec: -1}); err == nil {
+		t.Fatal("invalid QoS config must fail")
+	}
 }
