@@ -438,12 +438,15 @@ func loadRecoveryQoSConfig(section *ini.Section) (ConfigurationRecoveryQoS, erro
 	cfg.ScrubOpsPerSec = section.Key("scrub_ops_per_sec").MustFloat64(0)
 	cfg.RebuildBytesPerSec = section.Key("rebuild_bytes_per_sec").MustFloat64(0)
 	cfg.RebuildOpsPerSec = section.Key("rebuild_ops_per_sec").MustFloat64(0)
+	cfg.RebalanceBytesPerSec = section.Key("rebalance_bytes_per_sec").MustFloat64(0)
+	cfg.RebalanceOpsPerSec = section.Key("rebalance_ops_per_sec").MustFloat64(0)
 	cfg.MaxConcurrency = section.Key("max_concurrency").MustInt(0)
 	cfg.PauseLatencyMs = section.Key("pause_latency_ms").MustFloat64(0)
 	cfg.ResumeLatencyMs = section.Key("resume_latency_ms").MustFloat64(0)
 	cfg.DiskPausePercent = section.Key("disk_pause_percent").MustFloat64(0)
 	if cfg.ScrubBytesPerSec < 0 || cfg.ScrubOpsPerSec < 0 || cfg.RebuildBytesPerSec < 0 ||
-		cfg.RebuildOpsPerSec < 0 || cfg.MaxConcurrency < 0 || cfg.DiskPausePercent < 0 ||
+		cfg.RebuildOpsPerSec < 0 || cfg.RebalanceBytesPerSec < 0 ||
+		cfg.RebalanceOpsPerSec < 0 || cfg.MaxConcurrency < 0 || cfg.DiskPausePercent < 0 ||
 		cfg.DiskPausePercent > 100 || cfg.PauseLatencyMs < 0 || cfg.ResumeLatencyMs < 0 ||
 		cfg.ResumeLatencyMs > cfg.PauseLatencyMs {
 		return ConfigurationRecoveryQoS{}, fmt.Errorf("invalid recovery_qos bounds: %w", syscall.EINVAL)

@@ -635,15 +635,17 @@ type ConfigurationCoordinationFailover struct {
 
 // ConfigurationRecoveryQoS controls the shared background I/O scheduler (#1439).
 type ConfigurationRecoveryQoS struct {
-	Enabled            bool
-	ScrubBytesPerSec   float64
-	ScrubOpsPerSec     float64
-	RebuildBytesPerSec float64
-	RebuildOpsPerSec   float64
-	MaxConcurrency     int
-	PauseLatencyMs     float64
-	ResumeLatencyMs    float64
-	DiskPausePercent   float64
+	Enabled              bool
+	ScrubBytesPerSec     float64
+	ScrubOpsPerSec       float64
+	RebuildBytesPerSec   float64
+	RebuildOpsPerSec     float64
+	RebalanceBytesPerSec float64
+	RebalanceOpsPerSec   float64
+	MaxConcurrency       int
+	PauseLatencyMs       float64
+	ResumeLatencyMs      float64
+	DiskPausePercent     float64
 }
 
 // ConfigurationConsistency controls read consistency policy (#1443):

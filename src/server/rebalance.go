@@ -102,39 +102,42 @@ func (r *rebalanceRunner) run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			r.runMu.Lock()
 			if c, ok := r.pusher.(interface{ IncRebalanceCycles() }); ok {
 				c.IncRebalanceCycles()
 			}
-			moved, err := rebalanceCycle(ctx, r.store, r.pusher, r.cmap, r.self, r.rf, r.cfg)
-			r.runMu.Unlock()
-			if err != nil {
-				log.Printf("AUDIT: rebalance cycle failed: %v", err)
-			} else if moved > 0 {
-				log.Printf("REBALANCE: shed %d blob(s) to peers", moved)
-			}
-			// Weight/placement spread runs every tick regardless of disk pressure:
-			// after a weight change or drain, blobs this node no longer owns move
-			// to their placement holders (bounded, dry-run capable).
-			r.runMu.Lock()
-			pmoved, perr := r.placementRebalanceCycle(ctx)
-			r.runMu.Unlock()
-			if perr != nil {
-				log.Printf("AUDIT: placement rebalance cycle failed: %v", perr)
-			} else if pmoved > 0 {
-				log.Printf("REBALANCE: migrated %d blob(s) to their placement holders", pmoved)
-			}
-			// Failure-domain spread runs every tick regardless of disk pressure
-			// (#1260); it only relocates this node's own duplicate-domain copy.
-			r.runMu.Lock()
-			dmoved, derr := r.domainSpreadCycle(ctx)
-			r.runMu.Unlock()
-			if derr != nil {
-				log.Printf("AUDIT: failure-domain spread cycle failed: %v", derr)
-			} else if dmoved > 0 {
-				log.Printf("REBALANCE: migrated %d blob(s) across failure domains", dmoved)
-			}
+			r.runPass(ctx, "shed", func() (int, error) {
+				return rebalanceCycle(ctx, r.store, r.pusher, r.cmap, r.self, r.rf, r.cfg)
+			})
+			r.runPass(ctx, "placement", func() (int, error) {
+				return r.placementRebalanceCycle(ctx)
+			})
+			r.runPass(ctx, "domain", func() (int, error) {
+				return r.domainSpreadCycle(ctx)
+			})
 		}
+	}
+}
+
+// runPass applies the shared RecoveryQoS budget/pause to one background pass
+// (#1513), keeping rebalance's existing push bandwidth limiter unchanged.
+func (r *rebalanceRunner) runPass(ctx context.Context, name string, pass func() (int, error)) {
+	if q := r.store.RecoveryQoS(); q != nil {
+		if err := q.Wait(ctx, storage.RecoveryRebalance, 1, 0); err != nil {
+			return
+		}
+		release, err := q.Acquire(ctx)
+		if err != nil {
+			return
+		}
+		defer release()
+	}
+	r.runMu.Lock()
+	moved, err := pass()
+	r.runMu.Unlock()
+	if err != nil {
+		log.Printf("AUDIT: %s rebalance cycle failed: %v", name, err)
+	} else if moved > 0 {
+		log.Printf("REBALANCE: %s migrated %d blob(s)", name, moved)
 	}
 }
 

@@ -63,6 +63,13 @@ func TestRecoveryQoSPauseHysteresisAndStats(t *testing.T) {
 	if q.Stats().Paused {
 		t.Fatal("low latency must resume")
 	}
+	// Disabled disk threshold (0) must not prevent resume.
+	q2, _ := newRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, PauseLatencyMs: 100, ResumeLatencyMs: 50})
+	q2.ObserveForeground(120, 0)
+	q2.ObserveForeground(40, 0)
+	if q2.Stats().Paused {
+		t.Fatal("disabled disk threshold must allow resume")
+	}
 	q.ObserveForeground(10, 95)
 	if !q.Stats().Paused {
 		t.Fatal("high disk must pause")

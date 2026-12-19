@@ -111,7 +111,7 @@ func newRecoveryQoS(cfg common.ConfigurationRecoveryQoS) (*RecoveryQoS, error) {
 		return nil, nil
 	}
 	if cfg.ScrubBytesPerSec < 0 || cfg.ScrubOpsPerSec < 0 || cfg.RebuildBytesPerSec < 0 ||
-		cfg.RebuildOpsPerSec < 0 || cfg.MaxConcurrency < 0 || cfg.DiskPausePercent < 0 ||
+		cfg.RebuildOpsPerSec < 0 || cfg.RebalanceBytesPerSec < 0 || cfg.RebalanceOpsPerSec < 0 || cfg.MaxConcurrency < 0 || cfg.DiskPausePercent < 0 ||
 		cfg.DiskPausePercent > 100 || cfg.PauseLatencyMs < 0 || cfg.ResumeLatencyMs < 0 ||
 		cfg.ResumeLatencyMs > cfg.PauseLatencyMs {
 		return nil, fmt.Errorf("invalid recovery_qos bounds: %w", syscall.EINVAL)
@@ -119,8 +119,10 @@ func newRecoveryQoS(cfg common.ConfigurationRecoveryQoS) (*RecoveryQoS, error) {
 	q := &RecoveryQoS{cfg: cfg, buckets: map[RecoveryClass]*qosBucket{}, byteBuckets: map[RecoveryClass]*qosBucket{}}
 	q.buckets[RecoveryScrub] = newQoSBucket(cfg.ScrubOpsPerSec)
 	q.buckets[RecoveryRebuild] = newQoSBucket(cfg.RebuildOpsPerSec)
+	q.buckets[RecoveryRebalance] = newQoSBucket(cfg.RebalanceOpsPerSec)
 	q.byteBuckets[RecoveryScrub] = newQoSBucket(cfg.ScrubBytesPerSec)
 	q.byteBuckets[RecoveryRebuild] = newQoSBucket(cfg.RebuildBytesPerSec)
+	q.byteBuckets[RecoveryRebalance] = newQoSBucket(cfg.RebalanceBytesPerSec)
 	if cfg.MaxConcurrency > 0 {
 		q.sem = make(chan struct{}, cfg.MaxConcurrency)
 	}
@@ -144,7 +146,8 @@ func (q *RecoveryQoS) ObserveForeground(latencyMs, diskPercent float64) {
 		q.pauseCount.Add(1)
 		return
 	}
-	if q.paused && diskPercent < q.cfg.DiskPausePercent && latencyMs <= q.cfg.ResumeLatencyMs {
+	diskOK := q.cfg.DiskPausePercent == 0 || diskPercent < q.cfg.DiskPausePercent
+	if q.paused && diskOK && latencyMs <= q.cfg.ResumeLatencyMs {
 		q.paused = false
 	}
 }
