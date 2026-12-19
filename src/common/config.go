@@ -862,6 +862,12 @@ func loadMomofsConfig(section *ini.Section) (ConfigurationMomofs, error) {
 			MinMetadataHintReplaySeconds, MaxMetadataHintReplaySeconds, replay, syscall.EINVAL)
 	}
 	momofsCfg.MetadataHintReplaySeconds = replay
+	momofsCfg.MetadataShardSplitThreshold = section.Key("metadata_shard_split_threshold").MustInt64(0)
+	momofsCfg.MetadataShardSplitMax = section.Key("metadata_shard_split_max").MustInt(0)
+	momofsCfg.MetadataShardSplitDryRun = section.Key("metadata_shard_split_dry_run").MustBool(false)
+	if momofsCfg.MetadataShardSplitThreshold < 0 || momofsCfg.MetadataShardSplitMax < 0 || momofsCfg.MetadataShardSplitMax > 65536 {
+		return ConfigurationMomofs{}, fmt.Errorf("invalid metadata_shard_split_* bounds: %w", syscall.EINVAL)
+	}
 
 	// Backward compat: accept deprecated "consistency" key but log warning
 	if consistency := section.Key("consistency").String(); consistency != "" {
