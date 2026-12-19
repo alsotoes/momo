@@ -47,6 +47,14 @@ type RebuildSource interface {
 	Restore(hash string, content io.Reader) error
 }
 
+// readRedirectSource is the optional load-aware read redirection seam (#1451).
+// Implementations choose a healthy replica peer for hash and report the
+// outcome; reads stay durable because only verified Fetch bytes are served.
+type readRedirectSource interface {
+	RedirectTarget(hash string) (Peer, bool)
+	ReportRedirect(peer Peer, ok bool)
+}
+
 // RebuildConfig configures the background self-heal rebuild loop (R2, #930).
 type RebuildConfig struct {
 	// Interval is how often the loop passes over referenced blobs.
@@ -321,6 +329,9 @@ func (s *CASStore) fetchVerifiedToLocal(hash string) (io.ReadCloser, error) {
 // the blob on mismatch so a later read (or the rebuild loop) restores it from a
 // survivor. Returns ENOENT only when no verified copy exists in the placement.
 func (s *CASStore) openVerifiedBlob(hash string) (io.ReadCloser, error) {
+	if rc, ok := s.redirectedRead(hash); ok {
+		return rc, nil
+	}
 	flagged := s.quarantined(hash)
 	f, err := s.blobs.GetBlob(hash)
 	if err == nil && !flagged {
@@ -352,6 +363,42 @@ func (s *CASStore) openVerifiedBlob(hash string) (io.ReadCloser, error) {
 		return nil, ferr
 	}
 	return restored, nil
+}
+
+// redirectedRead asks the optional redirect seam for a healthy replica and
+// streams the blob directly from it (verified when VerifyOnRead is armed).
+// Any failure falls back to the local/degraded path so a redirect never turns
+// a readable blob into an error (#1451). Exactly one redirect is attempted,
+// bounding hops to one.
+func (s *CASStore) redirectedRead(hash string) (io.ReadCloser, bool) {
+	src := s.rebuildSource
+	if src == nil {
+		return nil, false
+	}
+	rr, ok := src.(readRedirectSource)
+	if !ok {
+		return nil, false
+	}
+	peer, ok := rr.RedirectTarget(hash)
+	if !ok {
+		return nil, false
+	}
+	rc, err := src.Fetch(hash, peer)
+	if err != nil {
+		log.Printf("AUDIT: load redirect fetch of %s from peer %d failed: %v", hash, peer.ID, err)
+		rr.ReportRedirect(peer, false)
+		return nil, false
+	}
+	rr.ReportRedirect(peer, true)
+	if !s.VerifyOnRead {
+		return rc, true
+	}
+	vr := newVerifyingReader(rc, hash)
+	vr.onCorrupt = func() {
+		log.Printf("AUDIT: load redirect read of %s from peer %d failed verification; marking for self-heal", hash, peer.ID)
+		_ = s.quarantineMark(hash)
+	}
+	return &verifyingReadCloser{verifyingReader: vr, underlying: rc}, true
 }
 
 // storeVerified streams src while deriving its SHA-256 and only commits it to

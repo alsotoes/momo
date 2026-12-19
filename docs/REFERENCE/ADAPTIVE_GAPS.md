@@ -43,6 +43,7 @@ Decision rules (from #1403):
 | Gossip/SWIM runtime tunables | `gossip-runtime-tunables-v1` | Atomic snapshot for heartbeat/suspicion/ping timeouts, fanout, indirect ping count; protected `POST /reload-tunables`; `gossip_tunables` health + `momo_gossip_*` gauges; defaults and wire unchanged (#1449). |
 | Phi-accrual failure detection | `phi-failure-detector-v1` | Opt-in `off`/`warn`/`enforce` phi streaming suspicion input with bounded window/threshold, threshold/2 hysteresis, evaluations, and `phi_failure_detector` health + `momo_phi_*` telemetry; default off and wire unchanged (#1459). |
 | Access heat for cold shedding | `access-heat-v1` | `[rebalance] access_heat_enabled` arms a bounded 4096-bucket lock-free access-heat sketch; R11 shed/join ordering prefers cold blobs with oldest-write fallback, decay/clear on shed/GC, and `access_heat` health + `momo_access_heat_*` telemetry (#1442). |
+| Load-aware read redirection + swarm cohesion | `load-redirect-v1` | `[load_redirect]` opt-in policy redirects reads on saturated nodes (or when local in-flight exceeds peer median × `cohesion_ratio`) to an alive, healthy, less-loaded placement replica; fresh reports, alive check, per-peer cooldown, one verified hop, local fallback, `load_redirect` health + `momo_load_redirect_*` telemetry; default off (#1451). |
 
 ---
 

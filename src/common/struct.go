@@ -508,6 +508,8 @@ type Configuration struct {
 	S3 ConfigurationS3
 	// Rebalance is the optional [rebalance] configuration (R11, #1143).
 	Rebalance ConfigurationRebalance
+	// LoadRedirect is the optional [load_redirect] config (#1451).
+	LoadRedirect ConfigurationLoadRedirect
 	// CoordinationFailover holds the proactive coordination handoff settings.
 	CoordinationFailover ConfigurationCoordinationFailover
 	// Coordination holds the distributed-coordination election settings.
@@ -611,6 +613,17 @@ type ConfigurationCoordinationFailover struct {
 	// Cooldown suppresses repeated resignations while the node stays unhealthy,
 	// in seconds.
 	Cooldown int
+}
+
+// ConfigurationLoadRedirect controls opt-in load-aware read redirection (#1451).
+// It is a read-only hint: redirects never change durability or placement.
+type ConfigurationLoadRedirect struct {
+	Enabled                bool
+	LocalDiskSaturated     float64
+	LocalInflightSaturated int
+	CooldownSeconds        int
+	CohesionRatio          float64
+	CohesionMinPeers       int
 }
 
 // ConfigurationRebalance controls the stigmergic, coordinator-free blob

@@ -344,8 +344,12 @@ rule and the cluster converges as a side effect (stigmergy, not scheduling).
 - **Peer load gossip**: every node publishes a fixed 20-byte summary (disk
   percent, in-flight requests, reserved queue depth, timestamp) to the peers that
   receive its heartbeat, and stores the latest report per peer. The channel is
-  bounded and optional (no provider = no traffic); no decision consumes it yet —
-  the redirect contract is tracked in #1261.
+  bounded and optional (no provider = no traffic). R11 consumes it for
+  shed-target ranking, and opt-in load-aware read redirection (#1451) redirects
+  reads on a saturated node to a fresh, alive, healthy placement replica
+  (`[load_redirect]`, default off; one verified hop, local fallback, per-peer
+  cooldown, optional cohesion with the peer median, and `momo_load_redirect_*`
+  telemetry).
 - **Ownership**: re-replication after a leave and failure-domain spread stay with
   the R2 rebuild loop and R1 placement; R11 does not duplicate them.
 

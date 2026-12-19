@@ -15,7 +15,7 @@ artifacts:
     path: openspec/changes/r11-stigmergic-rebalance
   - type: adr
     path: docs/adr/0072-r11-stigmergic-rebalance.md
-related: ["061-cross-node-version-records", "063-gossip-load-without-a-coordinator", "064-failing-over-coordination-in-seconds", "077-failure-domain-migration", "104-cold-data-from-access-heat"]
+related: ["061-cross-node-version-records", "063-gossip-load-without-a-coordinator", "064-failing-over-coordination-in-seconds", "077-failure-domain-migration", "104-cold-data-from-access-heat", "105-load-redirect-one-verified-hop"]
 difficulty: "intermediate"
 pattern: "stigmergy"
 teaches:

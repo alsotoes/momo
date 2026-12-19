@@ -343,10 +343,29 @@ oversized counts or length mismatches with `EBADMSG`; encoders truncate to 8
 entries. Each node stores the latest report per peer and exposes it to the
 rebalance decision (`PeerLoad`), the `/metrics` exporter
 (`momo_peer_disk_used_percent`, `momo_peer_inflight_requests`), the
-gossip-driven shed-target ranking, and the metrics controller's replication-order
+gossip-driven shed-target ranking, opt-in load-aware read redirection (#1451),
+and the metrics controller's replication-order
 aggregation (which merges only per-peer sample deltas since the last snapshot).
 Reports older than the sender's heartbeat are simply replaced; there is no
 reconciliation because the signal is advisory.
+
+### Load-aware read redirection and swarm cohesion (#1451)
+
+When `[load_redirect] enabled=true`, `CASStore.openVerifiedBlob` may stream a
+read from an alive, healthy replica in the blob's CRUSH placement instead of
+the local disk. The policy redirects only when the local node is saturated
+(`local_disk_saturated` / `local_inflight_saturated`) or, with
+`cohesion_ratio > 0` and at least `cohesion_min_peers` fresh peer reports, local
+in-flight is at least `cohesion_ratio` × the peer median. Peer reports must be
+fresh (≤60s) and alive; dead/unknown/saturated/out-of-placement peers are
+rejected. A per-peer cooldown (`cooldown_seconds`) blocks immediate repeats.
+A healthy target does not redirect further, and storage attempts a single hop
+then falls back to the local/degraded read on any Fetch failure, bounded by
+verify-on-read. Redirects are read-only and never change placement or
+durability. Telemetry: `momo_load_redirect_attempts_total`,
+`_successes_total`, `_fallbacks_total`, `_rejections_total`, `_cohesion_total`,
+plus the `/health/detailed` `load_redirect` block. Default `enabled=false`
+preserves existing behavior.
 
 ### Replication-mode clock-skew telemetry
 

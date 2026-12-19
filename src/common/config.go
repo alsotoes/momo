@@ -33,6 +33,8 @@ const (
 	sectionS3 = "s3"
 	// sectionRebalance is the name of the optional [rebalance] section (R11, #1143).
 	sectionRebalance = "rebalance"
+	// sectionLoadRedirect is the optional [load_redirect] section (#1451).
+	sectionLoadRedirect = "load_redirect"
 	// sectionTenants is the name of the [tenants] section in the configuration file (R8, #936).
 	sectionTenants = "tenants"
 	// sectionACL is the prefix of the per-bucket ACL sections, `[acl.<bucket>]`.
@@ -267,6 +269,14 @@ func GetConfig(path string) (Configuration, error) {
 		config.Rebalance = defaultRebalanceConfig()
 	}
 
+	config.LoadRedirect = defaultLoadRedirectConfig()
+	if lrSec, lrErr := cfg.GetSection(sectionLoadRedirect); lrErr == nil {
+		config.LoadRedirect, err = loadLoadRedirectConfig(lrSec)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionLoadRedirect, err)
+		}
+	}
+
 	// Load [momofs] section (optional). consistency=cached is deprecated:
 	// kernel-level consistency makes it redundant, so it is ignored with an
 	// AUDIT log (issue #980).
@@ -371,6 +381,37 @@ const (
 	defaultDomainBudgetSecs  = 10
 	defaultPlacementScanCap  = 64
 )
+
+func defaultLoadRedirectConfig() ConfigurationLoadRedirect {
+	return ConfigurationLoadRedirect{
+		Enabled:                false,
+		LocalDiskSaturated:     95,
+		LocalInflightSaturated: 1000,
+		CooldownSeconds:        5,
+		CohesionRatio:          2.0,
+		CohesionMinPeers:       2,
+	}
+}
+
+func loadLoadRedirectConfig(section *ini.Section) (ConfigurationLoadRedirect, error) {
+	rc := defaultLoadRedirectConfig()
+	rc.Enabled = section.Key("enabled").MustBool(false)
+	rc.LocalDiskSaturated = section.Key("local_disk_saturated").MustFloat64(rc.LocalDiskSaturated)
+	rc.LocalInflightSaturated = section.Key("local_inflight_saturated").MustInt(rc.LocalInflightSaturated)
+	rc.CooldownSeconds = section.Key("cooldown_seconds").MustInt(rc.CooldownSeconds)
+	rc.CohesionRatio = section.Key("cohesion_ratio").MustFloat64(rc.CohesionRatio)
+	rc.CohesionMinPeers = section.Key("cohesion_min_peers").MustInt(rc.CohesionMinPeers)
+	if rc.LocalDiskSaturated <= 0 || rc.LocalDiskSaturated > 100 {
+		return ConfigurationLoadRedirect{}, fmt.Errorf("'local_disk_saturated' must be in (0, 100]: %w", syscall.EINVAL)
+	}
+	if rc.LocalInflightSaturated <= 0 {
+		return ConfigurationLoadRedirect{}, fmt.Errorf("'local_inflight_saturated' must be > 0: %w", syscall.EINVAL)
+	}
+	if rc.CooldownSeconds < 0 || rc.CohesionRatio < 0 || rc.CohesionRatio > 100 || rc.CohesionMinPeers < 1 {
+		return ConfigurationLoadRedirect{}, fmt.Errorf("'cooldown_seconds', 'cohesion_ratio' and 'cohesion_min_peers' out of range: %w", syscall.EINVAL)
+	}
+	return rc, nil
+}
 
 func defaultRebalanceConfig() ConfigurationRebalance {
 	return ConfigurationRebalance{

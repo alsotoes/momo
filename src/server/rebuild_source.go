@@ -40,6 +40,35 @@ type DaemonRebuildSource struct {
 	metrics *MetricsCollector
 	// dialFn overrides peer dialing in tests; nil means dialPeer.
 	dialFn func(peerID int) (transport.Communicator, error)
+	// redirectPolicy decides load-aware read redirection (#1451); nil disables.
+	redirectPolicy readRedirectPolicy
+}
+
+// readRedirectPolicy decides whether a read should be served from a peer and
+// accounts redirect outcomes (#1451).
+type readRedirectPolicy interface {
+	RedirectTarget(hash string) (storage.Peer, bool)
+	ReportRedirect(peer storage.Peer, ok bool)
+}
+
+// SetRedirectPolicy arms load-aware read redirection on the rebuild source.
+func (d *DaemonRebuildSource) SetRedirectPolicy(p readRedirectPolicy) {
+	d.redirectPolicy = p
+}
+
+// RedirectTarget implements storage's optional read-redirect seam.
+func (d *DaemonRebuildSource) RedirectTarget(hash string) (storage.Peer, bool) {
+	if d == nil || d.redirectPolicy == nil {
+		return storage.Peer{}, false
+	}
+	return d.redirectPolicy.RedirectTarget(hash)
+}
+
+// ReportRedirect implements storage's optional read-redirect seam.
+func (d *DaemonRebuildSource) ReportRedirect(peer storage.Peer, ok bool) {
+	if d != nil && d.redirectPolicy != nil {
+		d.redirectPolicy.ReportRedirect(peer, ok)
+	}
 }
 
 // SetMetrics attaches the collector that receives rebalance counters.
