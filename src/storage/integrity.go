@@ -185,12 +185,12 @@ func (s *CASStore) scrubAll(hashes []string) ([]string, error) {
 
 func (s *CASStore) scrubWithQoS(hash string) (bool, bool, error) {
 	if q := s.recoveryQoS.Load(); q != nil {
-		if err := q.Wait(context.Background(), RecoveryScrub, 1, 1); err != nil {
-			return false, false, err
+		if err := q.WaitDone(context.Background(), s.closeCh, RecoveryScrub, 1, 1); err != nil {
+			return true, false, nil // store closing
 		}
-		release, err := q.Acquire(context.Background())
+		release, err := q.AcquireDone(context.Background(), s.closeCh)
 		if err != nil {
-			return false, false, err
+			return true, false, nil
 		}
 		defer release()
 	}

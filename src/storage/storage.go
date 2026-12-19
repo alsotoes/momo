@@ -286,6 +286,10 @@ type CASStore struct {
 	// Shared background I/O scheduler (#1439). Nil until EnableRecoveryQoS.
 	recoveryQoS atomic.Pointer[RecoveryQoS]
 
+	// Store lifetime channel closed at the start of Close (#1512), so QoS
+	// waits/acquires in scrub/rebuild cannot block shutdown while paused.
+	closeCh chan struct{}
+
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
 	metaCache    map[string]*cachedMeta
@@ -372,6 +376,7 @@ func newCASStore(dataDir string, blobs BlobStore, opts ...func(*CASStore)) (*CAS
 		gcDone:       make(chan struct{}),
 		scrubDone:    make(chan struct{}),
 		rebuildDone:  make(chan struct{}),
+		closeCh:      make(chan struct{}),
 		VerifyOnRead: true,
 		verifier:     everyReadVerifier{},
 		metaCache:    make(map[string]*cachedMeta),
@@ -388,6 +393,9 @@ func newCASStore(dataDir string, blobs BlobStore, opts ...func(*CASStore)) (*CAS
 // goroutines to finish. It is idempotent: repeated calls are safe.
 func (s *CASStore) Close() error {
 	s.closeOnce.Do(func() {
+		if s.closeCh != nil {
+			close(s.closeCh)
+		}
 		if s.gcDone != nil {
 			close(s.gcDone)
 			s.gcWG.Wait()
