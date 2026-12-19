@@ -118,5 +118,6 @@ func (s *CASStore) DropBlob(hash string) (err error) {
 	defer common.RecoverErr("CASStore.DropBlob", &err)
 	s.RecordHeatEviction(hash)
 	s.ClearAccessHeat(hash)
+	s.removeReadCache(hash)
 	return s.blobs.DeleteBlob(hash)
 }

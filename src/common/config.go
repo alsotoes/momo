@@ -35,6 +35,10 @@ const (
 	sectionRebalance = "rebalance"
 	// sectionLoadRedirect is the optional [load_redirect] section (#1451).
 	sectionLoadRedirect = "load_redirect"
+	// sectionCache is the optional [cache] server read-cache section (#1466).
+	sectionCache = "cache"
+	// sectionClientCache is the optional [client_cache] section (#1466).
+	sectionClientCache = "client_cache"
 	// sectionTenants is the name of the [tenants] section in the configuration file (R8, #936).
 	sectionTenants = "tenants"
 	// sectionACL is the prefix of the per-bucket ACL sections, `[acl.<bucket>]`.
@@ -276,6 +280,20 @@ func GetConfig(path string) (Configuration, error) {
 			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionLoadRedirect, err)
 		}
 	}
+	config.Cache = defaultCacheConfig()
+	if cacheSec, cacheErr := cfg.GetSection(sectionCache); cacheErr == nil {
+		config.Cache, err = loadCacheConfig(cacheSec)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionCache, err)
+		}
+	}
+	config.ClientCache = defaultClientCacheConfig()
+	if ccSec, ccErr := cfg.GetSection(sectionClientCache); ccErr == nil {
+		config.ClientCache, err = loadClientCacheConfig(ccSec)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionClientCache, err)
+		}
+	}
 
 	// Load [momofs] section (optional). consistency=cached is deprecated:
 	// kernel-level consistency makes it redundant, so it is ignored with an
@@ -381,6 +399,43 @@ const (
 	defaultDomainBudgetSecs  = 10
 	defaultPlacementScanCap  = 64
 )
+
+func defaultCacheConfig() ConfigurationCache {
+	return ConfigurationCache{Enabled: false, MaxBytes: 8 << 20, TTLSeconds: 60}
+}
+
+func loadCacheConfig(section *ini.Section) (ConfigurationCache, error) {
+	rc := defaultCacheConfig()
+	rc.Enabled = section.Key("enabled").MustBool(false)
+	rc.MaxBytes = int64(section.Key("max_bytes").MustInt(int(rc.MaxBytes)))
+	rc.TTLSeconds = section.Key("ttl_seconds").MustInt(rc.TTLSeconds)
+	if rc.MaxBytes <= 0 {
+		return ConfigurationCache{}, fmt.Errorf("'max_bytes' must be > 0: %w", syscall.EINVAL)
+	}
+	if rc.TTLSeconds < 1 {
+		return ConfigurationCache{}, fmt.Errorf("'ttl_seconds' must be >= 1: %w", syscall.EINVAL)
+	}
+	return rc, nil
+}
+
+func defaultClientCacheConfig() ConfigurationClientCache {
+	return ConfigurationClientCache{Enabled: false, Dir: "", MaxBytes: 8 << 20, TTLSeconds: 86400}
+}
+
+func loadClientCacheConfig(section *ini.Section) (ConfigurationClientCache, error) {
+	rc := defaultClientCacheConfig()
+	rc.Enabled = section.Key("enabled").MustBool(false)
+	rc.Dir = strings.TrimSpace(section.Key("dir").String())
+	rc.MaxBytes = int64(section.Key("max_bytes").MustInt(int(rc.MaxBytes)))
+	rc.TTLSeconds = section.Key("ttl_seconds").MustInt(rc.TTLSeconds)
+	if rc.MaxBytes <= 0 {
+		return ConfigurationClientCache{}, fmt.Errorf("'max_bytes' must be > 0: %w", syscall.EINVAL)
+	}
+	if rc.TTLSeconds < 1 {
+		return ConfigurationClientCache{}, fmt.Errorf("'ttl_seconds' must be >= 1: %w", syscall.EINVAL)
+	}
+	return rc, nil
+}
 
 func defaultLoadRedirectConfig() ConfigurationLoadRedirect {
 	return ConfigurationLoadRedirect{

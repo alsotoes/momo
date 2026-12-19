@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ type Peer struct {
 	lastSeen atomic.Int64
 	rtt      atomic.Int64             // EWMA round-trip time in nanoseconds (0 = unknown)
 	load     atomic.Pointer[PeerLoad] // last load report, nil until received
+	cache    atomic.Pointer[[]string] // last cache advertisement, nil until received
 	conn     net.Conn
 	mu       sync.Mutex
 	writeMu  sync.Mutex
@@ -135,6 +137,8 @@ const (
 	// failure-domain replica detection. No payload bytes transfer.
 	MsgHasBlob         MessageType = 27
 	MsgHasBlobResponse MessageType = 28
+	// #1466: bounded cooperative cache advertisement (max 8 hashes).
+	MsgCache MessageType = 29
 )
 
 // RPC is a remote procedure call exchanged between peers.
@@ -514,6 +518,66 @@ func DecodeLoadPayload(data []byte) (*PeerLoad, error) {
 
 // SetLoad stores the latest load report for the peer.
 func (p *Peer) SetLoad(l PeerLoad) { p.load.Store(&l) }
+
+// SetCache stores a bounded copy of the peer's advertised cached hashes.
+func (p *Peer) SetCache(hashes []string) {
+	cp := make([]string, len(hashes))
+	copy(cp, hashes)
+	p.cache.Store(&cp)
+}
+
+// CachedHashes returns the peer's last advertised cached hashes.
+func (p *Peer) CachedHashes() []string {
+	c := p.cache.Load()
+	if c == nil {
+		return nil
+	}
+	return *c
+}
+
+// CacheAdvertisementMaxHashes bounds a single cache advertisement (#1466).
+const CacheAdvertisementMaxHashes = 8
+
+// EncodeCacheAdvertisement encodes up to 8 fixed-width 64-byte hash ids.
+// Payload: [1 byte count][count * 64 bytes ASCII hash].
+func EncodeCacheAdvertisement(hashes []string) []byte {
+	if len(hashes) > CacheAdvertisementMaxHashes {
+		hashes = hashes[:CacheAdvertisementMaxHashes]
+	}
+	out := make([]byte, 1+len(hashes)*64)
+	out[0] = byte(len(hashes))
+	for i, h := range hashes {
+		copy(out[1+i*64:1+(i+1)*64], h)
+	}
+	return out
+}
+
+// DecodeCacheAdvertisement parses a bounded MsgCache payload, rejecting
+// malformed counts, wrong lengths, non-hex/non-ASCII hash ids, or oversized input.
+func DecodeCacheAdvertisement(data []byte) ([]string, error) {
+	if len(data) < 1 {
+		return nil, fmt.Errorf("cache advertisement too short: %w", syscall.EBADMSG)
+	}
+	count := int(data[0])
+	if count > CacheAdvertisementMaxHashes || len(data) != 1+count*64 {
+		return nil, fmt.Errorf("cache advertisement length mismatch: %w", syscall.EBADMSG)
+	}
+	out := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		raw := data[1+i*64 : 1+(i+1)*64]
+		trimmed := bytes.TrimRight(raw, "\x00")
+		if len(trimmed) == 0 || len(trimmed) > 64 {
+			return nil, fmt.Errorf("cache advertisement invalid hash: %w", syscall.EBADMSG)
+		}
+		for _, b := range trimmed {
+			if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
+				return nil, fmt.Errorf("cache advertisement non-hex hash: %w", syscall.EBADMSG)
+			}
+		}
+		out = append(out, string(trimmed))
+	}
+	return out, nil
+}
 
 // Load returns the last load report a peer published, or false if none yet.
 func (p *Peer) Load() (PeerLoad, bool) {

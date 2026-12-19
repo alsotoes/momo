@@ -548,3 +548,15 @@ The `src/storage` package implements reference-counted garbage collection for co
 gc_interval = 300          # seconds (5 minutes)
 tombstone_retention = 86400 # seconds (24 hours)
 ```
+
+### Cooperative cache advertisement (`MsgCache`)
+
+Nodes with the opt-in `[cache]` server read cache enabled advertise up to eight
+cached 64-hex blob hashes in a bounded `MsgCache` RPC (type 29, payload
+`[1B count][count × 64 bytes ASCII hex]`, max 520 bytes; malformed counts,
+lengths, or non-hex ids are rejected with `EBADMSG`). The advertisement rides
+the existing gossip load cadence and replaces the peer's previous advertisement.
+Load-redirect candidate selection prefers a healthy placement peer that
+advertises the requested hash while keeping alive, fresh-load, saturation,
+cooldown, and one-hop constraints unchanged. Cache advertisements are a
+selection hint only and never count as replicas or affect durability/placement.

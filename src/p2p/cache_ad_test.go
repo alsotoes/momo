@@ -1,0 +1,45 @@
+package p2p
+
+import (
+	"errors"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestCacheAdvertisementRoundTripAndBounds(t *testing.T) {
+	h1 := strings.Repeat("a", 64)
+	h2 := strings.Repeat("b", 64)
+	data := EncodeCacheAdvertisement([]string{h1, h2})
+	got, err := DecodeCacheAdvertisement(data)
+	if err != nil || len(got) != 2 || got[0] != h1 || got[1] != h2 {
+		t.Fatalf("roundtrip got %v err %v", got, err)
+	}
+	// Max 8 hashes: extra entries are truncated by encoder.
+	many := make([]string, 20)
+	for i := range many {
+		many[i] = strings.Repeat("0123456789abcdef"[i%16:i%16+1], 64)
+	}
+	if got, err := DecodeCacheAdvertisement(EncodeCacheAdvertisement(many)); err != nil || len(got) != CacheAdvertisementMaxHashes {
+		t.Fatalf("max count = %d err %v", len(got), err)
+	}
+	bad := [][]byte{
+		nil,
+		{1},
+		{9, 'a'},
+		append([]byte{1}, []byte(strings.Repeat("z", 64))...),
+		append([]byte{1}, []byte(strings.Repeat("a", 63))...),
+	}
+	for _, b := range bad {
+		if _, err := DecodeCacheAdvertisement(b); err == nil || !errors.Is(err, syscall.EBADMSG) {
+			t.Errorf("bad payload len=%d: err=%v want EBADMSG", len(b), err)
+		}
+	}
+	// Peer cache accessor copies safely.
+	p := NewPeer(1, "127.0.0.1:0")
+	p.SetCache([]string{h1})
+	got = p.CachedHashes()
+	if len(got) != 1 || got[0] != h1 {
+		t.Fatalf("peer cache = %v", got)
+	}
+}

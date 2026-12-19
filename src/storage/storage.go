@@ -276,6 +276,9 @@ type CASStore struct {
 	// the read path pays one nil pointer load when disabled.
 	heat atomic.Pointer[accessHeatTable]
 
+	// Bounded read cache (#1466). Nil until EnableReadCache arms it.
+	readCache atomic.Pointer[readCache]
+
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
 	metaCache    map[string]*cachedMeta

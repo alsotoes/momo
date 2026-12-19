@@ -64,6 +64,11 @@ type accessHeatStatsProvider interface {
 	AccessHeatStats() storage.AccessHeatStats
 }
 
+// readCacheStatsProvider is the optional bounded read-cache source (#1466).
+type readCacheStatsProvider interface {
+	ReadCacheStats() storage.ReadCacheStats
+}
+
 // clusterStatsProvider is the optional scrape-time P2P/cluster gauge source
 // (R5 phase 3, #933). Implemented by the p2p transport/lease/scatter wiring.
 type clusterStatsProvider interface {
@@ -180,6 +185,19 @@ type AccessHeatHealth struct {
 	TotalObservations uint64 `json:"total_observations"`
 	EvictionsHot      uint64 `json:"evictions_hot"`
 	EvictionsFallback uint64 `json:"evictions_fallback"`
+}
+
+// ReadCacheHealth is the /health/detailed server read-cache block (#1466).
+type ReadCacheHealth struct {
+	Enabled     bool   `json:"enabled"`
+	Entries     int    `json:"entries"`
+	Bytes       int64  `json:"bytes"`
+	MaxBytes    int64  `json:"max_bytes"`
+	TTLSeconds  int    `json:"ttl_seconds"`
+	Hits        uint64 `json:"hits"`
+	Misses      uint64 `json:"misses"`
+	Evictions   uint64 `json:"evictions"`
+	Expirations uint64 `json:"expirations"`
 }
 
 // LoadRedirectHealth is the /health/detailed load-redirect block (#1451).
@@ -629,6 +647,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeGossipTunablesMetrics(w)
 	m.writePhiMetrics(w)
 	m.writeAccessHeatMetrics(w)
+	m.writeReadCacheMetrics(w)
 	m.writeLoadRedirectMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
@@ -826,6 +845,29 @@ func (m *MetricsCollector) writeLoadRedirectMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_cohesion_total Read redirects triggered by swarm cohesion.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_cohesion_total counter\n")
 	_, _ = fmt.Fprintf(w, "momo_load_redirect_cohesion_total %d\n", st.Cohesion)
+}
+
+// writeReadCacheMetrics emits #1466 bounded read-cache telemetry.
+func (m *MetricsCollector) writeReadCacheMetrics(w io.Writer) {
+	st := storage.ReadCacheStats{}
+	if p, ok := m.storageOverride.(readCacheStatsProvider); ok && p != nil {
+		st = p.ReadCacheStats()
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_read_cache_hits_total Verified read-cache hits.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_read_cache_hits_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_read_cache_hits_total %d\n", st.Hits)
+	_, _ = fmt.Fprintf(w, "# HELP momo_read_cache_misses_total Read-cache misses.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_read_cache_misses_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_read_cache_misses_total %d\n", st.Misses)
+	_, _ = fmt.Fprintf(w, "# HELP momo_read_cache_evictions_total Read-cache evictions.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_read_cache_evictions_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_read_cache_evictions_total %d\n", st.Evictions)
+	_, _ = fmt.Fprintf(w, "# HELP momo_read_cache_entries Cached blobs.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_read_cache_entries gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_read_cache_entries %d\n", st.Entries)
+	_, _ = fmt.Fprintf(w, "# HELP momo_read_cache_bytes Cached bytes.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_read_cache_bytes gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_read_cache_bytes %d\n", st.Bytes)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -1081,6 +1123,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		AccessHeat *AccessHeatHealth `json:"access_heat,omitempty"`
 		// LoadRedirect is omitted when load redirection is not configured (#1451).
 		LoadRedirect *LoadRedirectHealth `json:"load_redirect,omitempty"`
+		// ReadCache is omitted when the read cache is not armed (#1466).
+		ReadCache *ReadCacheHealth `json:"read_cache,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -1183,6 +1227,18 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var readCache *ReadCacheHealth
+	if rp, ok := m.storageOverride.(readCacheStatsProvider); ok && rp != nil {
+		st := rp.ReadCacheStats()
+		if st.Enabled {
+			readCache = &ReadCacheHealth{
+				Enabled: true, Entries: st.Entries, Bytes: st.Bytes, MaxBytes: st.MaxBytes,
+				TTLSeconds: st.TTLSeconds, Hits: st.Hits, Misses: st.Misses,
+				Evictions: st.Evictions, Expirations: st.Expirations,
+			}
+		}
+	}
+
 	var loadRedirect *LoadRedirectHealth
 	if m.loadRedirectStatus != nil {
 		st := m.loadRedirectStatus()
@@ -1248,6 +1304,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		PhiFailureDetector:      phiHealth,
 		AccessHeat:              accessHeat,
 		LoadRedirect:            loadRedirect,
+		ReadCache:               readCache,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

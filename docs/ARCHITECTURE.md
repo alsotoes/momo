@@ -874,3 +874,26 @@ Momo servers listen on the exact same port (e.g., `4440`) and accept standard TC
 - **Momo Peer Nodes (Inter-Node Replication):** Momo acts as a highly synchronized, transactional replication engine. It detects custom handshake headers (`X-Momo-Requested-Mode`, `X-Momo-Timestamp`) inside `PUT` writes, executes our multi-stage replication framing (deduplication check, metadata verification, cluster-wide payload streaming), and transmits replication acknowledgements (`ACK` packets).
 
 This dual-dimensional polymorphism permits Momo to simultaneously serve cloud-native clients and peer replication rings over a single port, delivering top-tier performance (**⚡ Bolt**) and robust security (**🛡️ Sentinel**) dynamically.
+
+### 4c-bis. Cooperative Read Cache and Persistent Client Cache (#1466)
+
+The optional `[cache]` section arms a bounded in-memory blob read cache inside
+`CASStore` (default off; `max_bytes=8MiB`, `ttl_seconds=60`). Hits serve
+hash-verified bytes before local/redirect reads; population happens only on a
+clean full read whose bytes re-derive the content hash, with deterministic LRU
+eviction, TTL expiry, and removal on quarantine/drop. It is a read hint only:
+never in metadata, placement, scrub, GC, rebuild, or replication accounting.
+When enabled, gossip advertises at most eight cached 64-hex hashes in a bounded
+`MsgCache` (type 29, 1+8×64 bytes max); load-redirect candidate selection
+prefers an advertised healthy placement peer under the same alive/fresh/
+less-loaded/cooldown/one-hop rules. Server telemetry: `momo_read_cache_*` plus
+an optional `/health/detailed` `read_cache` block.
+
+The optional `[client_cache]` section adds a per-tenant persistent local cache
+in `client.Download` (default off; `max_bytes=8MiB`, `ttl_seconds=86400`;
+`dir` defaults to the user cache directory). Entries store raw wire payloads
+keyed by tenant + wire name + content hash, are written atomically, verified
+against the content hash on read/write, expire by mtime, and evict oldest
+entries within the byte budget. Corrupt/stale entries are removed and fall back
+to the server; OPRF mode disables the client cache. Cache hits never bypass
+server auth/ACL because misses always run the normal server handshake.
