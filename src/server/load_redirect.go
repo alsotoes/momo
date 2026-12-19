@@ -34,14 +34,26 @@ type loadRedirectPolicy struct {
 	now        func() time.Time
 }
 
-func newLoadRedirectPolicy(cfg common.ConfigurationLoadRedirect, self int, cmap *common.ClusterMap, rf int, localLoad func() p2p.PeerLoad, peerLoad func(int32) (p2p.PeerLoad, bool), peerAlive func(int32) bool, metrics *MetricsCollector, nodes int) *loadRedirectPolicy {
+type loadRedirectDeps struct {
+	self      int
+	cmap      *common.ClusterMap
+	rf        int
+	localLoad func() p2p.PeerLoad
+	peerLoad  func(int32) (p2p.PeerLoad, bool)
+	peerAlive func(int32) bool
+	metrics   *MetricsCollector
+	nodes     int
+}
+
+func newLoadRedirectPolicy(cfg common.ConfigurationLoadRedirect, d loadRedirectDeps) *loadRedirectPolicy {
+	nodes := d.nodes
 	if nodes < 1 {
 		nodes = 1
 	}
 	return &loadRedirectPolicy{
-		cfg: cfg, self: self, cmap: cmap, rf: rf,
-		localLoad: localLoad, peerLoad: peerLoad, peerAlive: peerAlive,
-		metrics: metrics, cooldownAt: make([]time.Time, nodes), now: time.Now,
+		cfg: cfg, self: d.self, cmap: d.cmap, rf: d.rf,
+		localLoad: d.localLoad, peerLoad: d.peerLoad, peerAlive: d.peerAlive,
+		metrics: d.metrics, cooldownAt: make([]time.Time, nodes), now: time.Now,
 	}
 }
 

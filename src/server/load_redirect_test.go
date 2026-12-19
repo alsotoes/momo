@@ -31,11 +31,13 @@ func newRedirectTestPolicy(local p2p.PeerLoad, peers map[int32]p2p.PeerLoad, ali
 		CohesionRatio:          2.0,
 		CohesionMinPeers:       2,
 	}
-	p := newLoadRedirectPolicy(cfg, 0, redirectTestCmap(), 2,
-		func() p2p.PeerLoad { return local },
-		func(id int32) (p2p.PeerLoad, bool) { l, ok := peers[id]; return l, ok },
-		func(id int32) bool { v, ok := alive[id]; return !ok || v },
-		mc, 3)
+	p := newLoadRedirectPolicy(cfg, loadRedirectDeps{
+		self: 0, cmap: redirectTestCmap(), rf: 2,
+		localLoad: func() p2p.PeerLoad { return local },
+		peerLoad:  func(id int32) (p2p.PeerLoad, bool) { l, ok := peers[id]; return l, ok },
+		peerAlive: func(id int32) bool { v, ok := alive[id]; return !ok || v },
+		metrics:   mc, nodes: 3,
+	})
 	p.now = func() time.Time { return now }
 	return p, mc, now
 }
@@ -134,10 +136,12 @@ func TestLoadRedirectNoPlacementPeerRejected(t *testing.T) {
 	mc := NewMetricsCollector()
 	cfg := common.ConfigurationLoadRedirect{Enabled: true, LocalDiskSaturated: 95, LocalInflightSaturated: 10, CooldownSeconds: 5, CohesionRatio: 2, CohesionMinPeers: 2}
 	cmap := &common.ClusterMap{Nodes: []*common.Node{{ID: 0, Weight: 1}}}
-	policy := newLoadRedirectPolicy(cfg, 0, cmap, 1,
-		func() p2p.PeerLoad { return loadAt(99, 100, now) },
-		func(int32) (p2p.PeerLoad, bool) { return p2p.PeerLoad{}, false },
-		nil, mc, 1)
+	policy := newLoadRedirectPolicy(cfg, loadRedirectDeps{
+		self: 0, cmap: cmap, rf: 1,
+		localLoad: func() p2p.PeerLoad { return loadAt(99, 100, now) },
+		peerLoad:  func(int32) (p2p.PeerLoad, bool) { return p2p.PeerLoad{}, false },
+		metrics:   mc, nodes: 1,
+	})
 	if _, ok := policy.RedirectTarget("hash"); ok {
 		t.Fatal("single-node placement must reject")
 	}

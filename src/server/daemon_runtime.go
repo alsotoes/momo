@@ -322,8 +322,11 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 		}
 	}
 	if rt.cfg.LoadRedirect.Enabled && rt.rebuildSrc != nil && rt.gossip != nil && loadSampler != nil {
-		policy := newLoadRedirectPolicy(rt.cfg.LoadRedirect, rt.serverId, rt.cmap, rt.cfg.Global.ReplicationFactor,
-			loadSampler, rt.gossip.PeerLoad, rt.gossip.PeerAlive, rt.metrics, len(rt.daemons))
+		policy := newLoadRedirectPolicy(rt.cfg.LoadRedirect, loadRedirectDeps{
+			self: rt.serverId, cmap: rt.cmap, rf: rt.cfg.Global.ReplicationFactor,
+			localLoad: loadSampler, peerLoad: rt.gossip.PeerLoad, peerAlive: rt.gossip.PeerAlive,
+			metrics: rt.metrics, nodes: len(rt.daemons),
+		})
 		rt.rebuildSrc.SetRedirectPolicy(policy)
 		rt.metrics.SetLoadRedirectStatus(policy.Status)
 	}
