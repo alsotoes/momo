@@ -13,7 +13,7 @@ categories:
   - storage
 summary: "R11 shedding treated oldest write time as coldness, so an old but frequently read blob looked colder than a new unread one. An opt-in bounded 4096-bucket access-heat sketch records reads lock-free and orders shedding/join migration cold-first with oldest-write fallback, default-off and durability-neutral."
 artifacts: [{type: spec, path: openspec/changes/access-heat-v1}, {type: adr, path: docs/adr/0070-access-heat-v1.md}, {type: issue, id: "1442"}]
-related: ["062-stigmergic-disk-shedding", "026-metrics-observability", "105-load-redirect-one-verified-hop"]
+related: ["062-stigmergic-disk-shedding", "026-metrics-observability", "105-load-redirect-one-verified-hop", "106-cooperative-cache-hint-not-replica"]
 difficulty: "intermediate"
 pattern: "bounded-access-sketch"
 teaches:

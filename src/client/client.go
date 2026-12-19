@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -559,6 +560,19 @@ func Download(cfg common.Configuration, encryptedName string, contentHash string
 		return fmt.Errorf("server ID %d out of range: %w", serverId, syscall.EINVAL)
 	}
 
+	// Persistent client cache (#1466): a validated hit is decrypted into a
+	// bounded buffer first so a corrupt/old-key entry never emits partial bytes.
+	if data, ok := clientCacheLookup(cfg, encryptedName, contentHash); ok {
+		var out bytes.Buffer
+		if derr := decryptAndStreamPayload(cfg, bytes.NewReader(data), int64(len(data)), contentHash, serverId, &out); derr == nil {
+			if _, werr := dst.Write(out.Bytes()); werr != nil {
+				return fmt.Errorf("write cached content: %w", werr)
+			}
+			return nil
+		}
+		clientCacheRemove(cfg, encryptedName, contentHash)
+	}
+
 	factory := transport.NewProtocolFactory(cfg)
 	comm, err := factory.Dial(daemons[serverId].Host)
 	if err != nil {
@@ -611,8 +625,20 @@ func Download(cfg common.Configuration, encryptedName string, contentHash string
 	}
 
 	// ⚡ Bolt: Stream content directly from network to decryptor to output.
-	// No intermediate buffer allocation — peak memory is chunk-sized.
-	return decryptAndStreamPayload(cfg, comm, size, contentHash, serverId, dst)
+	// Cache capture is bounded by max_bytes and only armed when the size fits.
+	reader := io.Reader(comm)
+	var cacheBuf *bytes.Buffer
+	if clientCacheEligible(cfg, contentHash) && size > 0 && size <= cfg.ClientCache.MaxBytes {
+		cacheBuf = &bytes.Buffer{}
+		reader = io.TeeReader(comm, cacheBuf)
+	}
+	if err := decryptAndStreamPayload(cfg, reader, size, contentHash, serverId, dst); err != nil {
+		return err
+	}
+	if cacheBuf != nil && int64(cacheBuf.Len()) == size {
+		clientCacheStore(cfg, encryptedName, contentHash, cacheBuf.Bytes())
+	}
+	return nil
 }
 
 func createContentCipher(cfg common.Configuration, contentHash string, serverId int) (*momocrypto.Cipher, error) {

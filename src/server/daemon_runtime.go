@@ -114,6 +114,11 @@ func (rt *daemonRuntime) openStorage(ctx context.Context) error {
 		return fmt.Errorf("failed to initialize storage: %w", err)
 	}
 	rt.store = store
+	if rt.cfg.Cache.Enabled {
+		if cs, ok := store.(*storage.CASStore); ok {
+			cs.EnableReadCache(rt.cfg.Cache.MaxBytes, time.Duration(rt.cfg.Cache.TTLSeconds)*time.Second)
+		}
+	}
 
 	rt.startRebalance(ctx, store)
 	return rt.seedTenancy(store)
@@ -321,11 +326,17 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 			rt.metrics.SetPhiStatus(rt.gossip.PhiStatus)
 		}
 	}
+	if rt.cfg.Cache.Enabled {
+		if cp, ok := rt.store.(interface{ ReadCacheHashes(int) []string }); ok && rt.gossip != nil {
+			rt.gossip.SetCacheProvider(func() []string { return cp.ReadCacheHashes(p2p.CacheAdvertisementMaxHashes) })
+		}
+	}
 	if rt.cfg.LoadRedirect.Enabled && rt.rebuildSrc != nil && rt.gossip != nil && loadSampler != nil {
 		policy := newLoadRedirectPolicy(rt.cfg.LoadRedirect, loadRedirectDeps{
 			self: rt.serverId, cmap: rt.cmap, rf: rt.cfg.Global.ReplicationFactor,
 			localLoad: loadSampler, peerLoad: rt.gossip.PeerLoad, peerAlive: rt.gossip.PeerAlive,
-			metrics: rt.metrics, nodes: len(rt.daemons),
+			peerCache: rt.gossip.PeerCache,
+			metrics:   rt.metrics, nodes: len(rt.daemons),
 		})
 		rt.rebuildSrc.SetRedirectPolicy(policy)
 		rt.metrics.SetLoadRedirectStatus(policy.Status)

@@ -131,6 +131,34 @@ func TestLoadRedirectCohesionAlignsWithPeerMedian(t *testing.T) {
 	}
 }
 
+func TestLoadRedirectPrefersAdvertisedCachePeer(t *testing.T) {
+	now := time.Now()
+	mc := NewMetricsCollector()
+	cfg := common.ConfigurationLoadRedirect{Enabled: true, LocalDiskSaturated: 95, LocalInflightSaturated: 10, CooldownSeconds: 5, CohesionRatio: 2, CohesionMinPeers: 2}
+	policy := newLoadRedirectPolicy(cfg, loadRedirectDeps{
+		self: 0, cmap: redirectTestCmap(), rf: 3,
+		localLoad: func() p2p.PeerLoad { return loadAt(99, 100, now) },
+		peerLoad: func(id int32) (p2p.PeerLoad, bool) {
+			if id == 1 {
+				return loadAt(10, 1, now), true
+			}
+			return loadAt(10, 5, now), true
+		},
+		peerAlive: func(int32) bool { return true },
+		peerCache: func(id int32) []string {
+			if id == 2 {
+				return []string{"hash"}
+			}
+			return nil
+		},
+		metrics: mc, nodes: 3,
+	})
+	peer, ok := policy.RedirectTarget("hash")
+	if !ok || peer.ID != 2 {
+		t.Fatalf("expected cached advertiser peer 2, got %+v ok=%v", peer, ok)
+	}
+}
+
 func TestLoadRedirectNoPlacementPeerRejected(t *testing.T) {
 	now := time.Now()
 	mc := NewMetricsCollector()

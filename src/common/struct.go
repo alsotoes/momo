@@ -510,6 +510,10 @@ type Configuration struct {
 	Rebalance ConfigurationRebalance
 	// LoadRedirect is the optional [load_redirect] config (#1451).
 	LoadRedirect ConfigurationLoadRedirect
+	// Cache is the optional [cache] server read-cache config (#1466).
+	Cache ConfigurationCache
+	// ClientCache is the optional [client_cache] persistent client cache (#1466).
+	ClientCache ConfigurationClientCache
 	// CoordinationFailover holds the proactive coordination handoff settings.
 	CoordinationFailover ConfigurationCoordinationFailover
 	// Coordination holds the distributed-coordination election settings.
@@ -613,6 +617,21 @@ type ConfigurationCoordinationFailover struct {
 	// Cooldown suppresses repeated resignations while the node stays unhealthy,
 	// in seconds.
 	Cooldown int
+}
+
+// ConfigurationCache controls the opt-in bounded server read cache (#1466).
+type ConfigurationCache struct {
+	Enabled    bool
+	MaxBytes   int64
+	TTLSeconds int
+}
+
+// ConfigurationClientCache controls the opt-in persistent client cache (#1466).
+type ConfigurationClientCache struct {
+	Enabled    bool
+	Dir        string
+	MaxBytes   int64
+	TTLSeconds int
 }
 
 // ConfigurationLoadRedirect controls opt-in load-aware read redirection (#1451).

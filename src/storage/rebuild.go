@@ -329,8 +329,11 @@ func (s *CASStore) fetchVerifiedToLocal(hash string) (io.ReadCloser, error) {
 // the blob on mismatch so a later read (or the rebuild loop) restores it from a
 // survivor. Returns ENOENT only when no verified copy exists in the placement.
 func (s *CASStore) openVerifiedBlob(hash string) (io.ReadCloser, error) {
-	if rc, ok := s.redirectedRead(hash); ok {
+	if rc, ok := s.cachedRead(hash); ok {
 		return rc, nil
+	}
+	if rc, ok := s.redirectedRead(hash); ok {
+		return s.wrapReadCacheStream(hash, rc), nil
 	}
 	flagged := s.quarantined(hash)
 	f, err := s.blobs.GetBlob(hash)
@@ -344,11 +347,11 @@ func (s *CASStore) openVerifiedBlob(hash string) (io.ReadCloser, error) {
 					log.Printf("AUDIT: STORAGE degraded read: blob %s failed verification; mark-and-hold for self-heal", hash)
 					_ = s.quarantineMark(hash)
 				}
-				return &verifyingReadCloser{verifyingReader: vr, underlying: f}, nil
+				return s.wrapReadCacheStream(hash, &verifyingReadCloser{verifyingReader: vr, underlying: f}), nil
 			}
-			return s.verifier.Verify(f, hash), nil
+			return s.wrapReadCacheStream(hash, s.verifier.Verify(f, hash)), nil
 		}
-		return f, nil
+		return s.wrapReadCacheStream(hash, f), nil
 	}
 	if err != nil && err != syscall.ENOENT && !os.IsNotExist(err) {
 		return nil, err
@@ -450,6 +453,7 @@ func (s *CASStore) storeVerified(hash string, src io.Reader) (ok bool) {
 // survivor before final teardown. This is an option; the scrub's hard-delete
 // quarantine (#924) remains the default when no verified survivor exists.
 func (s *CASStore) quarantineMark(hash string) error {
+	s.removeReadCache(hash)
 	return s.db.Update(func(tx *bbolt.Tx) error {
 		return tx.Bucket(bucketQuarantine).Put([]byte(hash), []byte{1})
 	})

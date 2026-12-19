@@ -13,7 +13,7 @@ categories:
   - p2p
 summary: "Gossip already published peer load, but reads never consumed it. An opt-in bounded policy redirects reads on a saturated node (or a node far above its neighbour median) to a healthy alive placement replica, streams verified bytes over existing P2P Fetch, falls back locally on failure, and reports counters."
 artifacts: [{type: spec, path: openspec/changes/load-redirect-v1}, {type: adr, path: docs/adr/0154-load-redirect-v1.md}, {type: issue, id: "1451"}]
-related: ["062-stigmergic-disk-shedding", "104-cold-data-from-access-heat"]
+related: ["062-stigmergic-disk-shedding", "104-cold-data-from-access-heat", "106-cooperative-cache-hint-not-replica"]
 difficulty: "intermediate"
 pattern: "one-hop-load-redirect"
 teaches:

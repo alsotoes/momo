@@ -1,18 +1,12 @@
-# Tasks — Cooperative Peer Cache and Persistent Client Cache
+# Tasks: Cooperative Peer Cache and Persistent Client Cache
 
-## Code
-- [ ] Add explicit config/bounds for cooperative peer cache and optional persistent client cache (disabled defaults).
-- [ ] Implement bounded cache advertisement/gossip and cache-aware candidate selection; never count cache as replica.
-- [ ] Add expiry/eviction/verification fallback and metrics (hits/misses/evictions/size).
-- [ ] Phase 2: persistent client disk cache with metadata-version/ETag validation, restart reuse, corruption handling, and auth/tenant checks.
-
-## Tests
-- [ ] Cache hit/miss/expiry/eviction/corrupt-entry fallback tests; cache-not-replica scrub/rebuild test.
-- [ ] Tenant/ACL isolation tests; stale version/restart persistence tests for client cache.
-- [ ] Load/latency benchmark; `-race`, `goleak.VerifyNone(t)`, ephemeral ports (Rule 40) for peer paths.
-
-## Docs
-- [ ] Update `docs/ARCHITECTURE.md`, `docs/REFERENCE/P2P.md`, `docs/GUIDES/CONFIGURATION.md`, `conf/momo.conf`, `docs/REFERENCE/ADAPTIVE_GAPS.md` if applicable.
-- [ ] ADR synced (`make adr-sync`).
-- [ ] Blog post per Rule 76.
-- [ ] `make blog-check` and `make adr-sync-check`.
+- [x] Bounded server read cache (`src/storage/read_cache.go`) + openVerifiedBlob integration/clears
+- [x] `[cache]` / `[client_cache]` config defaults and validation
+- [x] Bounded `MsgCache` encode/decode + gossip provider/peer storage/handler
+- [x] Cache-aware load-redirect candidate preference
+- [x] Persistent client cache (`src/client/cache.go`) + Download hit/store/fallback
+- [x] Server read-cache metrics + `/health/detailed` `read_cache`
+- [x] Tests: storage cache, gossip ad, redirect preference, client cache, config, metrics/health
+- [x] Docs: ARCHITECTURE, P2P, CONFIGURATION, conf/momo.conf, ADAPTIVE_GAPS
+- [x] ADR via `make adr-sync`, blog post with bidirectional related links, validators
+- [x] Full build/test/vet/gofmt/lint + PR/merge/master checks

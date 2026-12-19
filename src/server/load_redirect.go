@@ -28,6 +28,7 @@ type loadRedirectPolicy struct {
 	localLoad  func() p2p.PeerLoad
 	peerLoad   func(int32) (p2p.PeerLoad, bool)
 	peerAlive  func(int32) bool
+	peerCache  func(int32) []string
 	metrics    *MetricsCollector
 	mu         sync.Mutex
 	cooldownAt []time.Time
@@ -41,6 +42,7 @@ type loadRedirectDeps struct {
 	localLoad func() p2p.PeerLoad
 	peerLoad  func(int32) (p2p.PeerLoad, bool)
 	peerAlive func(int32) bool
+	peerCache func(int32) []string
 	metrics   *MetricsCollector
 	nodes     int
 }
@@ -53,7 +55,7 @@ func newLoadRedirectPolicy(cfg common.ConfigurationLoadRedirect, d loadRedirectD
 	return &loadRedirectPolicy{
 		cfg: cfg, self: d.self, cmap: d.cmap, rf: d.rf,
 		localLoad: d.localLoad, peerLoad: d.peerLoad, peerAlive: d.peerAlive,
-		metrics: d.metrics, cooldownAt: make([]time.Time, nodes), now: time.Now,
+		peerCache: d.peerCache, metrics: d.metrics, cooldownAt: make([]time.Time, nodes), now: time.Now,
 	}
 }
 
@@ -160,6 +162,7 @@ func (p *loadRedirectPolicy) selectPeer(hash string, local p2p.PeerLoad, now tim
 	var best *common.Node
 	var bestLoad p2p.PeerLoad
 	bestScore := ^uint32(0)
+	bestCached := false
 	for _, n := range placement {
 		if n == nil || n.ID == p.self {
 			continue
@@ -168,12 +171,26 @@ func (p *loadRedirectPolicy) selectPeer(hash string, local p2p.PeerLoad, now tim
 		if !ok {
 			continue
 		}
+		cached := p.advertises(n.ID, hash)
 		score := candidateScore(load)
-		if best == nil || score < bestScore {
-			best, bestLoad, bestScore = n, load, score
+		if best == nil || (cached && !bestCached) || (cached == bestCached && score < bestScore) {
+			best, bestLoad, bestScore, bestCached = n, load, score, cached
 		}
 	}
 	return best, bestLoad, best != nil
+}
+
+// advertises reports whether peerID advertised cached hash in its last MsgCache.
+func (p *loadRedirectPolicy) advertises(peerID int, hash string) bool {
+	if p.peerCache == nil {
+		return false
+	}
+	for _, h := range p.peerCache(int32(peerID)) {
+		if h == hash {
+			return true
+		}
+	}
+	return false
 }
 
 // RedirectTarget implements readRedirectPolicy. It attempts at most one hop:

@@ -252,6 +252,11 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_load_redirect_fallbacks_total` | counter | Read redirects that fell back locally (#1451) |
     | `momo_load_redirect_rejections_total` | counter | Read redirects declined by policy (#1451) |
     | `momo_load_redirect_cohesion_total` | counter | Read redirects triggered by swarm cohesion (#1451) |
+    | `momo_read_cache_hits_total` | counter | Verified server read-cache hits (#1466) |
+    | `momo_read_cache_misses_total` | counter | Server read-cache misses (#1466) |
+    | `momo_read_cache_evictions_total` | counter | Server read-cache evictions (#1466) |
+    | `momo_read_cache_entries` | gauge | Cached blobs (#1466) |
+    | `momo_read_cache_bytes` | gauge | Cached bytes (#1466) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -750,6 +755,23 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
     -   **Type:** String
     -   **Default:** (none; falls back to `daemon.drive`)
 
+
+### `[cache]` — Cooperative Server Read Cache (#1466)
+
+Optional disabled-by-default bounded in-memory read cache for verified blob bytes. Hits bypass local disk/redirect reads; entries are populated only on a clean full read whose bytes re-hash to the content hash, evicted deterministically (LRU) within `max_bytes`, and removed on expiry/quarantine/drop. A cache entry is never a replica and never appears in metadata/placement/scrub/GC/rebuild accounting.
+
+-   **`enabled`** — Type: Boolean. Default: `false`.
+-   **`max_bytes`** — Byte budget, must be `> 0`. Default: `8388608` (8 MiB).
+-   **`ttl_seconds`** — Entry TTL, must be `>= 1`. Default: `60`.
+
+### `[client_cache]` — Persistent Client Cache (#1466)
+
+Optional disabled-by-default persistent client cache used by `client.Download`. Entries are keyed by tenant + wire name + content hash, written atomically, validated against the content hash, expire by mtime, and evict oldest entries within `max_bytes`. Corrupt/stale entries are removed and fall back to the server; OPRF mode disables the cache. Cache hits are local per-client identity and never bypass server auth/ACL on a miss.
+
+-   **`enabled`** — Type: Boolean. Default: `false`.
+-   **`dir`** — Cache directory; empty uses the OS user cache directory + `/momo`.
+-   **`max_bytes`** — Byte budget, must be `> 0`. Default: `8388608` (8 MiB).
+-   **`ttl_seconds`** — Entry TTL, must be `>= 1`. Default: `86400`.
 
 ### `[load_redirect]` — Load-Aware Read Redirection and Swarm Cohesion (#1451)
 

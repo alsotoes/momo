@@ -1,69 +1,108 @@
-# Cooperative Peer Cache and Persistent Client Cache
+# Cooperative Peer Cache Advertisement and Persistent Client Cache
 
 ## Purpose
 
 > GitHub Issue URL: https://github.com/alsotoes/momo/issues/1466
 
-Spread hot read load to cached copies and allow safe persistent client caching without changing durability or authorization.
+Add opt-in bounded server read caching, bounded gossip cache advertisement
+used only for candidate preference, and an optional persistent validated client
+cache, without changing durability, placement, or auth boundaries.
 
 ## ADDED Requirements
 
-### Requirement: Cooperative Cache Advertisement
+### Requirement: Bounded server read cache
 
-When enabled, nodes SHALL advertise bounded cached-blob availability and capacity through existing P2P/gossip mechanisms and SHALL select cached peers only as read candidates after verifying content.
+`[cache]` SHALL default to disabled (`max_bytes=8388608`, `ttl_seconds=60`);
+invalid bounds fail load with `EINVAL`. When enabled, `openVerifiedBlob` SHALL
+serve verified cached bytes on hit, count hits/misses, populate only on a
+clean full read whose bytes re-hash to the content hash, evict LRU within
+`max_bytes`, miss expired entries, and clear on quarantine/drop. The cache
+SHALL NOT be metadata, placement, scrub, GC, rebuild, or replication state.
 
-#### Scenario: Hot blob read from peer cache
-**Given** node B fetched and cached a blob originally on node A
-**When** node C reads the same blob and B is a healthy cached candidate
-**Then** C may fetch verified bytes from B and the read succeeds
+#### Scenario: Hit after full verified read
 
-#### Scenario: Cache is not a replica
-**Given** only one durable replica plus cached copies exist
-**When** scrub/rebuild computes replica count
-**Then** the cached copies are not counted as durable replicas and under-replication is still repaired
+**Given** the read cache is armed and a local blob is read to completion
+**When** the same blob is opened again
+**Then** the second open is served from cache and a hit is counted
 
-### Requirement: Bounded Expiry and Eviction
+#### Scenario: LRU eviction and expiry
 
-Cache entries SHALL obey configured memory/disk bounds and expiry/eviction, and stale/corrupt cached bytes SHALL fall back to a durable source.
+**Given** two entries exceed the byte budget
+**When** the second entry is inserted
+**Then** the oldest-access entry is evicted and eviction is counted
 
-#### Scenario: Corrupt cache entry
-**Given** a cached copy fails content verification
-**When** a read selects it
-**Then** the entry is discarded and the read retries/falls back to a verified durable replica
+#### Scenario: Corrupt bytes never cached
 
-#### Scenario: Capacity pressure
-**Given** the cache reaches its configured bound
-**When** a new entry is inserted
-**Then** deterministic eviction keeps memory/disk within bounds
+**Given** bytes whose hash does not match the key
+**When** `Put` is called
+**Then** the cache rejects the entry
 
-### Requirement: Persistent Client Cache Safety
+### Requirement: Bounded cache advertisement and cache-aware selection
 
-An optional client-side disk cache SHALL validate cached metadata version/ETag before serving, SHALL survive restart, and SHALL fall back to the server on mismatch/corruption.
+Gossip `MsgCache` SHALL encode at most 8 fixed-width 64-byte hex hashes and
+SHALL reject malformed/oversized payloads with `EBADMSG`. Peers SHALL store the
+last advertisement. Load-redirect candidate selection SHALL prefer a healthy
+placement peer advertising the hash while retaining alive, fresh, healthy,
+less-loaded, cooldown, and one-hop constraints.
 
-#### Scenario: Stale client cache
-**Given** a client has a cached object at metadata version V1 and the server is at V2
-**When** the client checks/reads the object
-**Then** it does not serve the stale V1 bytes and refreshes from the server
+#### Scenario: Advertisement round trip and bounds
 
-#### Scenario: Restart reuse
-**Given** a valid persistent cache entry and matching metadata version
-**When** the client restarts
-**Then** it can serve the entry without network fetch and still verifies integrity
+**Given** two valid 64-hex hashes
+**When** encoded and decoded
+**Then** the same hashes are returned; extra entries truncate to 8 and malformed
+payloads return `EBADMSG`
 
-### Requirement: Tenant and Authorization Isolation
+#### Scenario: Cached advertiser preferred
 
-Cache lookup/storage SHALL respect tenant and ACL boundaries and SHALL never serve cached data across tenants or to unauthorized clients.
+**Given** two healthy placement peers where the higher-load peer advertises the
+requested hash
+**When** the local node is saturated
+**Then** the advertised peer is selected
 
-#### Scenario: Cross-tenant cache miss
-**Given** tenant A cached an object with identical content hash
-**When** tenant B requests it without authorization
-**Then** tenant B is denied and no cache content is disclosed
+### Requirement: Persistent client cache with validation
 
-### Requirement: Default-Preserving and Observable
+`[client_cache]` SHALL default disabled (`max_bytes=8388608`,
+`ttl_seconds=86400`; `dir` defaults to the user cache directory). When enabled,
+`Download` SHALL check a per-tenant keyed file before dialing, verify payload
+hash against `contentHash`, remove corrupt/expired entries and fall back to the
+server, decrypt hits into a bounded buffer, and write entries atomically with
+oldest-mtime eviction. OPRF mode SHALL disable the client cache.
 
-Cache features SHALL be explicitly configured, bounded, and observable; disabled settings SHALL preserve current behavior.
+#### Scenario: Persistent hit across restart
 
-#### Scenario: Feature disabled
-**Given** cooperative and persistent cache settings are absent
-**When** reads occur
-**Then** existing cache/read behavior is unchanged and no advertisements are emitted
+**Given** a stored verified payload
+**When** a fresh configuration with the same directory looks up the entry
+**Then** the payload is returned as a hit
+
+#### Scenario: Corrupt or expired entry falls back
+
+**Given** a cache file whose bytes no longer match the hash or whose mtime is
+past TTL
+**When** looked up
+**Then** the entry is removed, counted, and misses so the server path runs
+
+#### Scenario: Bounded eviction and tenant isolation
+
+**Given** entries exceed the byte budget or a different tenant looks up
+**When** store/lookup runs
+**Then** the oldest entry is evicted and cross-tenant lookup misses
+
+### Requirement: Telemetry
+
+The server SHALL emit `momo_read_cache_hits_total`,
+`momo_read_cache_misses_total`, `momo_read_cache_evictions_total`,
+`momo_read_cache_entries`, and `momo_read_cache_bytes`, plus an optional
+`/health/detailed` `read_cache` block omitted when disabled. The client SHALL
+expose `GetClientCacheStats` counters.
+
+#### Scenario: Metrics and health reflect cache state
+
+**Given** an armed cache with counters
+**When** metrics are scraped and health is read
+**Then** all five series and the health block reflect the counters
+
+#### Scenario: Disabled cache omitted
+
+**Given** no armed cache
+**When** health is read
+**Then** `read_cache` is omitted and series render zero

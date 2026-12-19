@@ -155,6 +155,8 @@ type Gossiper struct {
 	// loadProvider samples local load for MsgLoad broadcasts (R11, #1261).
 	// Nil disables publishing; receivers then keep no load view.
 	loadProvider func() PeerLoad
+	// cacheProvider advertises bounded cached hashes for MsgCache (#1466).
+	cacheProvider func() []string
 
 	// phi tracks optional phi-accrual failure detection (#1459). Nil in off mode.
 	phi *phiTracker
@@ -324,17 +326,43 @@ func (g *Gossiper) PeerLoad(peerID int32) (PeerLoad, bool) {
 func (g *Gossiper) broadcastLoad(peers []*Peer) {
 	g.cbMu.RLock()
 	provider := g.loadProvider
+	cacheProvider := g.cacheProvider
 	g.cbMu.RUnlock()
-	if provider == nil {
-		return
-	}
-	load := provider()
-	rpc := &RPC{From: g.cfg.LocalID, Type: MsgLoad, Payload: load.Encode()}
-	for _, peer := range peers {
-		if err := g.transport.Send(peer.ID, rpc); err != nil {
-			log.Printf("Gossip load to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
+	if provider != nil {
+		load := provider()
+		rpc := &RPC{From: g.cfg.LocalID, Type: MsgLoad, Payload: load.Encode()}
+		for _, peer := range peers {
+			if err := g.transport.Send(peer.ID, rpc); err != nil {
+				log.Printf("Gossip load to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
+			}
 		}
 	}
+	if cacheProvider != nil {
+		if hashes := cacheProvider(); len(hashes) > 0 {
+			rpc := &RPC{From: g.cfg.LocalID, Type: MsgCache, Payload: EncodeCacheAdvertisement(hashes)}
+			for _, peer := range peers {
+				if err := g.transport.Send(peer.ID, rpc); err != nil {
+					log.Printf("Gossip cache ad to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
+				}
+			}
+		}
+	}
+}
+
+// SetCacheProvider installs the bounded cached-hash advertisement source (#1466).
+func (g *Gossiper) SetCacheProvider(fn func() []string) {
+	g.cbMu.Lock()
+	g.cacheProvider = fn
+	g.cbMu.Unlock()
+}
+
+// PeerCache returns the last advertised cached hashes for peerID.
+func (g *Gossiper) PeerCache(peerID int32) []string {
+	peer := g.transport.Peers().Get(peerID)
+	if peer == nil {
+		return nil
+	}
+	return peer.CachedHashes()
 }
 
 // SetScatterGather attaches a ScatterGather instance whose query RPCs will be
@@ -671,6 +699,17 @@ func (g *Gossiper) handleLoad(rpc *RPC) {
 	}
 }
 
+func (g *Gossiper) handleCache(rpc *RPC) {
+	hashes, err := DecodeCacheAdvertisement(rpc.Payload)
+	if err != nil {
+		log.Printf("Gossip: bad cache advertisement from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
+		return
+	}
+	if peer := g.transport.Peers().Get(rpc.From); peer != nil {
+		peer.SetCache(hashes)
+	}
+}
+
 func (g *Gossiper) handleAck(rpc *RPC) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -872,6 +911,8 @@ func (g *Gossiper) HandleRPC(rpc *RPC) {
 		g.handleIndirectPing(rpc)
 	case MsgLoad:
 		g.handleLoad(rpc)
+	case MsgCache:
+		g.handleCache(rpc)
 	case MsgQuery, MsgQueryResponse:
 		g.cbMu.RLock()
 		sg := g.scatterGather
