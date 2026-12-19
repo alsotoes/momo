@@ -991,3 +991,14 @@ audited, exposed via `momo_placement_fingerprint_mismatch` and `/health/detailed
 `placement`, and new writes are refused while reads remain available. The
 `-imp placement-diff -config A -config2 B` CLI reports movement %, domain
 violations and capacity skew before rollout.
+
+
+### 4l-bis. Per-Tenant Encrypted Blob Store (#1444)
+`storage.TenantEncryptedBlobStore` wraps a BlobStore with explicit per-tenant
+keys plus a legacy node-wide default cipher. Tenant blobs are physically
+keyed `t-<hex tenantID>-<hash>` so identical content hashes are isolated per
+tenant and cross-tenant reads cannot decrypt another tenant's data. Missing or
+invalid keys fail closed (`EACCES`/`EINVAL`); legacy `PutBlob`/`GetBlob` use the
+default cipher and `GetBlobForTenant` falls back to legacy blobs when the
+tenant copy is absent (no silent re-encryption). Server/S3 metadata binding
+continues with #1445.
