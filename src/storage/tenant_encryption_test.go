@@ -119,3 +119,38 @@ func TestTenantEncryptionLegacyFallbackAndRestart(t *testing.T) {
 		t.Fatalf("restart got %q", got)
 	}
 }
+
+func TestTenantEncryptionLegacyGetDeleteAndNoDefault(t *testing.T) {
+	inner, _ := NewLocalBlobStore(t.TempDir())
+	s, _ := NewTenantEncryptedBlobStore(inner, tkey('a'), map[string]string{"t": tkey('b')})
+	if err := s.PutBlob("lh", bytes.NewReader([]byte("legacy"))); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	rc, err := s.GetBlob("lh")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	body, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(body) != "legacy" {
+		t.Fatalf("body=%q", body)
+	}
+	if err := s.DeleteBlob("lh"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := s.GetBlob("lh"); err == nil {
+		t.Fatal("deleted legacy blob readable")
+	}
+	// Store without legacy default key fails closed for legacy APIs.
+	inner2, _ := NewLocalBlobStore(t.TempDir())
+	s2, err := NewTenantEncryptedBlobStore(inner2, "", map[string]string{"t": tkey('b')})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if err := s2.PutBlob("h", bytes.NewReader([]byte("x"))); err == nil || !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("no-default put err=%v", err)
+	}
+	if _, err := s2.GetBlob("h"); err == nil || !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("no-default get err=%v", err)
+	}
+}
