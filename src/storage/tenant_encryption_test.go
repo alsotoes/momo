@@ -154,3 +154,64 @@ func TestTenantEncryptionLegacyGetDeleteAndNoDefault(t *testing.T) {
 		t.Fatalf("no-default get err=%v", err)
 	}
 }
+
+func TestTenantEncryptionRotationAndRetire(t *testing.T) {
+	inner, _ := NewLocalBlobStore(t.TempDir())
+	s, err := NewTenantEncryptedBlobStore(inner, tkey('a'), map[string]string{"t": tkey('b')})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if err := s.PutBlobForTenant("t", "old", bytes.NewReader([]byte("old-body"))); err != nil {
+		t.Fatalf("put old: %v", err)
+	}
+	if err := s.RotateTenantKey("t", "k2", tkey('c')); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	rc, err := s.GetBlobForTenant("t", "old")
+	if err != nil {
+		t.Fatalf("read old after rotate: %v", err)
+	}
+	body, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(body) != "old-body" {
+		t.Fatalf("old body=%q", body)
+	}
+	if err := s.PutBlobForTenant("t", "new", bytes.NewReader([]byte("new-body"))); err != nil {
+		t.Fatalf("put new: %v", err)
+	}
+	if err := s.RetireTenantKey("t", ""); err != nil {
+		t.Fatalf("retire old: %v", err)
+	}
+	if _, err := s.GetBlobForTenant("t", "old"); err == nil {
+		t.Fatal("retired key must make old blob unreadable")
+	}
+	rc, err = s.GetBlobForTenant("t", "new")
+	if err != nil {
+		t.Fatalf("read new after retire: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, rc)
+	_ = rc.Close()
+	if err := s.RetireTenantKey("t", "k2"); err != nil {
+		t.Fatalf("retire active: %v", err)
+	}
+	if _, err := s.GetBlobForTenant("t", "new"); err == nil || !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("retired all keys err=%v", err)
+	}
+}
+
+func TestTenantEncryptionRotationValidation(t *testing.T) {
+	inner, _ := NewLocalBlobStore(t.TempDir())
+	s, _ := NewTenantEncryptedBlobStore(inner, tkey('a'), map[string]string{"t": tkey('b')})
+	if err := s.RetireTenantKey("t", "missing"); err == nil || !errors.Is(err, syscall.ENOENT) {
+		t.Fatalf("retire missing err=%v", err)
+	}
+	if err := s.RetireTenantKey("unknown", "k"); err == nil || !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("retire unknown err=%v", err)
+	}
+	if err := s.RotateTenantKey("", "k", tkey('c')); err == nil || !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("rotate invalid err=%v", err)
+	}
+	if err := s.RotateTenantKey("t", "k3", "bad"); err == nil || !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("rotate bad key err=%v", err)
+	}
+}
