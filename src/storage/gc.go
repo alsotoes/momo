@@ -88,12 +88,18 @@ func (s *CASStore) sweepOrphanedBlobs() error {
 
 	var orphanedHashes []string
 	var evictedBytes uint64
+	var expiredPins []string
+	now := time.Now().UnixNano()
 	err := s.db.Update(func(tx *bbolt.Tx) error {
+		expiredPins = expirePinsTx(tx, now)
 		orphanedHashes, evictedBytes = collectOrphanedBlobs(tx)
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	for _, hash := range expiredPins {
+		s.auditPin("ExpirePin", hash, "gc", "success")
 	}
 
 	s.deleteOrphanedBlobs(orphanedHashes)
@@ -113,14 +119,14 @@ func collectOrphanedBlobs(tx *bbolt.Tx) (orphanedHashes []string, evictedBytes u
 	obj := tx.Bucket(bucketObjects)
 	c := obj.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
-		if len(v) != 24 {
-			continue
-		}
-		meta, _ := decodeObjectMeta(v)
-		if meta.RefCount > 0 {
+		meta, derr := decodeObjectMeta(v)
+		if derr != nil || meta.RefCount > 0 {
 			continue
 		}
 		hash := string(k)
+		if isPinnedTx(tx, hash, time.Now().UnixNano()) {
+			continue
+		}
 		orphanedHashes = append(orphanedHashes, hash)
 		evictedBytes += uint64(max64(meta.Size, 0))
 		if derr := obj.Delete([]byte(hash)); derr != nil {
@@ -281,6 +287,16 @@ func (s *CASStore) ApplyTombstone(name string, deletedAt int64) (err error) {
 	// as CASStore.Delete. Performed outside the bbolt transaction to avoid
 	// blocking all db operations during potential network I/O (S3 backends).
 	if orphanedHash != "" {
+		var pinned bool
+		if perr := s.db.View(func(tx *bbolt.Tx) error {
+			pinned = isPinnedTx(tx, orphanedHash, time.Now().UnixNano())
+			return nil
+		}); perr != nil || pinned {
+			if pinned {
+				log.Printf("AUDIT: GC pin retained orphaned blob %s", orphanedHash)
+			}
+			return nil
+		}
 		s.RecordHeatEviction(orphanedHash)
 		s.ClearAccessHeat(orphanedHash)
 		if delErr := s.blobs.DeleteBlob(orphanedHash); delErr != nil {

@@ -947,3 +947,16 @@ pressure pause with hysteresis (pause on high latency/disk, resume only at or
 below resume latency and below disk threshold). Default disabled/zero preserves
 historical behavior; `momo_recovery_qos_*` and `/health/detailed` `recovery_qos`
 expose state.
+
+
+### 4k-bis. GC Pinning Reconciled With Object Lock (#1464)
+GC pinning is explicit storage-lifetime protection, distinct from R10 Object
+Lock (the authority for WORM/retention/legal hold). `CASStore.Pin(hash,
+identity, reason, expiresAt)` stores a bounded JSON `PinRecord` in the `pins`
+bucket; `Unpin`, `IsPinned`, `PinInfo` manage it; pin/unpin/expiry emit audit
+log entries. Orphan GC and immediate evict-on-delete skip active pins and
+retain metadata/bytes; expiry releases protection with audit then normal
+collection. Pinned blobs remain ordinary blobs for scrub/rebuild/rebalance and
+survive restart; they are never counted as replicas. Pin API is storage-internal
+(callers enforce authorization) and never bypasses Object Lock. Existing
+objects default unpinned and GC behavior is unchanged.

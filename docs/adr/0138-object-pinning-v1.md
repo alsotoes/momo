@@ -1,10 +1,10 @@
 # 0138-object-pinning-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 The original `object-pinning-v1` draft mentors a `Pinned` flag to protect blobs from GC, using legal hold as a motivation. R10 Object Lock now provides WORM/retention/legal-hold semantics for S3 versions. Keeping both uncoordinated would duplicate compliance semantics and risk bypassing locks. However, GC pinning remains useful for internal/system blobs, cache-warm pinning, and deployments that need deletion protection outside versioned S3 locking.
@@ -23,9 +23,9 @@ The original `object-pinning-v1` draft mentors a `Pinned` flag to protect blobs 
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
