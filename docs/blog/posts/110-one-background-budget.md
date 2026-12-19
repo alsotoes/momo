@@ -12,7 +12,7 @@ categories:
   - storage
 summary: "Add an opt-in shared recovery QoS scheduler: per-class ops/byte token buckets, a bounded concurrency semaphore, cancellation-aware waits, and foreground latency/disk pause with hysteresis for scrub and rebuild."
 artifacts: [{type: spec, path: openspec/changes/recovery-qos-v1}, {type: adr, path: docs/adr/0157-recovery-qos-v1.md}, {type: issue, id: "1439"}]
-related: ["109-read-quorum-when-any-is-not-enough"]
+related: ["109-read-quorum-when-any-is-not-enough", "111-raw-backend-reuses-deleted-extents"]
 difficulty: "intermediate"
 pattern: "shared-background-budget"
 teaches:

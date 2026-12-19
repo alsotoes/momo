@@ -478,3 +478,95 @@ func TestRawBlobStore_GetBlobStreaming(t *testing.T) {
 		t.Fatalf("Streamed content mismatch: got %q, want %q", got, content)
 	}
 }
+
+func rawReclaimStore(t *testing.T) (*RawBlobStore, string, string) {
+	t.Helper()
+	tempDir := t.TempDir()
+	devicePath := filepath.Join(tempDir, "fake-device")
+	dataDir := filepath.Join(tempDir, "data")
+	store, err := NewRawBlobStore(common.ConfigurationStorage{Backend: "raw", RawDevicePath: devicePath}, &common.Daemon{Data: dataDir})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	return store, devicePath, dataDir
+}
+
+func rawReclaimPut(t *testing.T, store *RawBlobStore, hash, body string) {
+	t.Helper()
+	if err := store.PutBlob(hash, bytes.NewReader([]byte(body))); err != nil {
+		t.Fatalf("put %s: %v", hash, err)
+	}
+}
+
+func rawReclaimDelete(t *testing.T, store *RawBlobStore, hash string) {
+	t.Helper()
+	if err := store.DeleteBlob(hash); err != nil {
+		t.Fatalf("delete %s: %v", hash, err)
+	}
+}
+
+func TestRawBlobStore_ReclaimsDeletedSpace(t *testing.T) {
+	store, _, _ := rawReclaimStore(t)
+	rawReclaimPut(t, store, "a", "AAAAAAAAAA")
+	rawReclaimPut(t, store, "b", "BBBBBBBBBB")
+	if used, free, frag, _ := store.SpaceUsage(); used != 20 || free != 0 || frag != 0 {
+		t.Fatalf("initial stats used=%d free=%d frag=%d", used, free, frag)
+	}
+	rawReclaimDelete(t, store, "a")
+	if _, free, _, _ := store.SpaceUsage(); free != 10 {
+		t.Fatalf("after delete free=%d want 10", free)
+	}
+	rawReclaimPut(t, store, "c", "CCCCCCCCCC")
+	if _, free, _, capacity := store.SpaceUsage(); free != 0 || capacity != 20 {
+		t.Fatalf("after reuse free=%d capacity=%d", free, capacity)
+	}
+	rawReclaimDelete(t, store, "b")
+	rawReclaimDelete(t, store, "c")
+	if _, free, _, _ := store.SpaceUsage(); free != 20 {
+		t.Fatalf("coalesced free=%d want 20", free)
+	}
+	_ = store.Close()
+}
+
+func TestRawBlobStore_ReclaimRestartPreservesExtents(t *testing.T) {
+	store, device, data := rawReclaimStore(t)
+	rawReclaimPut(t, store, "a", "AAAAAAAAAA")
+	rawReclaimPut(t, store, "b", "BBBBBBBBBB")
+	rawReclaimDelete(t, store, "a")
+	rawReclaimDelete(t, store, "b")
+	_ = store.Close()
+	store, err := NewRawBlobStore(common.ConfigurationStorage{Backend: "raw", RawDevicePath: device}, &common.Daemon{Data: data})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	rawReclaimPut(t, store, "d", "DDDDDDDDDD")
+	rd, err := store.GetBlob("d")
+	if err != nil {
+		t.Fatalf("get d: %v", err)
+	}
+	got, _ := io.ReadAll(rd)
+	_ = rd.Close()
+	if string(got) != "DDDDDDDDDD" {
+		t.Fatalf("got %q", got)
+	}
+	if _, free, _, capacity := store.SpaceUsage(); free != 10 || capacity != 20 {
+		t.Fatalf("after restart reuse free=%d capacity=%d", free, capacity)
+	}
+}
+
+func TestRawBlobStore_DeleteMissingDoesNotFragment(t *testing.T) {
+	tempDir := t.TempDir()
+	cfg := common.ConfigurationStorage{Backend: "raw", RawDevicePath: filepath.Join(tempDir, "dev")}
+	store, err := NewRawBlobStore(cfg, &common.Daemon{Data: filepath.Join(tempDir, "data")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.DeleteBlob("missing"); err != nil {
+		t.Fatalf("delete missing: %v", err)
+	}
+	if _, free, _, _ := store.SpaceUsage(); free != 0 {
+		t.Fatalf("missing delete added free=%d", free)
+	}
+}

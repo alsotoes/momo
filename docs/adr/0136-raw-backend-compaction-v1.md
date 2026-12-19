@@ -7,13 +7,14 @@ Proposed
 Low
 
 ## Context
-`RawBlobStore` uses a bump allocator and never reclaims deleted blob space (`src/storage/raw_blobstore.go` notes a future compaction pass). Deleted/replaced objects fragment the device and can exhaust it despite free logical space; volume/adaptive backends already punch holes.
+RawBlobStore used a bump allocator that never reclaimed deleted extents, so
+churn could exhaust the device. Deleted space must become reusable without
+losing live blobs or breaking restart recovery.
 
 ## Decision
-- Reusable Space After Delete: Deleting a blob SHALL make its extent eligible for reuse or reclamation without affecting live blobs.
-- Crash-Safe Allocation Recovery: Allocation/compaction state SHALL survive crash and restart without losing or double-allocating live extents.
-- Bounded Maintenance and Errors: Reclamation SHALL be bounded, observable, and map failures to POSIX errors including ENOSPC.
-- Device Limits and Guardrails: Writes SHALL enforce configured maximum object size and overflow-safe int64 offsets.
+- Persisted free-extent reuse: `DeleteBlob` SHALL return deleted extents to the persisted free list and merge adjacent ranges; `PutBlob` SHALL reuse the first fitting extent before bumping the high-water offset. Free list and allocation table updates SHALL commit in one bbolt transaction.
+- Crash-safe restart recovery: Free extents and allocations SHALL survive restart; data is written before the allocation commit so a crash cannot corrupt a live blob.
+- Space telemetry and POSIX errors: `SpaceUsage` SHALL expose used/free/fragmented/capacity bytes; `CASStore` forwards it and `/metrics` emits `momo_raw_*` gauges when active. Oversized objects (`EFBIG`), overflow (`EIO`), dedup no-op, and ENOSPC (`ENOSPC`) SHALL remain explicit.
 
 ## Consequences
 
@@ -25,11 +26,11 @@ None documented.
 - **Code**: Planned
 - **Tests**: Planned
 - **Docs**: Planned
-- **Blog post**: 
+- **Blog post**: docs/blog/posts/111-raw-backend-reuses-deleted-extents.md
 
 ## References
 - Issue: #1460
 - PR: 
 - Spec: `openspec/changes/raw-backend-compaction-v1/`
-- Blog: 
+- Blog: docs/blog/posts/111-raw-backend-reuses-deleted-extents.md
 

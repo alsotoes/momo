@@ -50,3 +50,32 @@ func TestRecoveryQoSMetricsAndHealth(t *testing.T) {
 		t.Fatal("recovery_qos must be omitted without provider")
 	}
 }
+
+type fakeRawSpaceProvider struct {
+	fakeQoSStatsProvider
+	used, free, frag, cap int64
+	ok                    bool
+}
+
+func (f fakeRawSpaceProvider) RawSpaceStats() (int64, int64, int64, int64, bool) {
+	return f.used, f.free, f.frag, f.cap, f.ok
+}
+
+func TestRawSpaceMetrics(t *testing.T) {
+	mc := NewMetricsCollector()
+	mc.SetStorageStats(fakeRawSpaceProvider{fakeQoSStatsProvider: fakeQoSStatsProvider{}, used: 10, free: 5, frag: 5, cap: 20, ok: true})
+	out := captureMetricsOutput(mc)
+	for _, want := range []string{
+		"momo_raw_used_bytes 10", "momo_raw_free_bytes 5",
+		"momo_raw_fragmented_bytes 5", "momo_raw_capacity_bytes 20",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	mc2 := NewMetricsCollector()
+	mc2.SetStorageStats(fakeRawSpaceProvider{fakeQoSStatsProvider: fakeQoSStatsProvider{}, ok: false})
+	if strings.Contains(captureMetricsOutput(mc2), "momo_raw_used_bytes") {
+		t.Fatal("raw metrics emitted when inactive")
+	}
+}
