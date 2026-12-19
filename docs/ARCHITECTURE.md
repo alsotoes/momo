@@ -179,6 +179,19 @@ Remaining non-subresource gaps that do not arrive via a query param (e.g.
 aws-chunked trailing-checksum form, `SelectObjectContent`'s non-S3 payload
 semantics) are handled by their own paths and not covered here.
 
+### 4e-bis. Transparent Compression at Rest (#1426)
+With `[storage] compression=gzip` (default `none`), the factory wraps the blob
+stack as `CompressedBlobStore(EncryptedBlobStore(backend))` when encryption is
+enabled: plaintext is compressed, then encrypted, so the backend stores
+ciphertext. Each wrapper-written blob starts with a fixed 16-byte header (magic
+`MOMC`, version 1, codec raw/gzip, plaintext size). Blobs without a valid
+header (legacy data) are served unchanged; incompressible or below-min-size
+payloads store raw header+bytes so they never expand materially. Bounded
+decompression rejects declared plaintext above the resolved max object size and
+enforces exact plaintext length plus the gzip trailer (`EBADMSG`). Content
+hashing, dedup, verify-on-read, scrub, and rebuild all continue to operate on
+the plaintext SHA-256; compression sits below the CAS metadata layer.
+
 ### 4f. At-Rest Integrity (content-address re-verification, issue #924)
 Blobs are content-addressed by SHA-256, but the read path used to stream blob
 bytes out without ever re-deriving the hash — a corrupted blob at rest was
