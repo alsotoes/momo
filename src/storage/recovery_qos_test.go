@@ -150,13 +150,16 @@ func TestRecoveryQoSWaitDoneAndAcquireDoneCancel(t *testing.T) {
 		t.Fatalf("WaitDone err=%v want Canceled", err)
 	}
 	q.ObserveForeground(0, 0)
-	rel, err := q.AcquireDone(context.Background(), done)
+	if _, err := q.AcquireDone(context.Background(), done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("closed done AcquireDone err=%v want Canceled", err)
+	}
+	rel, err := q.Acquire(context.Background())
 	if err != nil || rel == nil {
-		t.Fatalf("AcquireDone closed done should acquire immediately: %v", err)
+		t.Fatalf("acquire: %v", err)
 	}
 	rel()
 	// Fill slot then cancel a second acquire.
-	rel2, err := q.AcquireDone(context.Background(), nil)
+	rel2, err := q.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire2: %v", err)
 	}

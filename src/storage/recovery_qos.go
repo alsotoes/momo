@@ -160,6 +160,11 @@ func (q *RecoveryQoS) WaitDone(ctx context.Context, done <-chan struct{}, class 
 	if q == nil {
 		return nil
 	}
+	select {
+	case <-done:
+		return context.Canceled
+	default:
+	}
 	q.waits.Add(1)
 	q.bytes.Add(uint64(bytes))
 	if err := q.waitWhilePaused(ctx, done); err != nil {
@@ -211,6 +216,11 @@ func (q *RecoveryQoS) Acquire(ctx context.Context) (func(), error) {
 func (q *RecoveryQoS) AcquireDone(ctx context.Context, done <-chan struct{}) (func(), error) {
 	if q == nil || q.sem == nil {
 		return func() { /* unlimited: no slot to release */ }, nil
+	}
+	select {
+	case <-done:
+		return nil, context.Canceled
+	default:
 	}
 	select {
 	case q.sem <- struct{}{}:
