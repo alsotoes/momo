@@ -45,6 +45,7 @@ var (
 	bucketLockState      = []byte("object_lock_state") // Maps bucket\x00key\x00versionID -> ObjectLockState JSON (R10-LK1, #938)
 	bucketMetadataHints  = []byte("metadata_hints")    // Maps peer+name -> pending metadata record (R6 v2 hinted handoff)
 	bucketTenantUsage    = []byte("tenant_usage")      // Maps TenantID -> {Bytes,Objects} quota accounting (R8, #1315)
+	bucketPins           = []byte("pins")              // Maps ContentHash -> PinRecord JSON (GC pinning, #1464)
 )
 
 // ObjectMeta is the binary metadata stored in the objects bucket.
@@ -330,6 +331,7 @@ var metaBuckets = [][]byte{
 	bucketLockState,
 	bucketMetadataHints,
 	bucketTenantUsage,
+	bucketPins,
 }
 
 // initBuckets creates every metadata bucket if it does not already exist.
@@ -1177,6 +1179,16 @@ func decrementRefCount(obj *bbolt.Bucket, hashBytes []byte, now int64) (string, 
 // evictOrphanedBlob deletes blob bytes whose last reference is gone (CVE-006),
 // outside the bbolt transaction to avoid blocking the DB during network I/O.
 func (s *CASStore) evictOrphanedBlob(hash string) {
+	var pinned bool
+	if perr := s.db.View(func(tx *bbolt.Tx) error {
+		pinned = isPinnedTx(tx, hash, time.Now().UnixNano())
+		return nil
+	}); perr != nil || pinned {
+		if pinned {
+			log.Printf("AUDIT: GC pin retained orphaned blob %s", hash)
+		}
+		return
+	}
 	if delErr := s.blobs.DeleteBlob(hash); delErr != nil {
 		log.Printf("AUDIT: Failed to delete orphaned blob %s: %v", hash, delErr)
 		return
