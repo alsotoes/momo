@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"sort"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 )
@@ -30,6 +31,8 @@ type Node struct {
 // ClusterMap defines the topology of the storage cluster.
 type ClusterMap struct {
 	Nodes []*Node
+	// TreePlacement enables opt-in full CRUSH tree placement (#1454).
+	TreePlacement bool
 }
 
 // NewClusterMap builds the placement map from the configured daemons, carrying
@@ -111,6 +114,9 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 		log.Printf("WARNING: replication factor %d exceeds %d eligible nodes in cluster map, capping to %d",
 			replicationFactor, len(eligible), len(eligible))
 		replicationFactor = len(eligible)
+	}
+	if m.TreePlacement {
+		return treePlacement(eligible, objectHash, replicationFactor), nil
 	}
 
 	type score struct {
@@ -207,4 +213,62 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 	}
 
 	return result, nil
+}
+
+// treePlacement is the opt-in CRUSH-tree-v1 selection (#1454): one node per
+// failure domain ordered by tree hash score, then fill remaining replicas by
+// descending score. Falls back to flat order when no domains are declared.
+func treePlacement(eligible []*Node, objectHash string, rf int) []*Node {
+	cands := treeCandidates(eligible, objectHash)
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
+	result := make([]*Node, 0, rf)
+	usedDomain := make(map[string]struct{})
+	for _, c := range cands {
+		if len(result) >= rf {
+			break
+		}
+		if _, ok := usedDomain[c.domain]; ok {
+			continue
+		}
+		usedDomain[c.domain] = struct{}{}
+		result = append(result, c.node)
+	}
+	for _, c := range cands {
+		if len(result) >= rf {
+			break
+		}
+		if !hasNode(result, c.node.ID) {
+			result = append(result, c.node)
+		}
+	}
+	return result
+}
+
+type treeCand struct {
+	node   *Node
+	score  float64
+	domain string
+}
+
+func treeCandidates(eligible []*Node, objectHash string) []treeCand {
+	out := make([]treeCand, 0, len(eligible))
+	for _, n := range eligible {
+		h := sha256.Sum256([]byte(objectHash + "|" + n.Domain + "|" + strconv.Itoa(int(n.ID))))
+		sv := hashToScoreValue(h[:])
+		score := 0.0
+		if sv > 0 && sv < 1 {
+			score = -float64(n.Weight) / math.Log(sv)
+		}
+		out = append(out, treeCand{node: n, score: score, domain: n.Domain})
+	}
+	return out
+}
+
+func hasNode(nodes []*Node, id int) bool {
+	for _, n := range nodes {
+		if n.ID == id {
+			return true
+		}
+	}
+	return false
 }

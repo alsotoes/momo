@@ -38,7 +38,11 @@ func PlacementFingerprint(m *ClusterMap) string {
 	}
 	sort.Strings(entries)
 	h := sha256.New()
-	h.Write([]byte(PlacementAlgorithmVersion + "\n" + strings.Join(entries, "\n")))
+	alg := PlacementAlgorithmVersion
+	if m.TreePlacement {
+		alg = "crush-tree-v1"
+	}
+	h.Write([]byte(alg + "\n" + strings.Join(entries, "\n")))
 	return hex.EncodeToString(h.Sum(nil))
 }
 

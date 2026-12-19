@@ -1381,3 +1381,11 @@ unchanged when disabled.
 fingerprint in gossip advertisements (`fingerprint|epoch`). A differing
 fingerprint or epoch logs audit and refuses new writes while reads remain
 available; automatic peer config apply is intentionally out of scope.
+
+
+### Opt-in CRUSH tree placement (#1454)
+
+`[global] placement_crush_tree` (bool, default `false`) enables deterministic
+domain-aware tree selection (one node per failure domain by hash score, then
+score fill) and switches the placement fingerprint algorithm label to
+`crush-tree-v1`. Flat `wrr-lite-v1` remains default unchanged.
