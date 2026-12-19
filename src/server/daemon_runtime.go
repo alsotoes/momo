@@ -103,7 +103,7 @@ func (rt *daemonRuntime) openStorage(ctx context.Context) error {
 
 	// Initialize R2 self-heal rebuild source (Rule 74, #930).
 	// A nil source leaves degraded read and the rebuild loop inert (single-node / legacy behavior).
-	if rt.cfg.Storage.RebuildInterval > 0 && rt.cfg.Global.ReplicationFactor > 1 {
+	if (rt.cfg.Storage.RebuildInterval > 0 || rt.cfg.LoadRedirect.Enabled) && rt.cfg.Global.ReplicationFactor > 1 {
 		rt.rebuildSrc = NewDaemonRebuildSource(rt.serverId, rt.daemons, rt.cfg, rt.cfg.Global.ReplicationFactor)
 		log.Printf("R2: Self-heal rebuild enabled (interval=%ds, workers=%d, degraded_read=%v)",
 			rt.cfg.Storage.RebuildInterval, rt.cfg.Storage.RebuildWorkers, rt.cfg.Storage.DegradedRead)
@@ -306,8 +306,9 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	// ⚡ Bolt: Pre-build the ClusterMap during boot to avoid per-request allocations.
 	rt.cmap = common.NewClusterMap(rt.daemons)
 
+	var loadSampler func() p2p.PeerLoad
 	if rt.cfg.P2P.Enabled {
-		loadSampler := newLoadSampler(rt.store, rt.metrics)
+		loadSampler = newLoadSampler(rt.store, rt.metrics)
 		if rt.cfg.ReplicationOrder.Enabled && rt.cfg.ReplicationOrder.GossipAggregation {
 			loadSampler = withGossipModeDigest(loadSampler)
 		}
@@ -319,6 +320,12 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 		if st := rt.gossip.PhiStatus(); st.Mode != p2p.PhiModeOff {
 			rt.metrics.SetPhiStatus(rt.gossip.PhiStatus)
 		}
+	}
+	if rt.cfg.LoadRedirect.Enabled && rt.rebuildSrc != nil && rt.gossip != nil && loadSampler != nil {
+		policy := newLoadRedirectPolicy(rt.cfg.LoadRedirect, rt.serverId, rt.cmap, rt.cfg.Global.ReplicationFactor,
+			loadSampler, rt.gossip.PeerLoad, rt.gossip.PeerAlive, rt.metrics, len(rt.daemons))
+		rt.rebuildSrc.SetRedirectPolicy(policy)
+		rt.metrics.SetLoadRedirectStatus(policy.Status)
 	}
 	if rt.scatterGather != nil {
 		rt.metrics.SetClusterStats(newP2PClusterStats(rt.scatterGather, rt.leaseManager))

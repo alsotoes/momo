@@ -305,6 +305,12 @@ func (g *Gossiper) SetLoadProvider(fn func() PeerLoad) {
 	g.cbMu.Unlock()
 }
 
+// PeerAlive reports whether peerID is currently known as an alive peer (#1451).
+func (g *Gossiper) PeerAlive(peerID int32) bool {
+	p := g.transport.Peers().Get(peerID)
+	return p != nil && p.State() == PeerStateAlive
+}
+
 // PeerLoad returns the last load report received from a peer.
 func (g *Gossiper) PeerLoad(peerID int32) (PeerLoad, bool) {
 	peer := g.transport.Peers().Get(peerID)

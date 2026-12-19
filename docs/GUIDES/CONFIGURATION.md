@@ -247,6 +247,11 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_access_heat_observations_total` | counter | Read observations recorded by access heat (#1442) |
     | `momo_access_heat_evictions_hot_total` | counter | Shed blobs with observed heat (#1442) |
     | `momo_access_heat_evictions_fallback_total` | counter | Shed blobs with no observed heat (#1442) |
+    | `momo_load_redirect_attempts_total` | counter | Read redirects attempted (#1451) |
+    | `momo_load_redirect_successes_total` | counter | Read redirects served by peer (#1451) |
+    | `momo_load_redirect_fallbacks_total` | counter | Read redirects that fell back locally (#1451) |
+    | `momo_load_redirect_rejections_total` | counter | Read redirects declined by policy (#1451) |
+    | `momo_load_redirect_cohesion_total` | counter | Read redirects triggered by swarm cohesion (#1451) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -745,6 +750,19 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
     -   **Type:** String
     -   **Default:** (none; falls back to `daemon.drive`)
 
+
+### `[load_redirect]` — Load-Aware Read Redirection and Swarm Cohesion (#1451)
+
+Optional disabled-by-default read redirection using gossip peer load. When enabled, a saturated node (or a node whose in-flight load exceeds the fresh peer median × `cohesion_ratio`) may stream a verified read from an alive, healthy, less-loaded placement replica; one hop only, per-peer cooldown, local fallback on failure. Read-only: no placement or durability change.
+
+-   **`enabled`** — Type: Boolean. Default: `false`.
+-   **`local_disk_saturated`** — Used-disk percentage threshold for local saturation. Must be in `(0, 100]`. Default: `95`.
+-   **`local_inflight_saturated`** — In-flight requests threshold for local saturation. Must be `> 0`. Default: `1000`.
+-   **`cooldown_seconds`** — Per-peer cooldown after a redirect selection; must be `>= 0`. Default: `5`.
+-   **`cohesion_ratio`** — Swarm cohesion multiplier: redirect (when not saturated) if local in-flight is at least this × fresh peer median; `0` disables cohesion. Must be in `[0, 100]`. Default: `2.0`.
+-   **`cohesion_min_peers`** — Minimum fresh alive peer reports required for cohesion. Must be `>= 1`. Default: `2`.
+-   **Invalid values** — rejected at load with `EINVAL` naming the key.
+-   **Telemetry** — `/health/detailed` `load_redirect` block (omitted without provider) and `momo_load_redirect_*` counters; redirects/failures are audit logged.
 
 ### `[rebalance]` — Stigmergic Load Balancing (R11, issue #1143)
 

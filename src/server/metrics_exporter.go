@@ -109,6 +109,13 @@ type MetricsCollector struct {
 	rebalanceCycles   atomic.Uint64
 	rebalanceFailures atomic.Uint64
 
+	// #1451 load-aware read redirection counters.
+	loadRedirectAttempts   atomic.Uint64
+	loadRedirectSuccesses  atomic.Uint64
+	loadRedirectFallbacks  atomic.Uint64
+	loadRedirectRejections atomic.Uint64
+	loadRedirectCohesion   atomic.Uint64
+
 	// R8 (#1319): refusals that leave no completed operation behind.
 	authzDenials  atomic.Uint64
 	quotaRefusals atomic.Uint64
@@ -157,6 +164,10 @@ type MetricsCollector struct {
 	// (#1459). Nil renders zero gauges/counters and omits the health block.
 	phiStatus func() p2p.PhiStatus
 
+	// loadRedirectStatus optionally supplies load-redirect counters (#1451).
+	// Nil renders zero gauges/counters and omits the health block.
+	loadRedirectStatus func() LoadRedirectStatus
+
 	reloadTunablesMu sync.RWMutex
 	reloadTunables   func([]byte) error
 }
@@ -169,6 +180,19 @@ type AccessHeatHealth struct {
 	TotalObservations uint64 `json:"total_observations"`
 	EvictionsHot      uint64 `json:"evictions_hot"`
 	EvictionsFallback uint64 `json:"evictions_fallback"`
+}
+
+// LoadRedirectHealth is the /health/detailed load-redirect block (#1451).
+type LoadRedirectHealth struct {
+	Enabled          bool    `json:"enabled"`
+	Attempts         uint64  `json:"attempts"`
+	Successes        uint64  `json:"successes"`
+	Fallbacks        uint64  `json:"fallbacks"`
+	Rejections       uint64  `json:"rejections"`
+	Cohesion         uint64  `json:"cohesion"`
+	CooldownSeconds  int     `json:"cooldown_seconds"`
+	CohesionRatio    float64 `json:"cohesion_ratio"`
+	CohesionMinPeers int     `json:"cohesion_min_peers"`
 }
 
 // PhiFailureDetectorHealth is the /health/detailed phi detector block (#1459).
@@ -439,6 +463,18 @@ func (m *MetricsCollector) AddAuditPruned(n uint64) { m.auditPrunedTotal.Add(n) 
 // IncRebalanceFailures counts rebalance pushes that failed or were aborted.
 func (m *MetricsCollector) IncRebalanceFailures() { m.rebalanceFailures.Add(1) }
 
+// #1451 load-redirect counters.
+func (m *MetricsCollector) IncLoadRedirectAttempts()   { m.loadRedirectAttempts.Add(1) }
+func (m *MetricsCollector) IncLoadRedirectSuccesses()  { m.loadRedirectSuccesses.Add(1) }
+func (m *MetricsCollector) IncLoadRedirectFallbacks()  { m.loadRedirectFallbacks.Add(1) }
+func (m *MetricsCollector) IncLoadRedirectRejections() { m.loadRedirectRejections.Add(1) }
+func (m *MetricsCollector) IncLoadRedirectCohesion()   { m.loadRedirectCohesion.Add(1) }
+
+// SetLoadRedirectStatus installs the optional #1451 load-redirect snapshot.
+func (m *MetricsCollector) SetLoadRedirectStatus(fn func() LoadRedirectStatus) {
+	m.loadRedirectStatus = fn
+}
+
 // SetStorageStats installs the optional scrape-time storage/CAS gauge source
 // (R5 phase 2). A nil source is allowed and skips those gauges.
 func (m *MetricsCollector) SetStorageStats(s storageStatsProvider) { m.storageOverride = s }
@@ -593,6 +629,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeGossipTunablesMetrics(w)
 	m.writePhiMetrics(w)
 	m.writeAccessHeatMetrics(w)
+	m.writeLoadRedirectMetrics(w)
 	m.writeClusterMetrics(w)
 	writeMultipartGauges(w)
 	m.writeLatencyHistograms(w)
@@ -765,6 +802,30 @@ func (m *MetricsCollector) writeAccessHeatMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_access_heat_evictions_fallback_total Shed blobs with no observed heat.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_access_heat_evictions_fallback_total counter\n")
 	_, _ = fmt.Fprintf(w, "momo_access_heat_evictions_fallback_total %d\n", st.EvictionsFallback)
+}
+
+// writeLoadRedirectMetrics emits #1451 load redirection counters. Zero values
+// render when no status provider is installed.
+func (m *MetricsCollector) writeLoadRedirectMetrics(w io.Writer) {
+	st := LoadRedirectStatus{}
+	if m.loadRedirectStatus != nil {
+		st = m.loadRedirectStatus()
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_attempts_total Read redirects attempted.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_attempts_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_load_redirect_attempts_total %d\n", st.Attempts)
+	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_successes_total Read redirects served by peer.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_successes_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_load_redirect_successes_total %d\n", st.Successes)
+	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_fallbacks_total Read redirects that fell back locally.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_fallbacks_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_load_redirect_fallbacks_total %d\n", st.Fallbacks)
+	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_rejections_total Read redirects declined by policy.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_rejections_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_load_redirect_rejections_total %d\n", st.Rejections)
+	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_cohesion_total Read redirects triggered by swarm cohesion.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_cohesion_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_load_redirect_cohesion_total %d\n", st.Cohesion)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional
@@ -1018,6 +1079,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		PhiFailureDetector *PhiFailureDetectorHealth `json:"phi_failure_detector,omitempty"`
 		// AccessHeat is omitted when the storage provider lacks AccessHeatStats (#1442).
 		AccessHeat *AccessHeatHealth `json:"access_heat,omitempty"`
+		// LoadRedirect is omitted when load redirection is not configured (#1451).
+		LoadRedirect *LoadRedirectHealth `json:"load_redirect,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -1120,6 +1183,22 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var loadRedirect *LoadRedirectHealth
+	if m.loadRedirectStatus != nil {
+		st := m.loadRedirectStatus()
+		loadRedirect = &LoadRedirectHealth{
+			Enabled:          st.Enabled,
+			Attempts:         st.Attempts,
+			Successes:        st.Successes,
+			Fallbacks:        st.Fallbacks,
+			Rejections:       st.Rejections,
+			Cohesion:         st.Cohesion,
+			CooldownSeconds:  st.CooldownSeconds,
+			CohesionRatio:    st.CohesionRatio,
+			CohesionMinPeers: st.CohesionMinPeers,
+		}
+	}
+
 	var accessHeat *AccessHeatHealth
 	if hp, ok := m.storageOverride.(accessHeatStatsProvider); ok && hp != nil {
 		st := hp.AccessHeatStats()
@@ -1168,6 +1247,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		GossipTunables:          gossipTunables,
 		PhiFailureDetector:      phiHealth,
 		AccessHeat:              accessHeat,
+		LoadRedirect:            loadRedirect,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`
