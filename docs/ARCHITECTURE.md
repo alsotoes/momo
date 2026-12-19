@@ -1012,3 +1012,10 @@ legacy fallback. `RetireTenantKey` removes a version so blobs only under it
 fail closed, and retiring the last key removes tenant access (crypto-shredding).
 No silent re-encryption; startup key-registry/secret-provider binding remains
 follow-up integration.
+
+
+### Metadata Search (#1465)
+`CASStore.SearchMetadata(MetadataFilter)` provides deterministic sorted
+filtering over namespace metadata with prefix/suffix/hash/size/time bounds and
+an output limit (default 100, cap 1000). It scans the namespace bucket without
+adding a secondary index; invalid ranges return `EINVAL`.
