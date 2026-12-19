@@ -80,7 +80,8 @@ func (t *TenantEncryptedBlobStore) GetBlob(hash string) (io.ReadCloser, error) {
 
 // RotateTenantKey makes keyID/keyHex the active tenant key while retaining
 // older keys for decrypting existing blobs (bounded to 8 versions) (#1445).
-func (t *TenantEncryptedBlobStore) RotateTenantKey(tenantID, keyID, keyHex string) error {
+func (t *TenantEncryptedBlobStore) RotateTenantKey(tenantID, keyID, keyHex string) (err error) {
+	defer common.RecoverErr("TenantEncryptedBlobStore.RotateTenantKey", &err)
 	if tenantID == "" || keyID == "" {
 		return fmt.Errorf("rotation requires tenant id and key id: %w", syscall.EINVAL)
 	}
@@ -107,7 +108,8 @@ func (t *TenantEncryptedBlobStore) RotateTenantKey(tenantID, keyID, keyHex strin
 
 // RetireTenantKey removes a key version so blobs encrypted under it fail
 // closed (crypto-shredding) unless another retained key can read them (#1445).
-func (t *TenantEncryptedBlobStore) RetireTenantKey(tenantID, keyID string) error {
+func (t *TenantEncryptedBlobStore) RetireTenantKey(tenantID, keyID string) (err error) {
+	defer common.RecoverErr("TenantEncryptedBlobStore.RetireTenantKey", &err)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	list, ok := t.ciphers[tenantID]
@@ -157,7 +159,13 @@ func (t *TenantEncryptedBlobStore) PutBlobForTenant(tenantID, hash string, conte
 // GetBlobForTenant decrypts a tenant blob; missing key fails closed, missing
 // tenant copy falls back to legacy node-wide blob when available. Never looks
 // in another tenant's namespace (cross-tenant denial).
-func (t *TenantEncryptedBlobStore) GetBlobForTenant(tenantID, hash string) (io.ReadCloser, error) {
+func (t *TenantEncryptedBlobStore) GetBlobForTenant(tenantID, hash string) (result io.ReadCloser, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in TenantEncryptedBlobStore.GetBlobForTenant: %v", r)
+			result, err = nil, fmt.Errorf("panic in tenant get: %v: %w", r, syscall.EIO)
+		}
+	}()
 	t.mu.RLock()
 	list, ok := t.ciphers[tenantID]
 	t.mu.RUnlock()
