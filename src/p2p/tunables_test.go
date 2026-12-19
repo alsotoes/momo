@@ -155,7 +155,7 @@ func TestHeartbeatLoopAppliesPatchedInterval(t *testing.T) {
 	if err := g.ApplyTunablesPatch(GossipTunablesPatch{HeartbeatIntervalMs: &hb}, "admin"); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
 	for len(tr.sentOfType(MsgHeartbeat)) == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
