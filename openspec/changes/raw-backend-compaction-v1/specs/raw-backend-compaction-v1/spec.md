@@ -1,50 +1,53 @@
-# Reclaim Deleted Space on the Raw Block Backend
+# Raw Backend Space Reclamation
 
 ## Purpose
 
 > GitHub Issue URL: https://github.com/alsotoes/momo/issues/1460
 
-Prevent deleted blobs from permanently consuming raw device capacity while preserving crash-safe allocation state.
+Reclaim deleted raw backend extents via a persisted coalescing free list while
+preserving live blobs, restart recovery, and POSIX error behavior.
 
 ## ADDED Requirements
 
-### Requirement: Reusable Space After Delete
+### Requirement: Persisted free-extent reuse
 
-Deleting a blob SHALL make its extent eligible for reuse or reclamation without affecting live blobs.
+`DeleteBlob` SHALL return deleted extents to the persisted free list and merge
+adjacent ranges; `PutBlob` SHALL reuse the first fitting extent before bumping
+the high-water offset. Free list and allocation table updates SHALL commit in
+one bbolt transaction.
 
-#### Scenario: Delete then reuse
-**Given** a raw backend containing multiple blobs
-**When** one blob is deleted and another is written
-**Then** reclaimed/reusable space bounds device growth and live blobs remain readable
+#### Scenario: Reuse keeps high-water bounded
 
-### Requirement: Crash-Safe Allocation Recovery
+**Given** two 10-byte blobs allocated, one deleted, and a new 10-byte blob put
+**When** reuse runs
+**Then** the new blob occupies the freed extent and capacity stays 20 bytes
 
-Allocation/compaction state SHALL survive crash and restart without losing or double-allocating live extents.
+#### Scenario: Adjacent deletes coalesce
 
-#### Scenario: Restart after delete
-**Given** a blob is deleted and the process restarts
-**When** the raw backend reopens
-**Then** the allocation table is consistent and the live blob's hash reads correctly
+**Given** two adjacent extents deleted
+**When** the free list is inspected
+**Then** free bytes equal their sum (20)
 
-#### Scenario: Crash during compaction
-**Given** compaction is interrupted by crash
-**When** the backend reopens
-**Then** no live blob is lost and incomplete compaction state is recovered or discarded safely
+### Requirement: Crash-safe restart recovery
 
-### Requirement: Bounded Maintenance and Errors
+Free extents and allocations SHALL survive restart; data is written before the
+allocation commit so a crash cannot corrupt a live blob.
 
-Reclamation SHALL be bounded, observable, and map failures to POSIX errors including ENOSPC.
+#### Scenario: Restart preserves reusable space
 
-#### Scenario: Device full
-**Given** no reclaimable or free space remains
-**When** a write is attempted
-**Then** it fails with ENOSPC and leaves existing allocation state unchanged
+**Given** a deleted extent and store close/reopen
+**When** a new blob is put
+**Then** it reuses the free extent and capacity does not grow
 
-### Requirement: Device Limits and Guardrails
+### Requirement: Space telemetry and POSIX errors
 
-Writes SHALL enforce configured maximum object size and overflow-safe int64 offsets.
+`SpaceUsage` SHALL expose used/free/fragmented/capacity bytes; `CASStore`
+forwards it and `/metrics` emits `momo_raw_*` gauges when active. Oversized
+objects (`EFBIG`), overflow (`EIO`), dedup no-op, and ENOSPC (`ENOSPC`) SHALL
+remain explicit.
 
-#### Scenario: Oversized object
-**Given** an object larger than the resolved max object size
-**When** it is written
-**Then** the write is refused without advancing the allocator
+#### Scenario: Raw metrics exposed
+
+**Given** an active raw backend provider
+**When** metrics are scraped
+**Then** used/free/fragmented/capacity gauges appear

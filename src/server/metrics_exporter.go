@@ -52,6 +52,11 @@ type storageStatsProvider interface {
 	ScrubStatus() (running bool, lastRun int64, errors uint64)
 }
 
+// rawSpaceStatsProvider is the optional raw-backend space source (#1460).
+type rawSpaceStatsProvider interface {
+	RawSpaceStats() (used, free, fragmented, capacity int64, ok bool)
+}
+
 // metadataHintStatsProvider is the optional scrape-time pending-hint source
 // implemented by CASStore (#1446).
 type metadataHintStatsProvider interface {
@@ -685,6 +690,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 
 	m.writeReplicationClockSkewMetrics(w)
 	m.writeStorageMetrics(w)
+	m.writeRawSpaceMetrics(w)
 	m.writeMetadataHintMetrics(w)
 	m.writeConnectionCapacityMetrics(w)
 	m.writeGossipTunablesMetrics(w)
@@ -966,6 +972,27 @@ func (m *MetricsCollector) writeReadCacheMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_read_cache_bytes Cached bytes.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_read_cache_bytes gauge\n")
 	_, _ = fmt.Fprintf(w, "momo_read_cache_bytes %d\n", st.Bytes)
+}
+
+// writeRawSpaceMetrics emits raw-backend used/free/fragmented/capacity bytes
+// when the backend exposes raw space accounting (#1460).
+func (m *MetricsCollector) writeRawSpaceMetrics(w io.Writer) {
+	p, ok := m.storageOverride.(rawSpaceStatsProvider)
+	if !ok || p == nil {
+		return
+	}
+	used, free, fragmented, capacity, active := p.RawSpaceStats()
+	if !active {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_raw_used_bytes Raw backend live bytes.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_raw_used_bytes gauge\nmomo_raw_used_bytes %d\n", used)
+	_, _ = fmt.Fprintf(w, "# HELP momo_raw_free_bytes Raw backend reusable free bytes.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_raw_free_bytes gauge\nmomo_raw_free_bytes %d\n", free)
+	_, _ = fmt.Fprintf(w, "# HELP momo_raw_fragmented_bytes Raw backend fragmented free bytes.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_raw_fragmented_bytes gauge\nmomo_raw_fragmented_bytes %d\n", fragmented)
+	_, _ = fmt.Fprintf(w, "# HELP momo_raw_capacity_bytes Raw backend capacity/watermark bytes.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_raw_capacity_bytes gauge\nmomo_raw_capacity_bytes %d\n", capacity)
 }
 
 // writeStorageMetrics emits R5 phase 2 storage/CAS gauges from the optional

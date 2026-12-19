@@ -4,33 +4,36 @@ github_issue_url: https://github.com/alsotoes/momo/issues/1460
 github_issue_title: "feat(storage): reclaim deleted space on the raw block backend"
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
-github_issue_labels: [enhancement, automation, design, triage]
+github_issue_labels: [enhancement, automation, severity:medium, design]
 github_pr_id:
 ---
-# Change: Reclaim Deleted Space on the Raw Block Backend
+# Change: Raw Backend Space Reclamation
 
 **Related Issues:**
-- https://github.com/alsotoes/momo/issues/1460 (business brief)
-- https://github.com/alsotoes/momo/issues/1439 (recovery QoS)
-- https://github.com/alsotoes/momo/issues/1413 (object-size limits)
+- https://github.com/alsotoes/momo/issues/1460 (tracking)
 
 ## Why
 
-`RawBlobStore` uses a bump allocator and never reclaims deleted blob space (`src/storage/raw_blobstore.go` notes a future compaction pass). Deleted/replaced objects fragment the device and can exhaust it despite free logical space; volume/adaptive backends already punch holes.
+RawBlobStore used a bump allocator that never reclaimed deleted extents, so
+churn could exhaust the device. Deleted space must become reusable without
+losing live blobs or breaking restart recovery.
 
 ## What Changes
 
-- Add space reclamation to the raw backend: extent/free-list reuse and/or crash-safe compaction, preserving the `raw_alloc` allocation table and restart recovery.
-- Provide bounded/background maintenance with progress and space metrics; clear ENOSPC behavior when the device is full.
-- Preserve dedup/idempotent PutBlob and oversized-object guard using configured limits.
+- Persisted free-extent list in `raw_free` bbolt bucket: `DeleteBlob` returns
+  the deleted extent to the list and coalesces adjacent extents; startup loads
+  extents; free list is committed atomically with allocation table changes.
+- `PutBlob` spools input to a temp file (known length), reuses the first
+  fitting free extent (splitting remainder) or bumps `nextOffset`; writes data
+  before committing allocation/free-list in one bbolt transaction. Crash before
+  commit leaks at most the new region, never corrupts live allocations; crash
+  recovery is from persisted alloc/free tables. Oversized-object and overflow
+  validation preserved; ENOSPC maps to POSIX ENOSPC.
+- `SpaceUsage()` reports live, reusable free, fragmented, capacity bytes;
+  `CASStore.RawSpaceStats()` forwards; Prometheus `momo_raw_{used,free,fragmented,capacity}_bytes`.
+- Dedup/idempotency unchanged (existing hash no-op). Docs/OpenSpec/ADR/blog.
 
 ## Non-Goals
 
-- Changing the raw blob on-disk representation without versioned migration.
-- Replacing volume/adaptive backends with raw storage.
-
-## Impact
-
-- **Principles**: Multi-Backend, Fast Recovery, adaptive capacity/homeostasis.
-- **Storage**: freed space becomes reusable after deletion; existing live blobs remain readable across restart.
-- **Operations**: exposes used/free/fragmented bytes and compaction health.
+- No on-disk blob format change, no online rewriting compaction pass (free-list
+  reuse is the bounded reclamation), no new dependency.

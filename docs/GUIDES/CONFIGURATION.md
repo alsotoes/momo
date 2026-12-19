@@ -1349,3 +1349,14 @@ Deletion uses `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)` to return
 space to the filesystem; on filesystems without hole-punch support the needle
 is tombstoned instead. On startup the active volume is truncated to the last
 committed offset, so a crash mid-write cannot leave a partial needle.
+
+
+### Raw backend space reclamation (#1460)
+
+The raw block backend persists a coalescing free-extent list alongside its
+allocation table (`raw_alloc.db` `raw_free` bucket). Deleted blob extents are
+reused by later writes (first fit) before advancing the high-water offset;
+adjacent deleted extents merge. Data is written before the allocation commit in
+one bbolt transaction, so restart recovery preserves live blobs and reusable
+space. `SpaceUsage`/`/metrics` expose `momo_raw_{used,free,fragmented,capacity}_bytes`.
+No config key is required; ENOSPC is returned when the device is full.

@@ -960,3 +960,13 @@ collection. Pinned blobs remain ordinary blobs for scrub/rebuild/rebalance and
 survive restart; they are never counted as replicas. Pin API is storage-internal
 (callers enforce authorization) and never bypasses Object Lock. Existing
 objects default unpinned and GC behavior is unchanged.
+
+
+### Raw Backend Space Reclamation (#1460)
+RawBlobStore persists a coalescing free-extent list (`raw_free` bucket) next
+to `raw_alloc`; deleted hash extents return to the list and new writes reuse
+the first fitting extent before bumping the high-water offset. Put spools to a
+temp file for exact length, writes data first, then commits allocation and
+free-list changes in one bbolt transaction (crash-safe; restart reloads both).
+SpaceUsage and `momo_raw_{used,free,fragmented,capacity}_bytes` report state;
+ENOSPC/EFBIG/overflow errors remain explicit.

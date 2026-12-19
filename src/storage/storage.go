@@ -298,6 +298,18 @@ type CASStore struct {
 	cacheMaxSize int
 }
 
+// RawSpaceStats forwards raw-backend space accounting when the blob backend
+// exposes it (#1460): used, free-reusable, fragmented, capacity bytes.
+func (s *CASStore) RawSpaceStats() (used, free, fragmented, capacity int64, ok bool) {
+	if p, ok2 := s.blobs.(interface {
+		SpaceUsage() (int64, int64, int64, int64)
+	}); ok2 {
+		u, f, fr, c := p.SpaceUsage()
+		return u, f, fr, c, true
+	}
+	return 0, 0, 0, 0, false
+}
+
 // cachedMeta holds a metadata entry with expiry time
 type cachedMeta struct {
 	meta   common.FileMetadata
