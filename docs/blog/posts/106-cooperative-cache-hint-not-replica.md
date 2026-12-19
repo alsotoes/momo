@@ -12,7 +12,7 @@ categories:
   - p2p
 summary: "Add an opt-in bounded server read cache, bounded gossip cache advertisements used only to prefer a healthy placement peer, and an optional hash-verified persistent client cache with TTL, LRU eviction, and corrupt/stale fallback."
 artifacts: [{type: spec, path: openspec/changes/cooperative-cache-v1}, {type: adr, path: docs/adr/0117-cooperative-cache-v1.md}, {type: issue, id: "1466"}]
-related: ["104-cold-data-from-access-heat", "105-load-redirect-one-verified-hop"]
+related: ["104-cold-data-from-access-heat", "105-load-redirect-one-verified-hop", "107-compress-before-encrypt"]
 difficulty: "intermediate"
 pattern: "cache-as-hint"
 teaches:
