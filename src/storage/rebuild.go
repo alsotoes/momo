@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -204,25 +206,30 @@ func (s *CASStore) rebuildSet() ([]string, error) {
 // verified survivor, respecting the source's R1 failure-domain placement. It
 // never propagates unverified bytes (R2-C4): every restore stream is either a
 // locally re-verified copy or a verified fetch.
+func (s *CASStore) rebuildQoSAcquire(hash string) (func(), error) {
+	q := s.recoveryQoS.Load()
+	if q == nil {
+		return func() {}, nil
+	}
+	if err := q.WaitDone(context.Background(), s.closeCh, RecoveryRebuild, 1, 1); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			log.Printf("STORAGE REBUILD: qos wait failed for %s: %v", hash, err)
+		}
+		return nil, err
+	}
+	return q.AcquireDone(context.Background(), s.closeCh)
+}
+
 func (s *CASStore) repairBlob(hash string, cfg RebuildConfig) {
 	src := cfg.Source
 	if src == nil || cfg.Target <= 0 {
 		return
 	}
-	if q := s.recoveryQoS.Load(); q != nil {
-		if qerr := q.Wait(s.closeCtx, RecoveryRebuild, 1, 1); qerr != nil {
-			if s.closeCtx.Err() != nil {
-				return
-			}
-			log.Printf("STORAGE REBUILD: qos wait failed for %s: %v", hash, qerr)
-			return
-		}
-		release, aerr := q.Acquire(s.closeCtx)
-		if aerr != nil {
-			return
-		}
-		defer release()
+	release, qerr := s.rebuildQoSAcquire(hash)
+	if qerr != nil {
+		return
 	}
+	defer release()
 	select {
 	case <-s.rebuildDone:
 		return

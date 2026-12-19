@@ -61,7 +61,7 @@ func newQoSBucket(rate float64) *qosBucket {
 	return &qosBucket{rate: rate, burst: burst, tokens: burst, last: time.Now()}
 }
 
-func (b *qosBucket) wait(ctx context.Context, n float64) error {
+func (b *qosBucket) wait(ctx context.Context, done <-chan struct{}, n float64) error {
 	if b == nil || n <= 0 {
 		return nil
 	}
@@ -70,7 +70,7 @@ func (b *qosBucket) wait(ctx context.Context, n float64) error {
 		if chunk > b.burst {
 			chunk = b.burst
 		}
-		if err := b.waitChunk(ctx, chunk); err != nil {
+		if err := b.waitChunk(ctx, done, chunk); err != nil {
 			return err
 		}
 		n -= chunk
@@ -78,7 +78,7 @@ func (b *qosBucket) wait(ctx context.Context, n float64) error {
 	return nil
 }
 
-func (b *qosBucket) waitChunk(ctx context.Context, n float64) error {
+func (b *qosBucket) waitChunk(ctx context.Context, done <-chan struct{}, n float64) error {
 	for {
 		now := time.Now()
 		b.tokens += now.Sub(b.last).Seconds() * b.rate
@@ -97,6 +97,9 @@ func (b *qosBucket) waitChunk(ctx context.Context, n float64) error {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-done:
+			timer.Stop()
+			return context.Canceled
 		case <-timer.C:
 		}
 	}
@@ -149,12 +152,17 @@ func (q *RecoveryQoS) ObserveForeground(latencyMs, diskPercent float64) {
 // writtenBytesWait is a helper for byte-rate classes; rates not configured
 // for a class are unlimited.
 func (q *RecoveryQoS) Wait(ctx context.Context, class RecoveryClass, ops, bytes int64) error {
+	return q.WaitDone(ctx, nil, class, ops, bytes)
+}
+
+// WaitDone is Wait with an extra cancellation channel (store shutdown).
+func (q *RecoveryQoS) WaitDone(ctx context.Context, done <-chan struct{}, class RecoveryClass, ops, bytes int64) error {
 	if q == nil {
 		return nil
 	}
 	q.waits.Add(1)
 	q.bytes.Add(uint64(bytes))
-	if err := q.waitWhilePaused(ctx); err != nil {
+	if err := q.waitWhilePaused(ctx, done); err != nil {
 		return err
 	}
 	q.mu.Lock()
@@ -162,17 +170,17 @@ func (q *RecoveryQoS) Wait(ctx context.Context, class RecoveryClass, ops, bytes 
 	byteBucket := q.byteBuckets[class]
 	q.mu.Unlock()
 	if bucket != nil {
-		if err := bucket.wait(ctx, float64(ops)); err != nil {
+		if err := bucket.wait(ctx, done, float64(ops)); err != nil {
 			return err
 		}
 	}
 	if byteBucket != nil && bytes > 0 {
-		return byteBucket.wait(ctx, float64(bytes))
+		return byteBucket.wait(ctx, done, float64(bytes))
 	}
 	return nil
 }
 
-func (q *RecoveryQoS) waitWhilePaused(ctx context.Context) error {
+func (q *RecoveryQoS) waitWhilePaused(ctx context.Context, done <-chan struct{}) error {
 	for {
 		q.mu.Lock()
 		paused := q.paused
@@ -186,6 +194,9 @@ func (q *RecoveryQoS) waitWhilePaused(ctx context.Context) error {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-done:
+			timer.Stop()
+			return context.Canceled
 		case <-timer.C:
 		}
 	}
@@ -193,6 +204,11 @@ func (q *RecoveryQoS) waitWhilePaused(ctx context.Context) error {
 
 // Acquire acquires a concurrency slot (or no-op when unlimited).
 func (q *RecoveryQoS) Acquire(ctx context.Context) (func(), error) {
+	return q.AcquireDone(ctx, nil)
+}
+
+// AcquireDone is Acquire with an extra cancellation channel.
+func (q *RecoveryQoS) AcquireDone(ctx context.Context, done <-chan struct{}) (func(), error) {
 	if q == nil || q.sem == nil {
 		return func() { /* unlimited: no slot to release */ }, nil
 	}
@@ -208,6 +224,8 @@ func (q *RecoveryQoS) Acquire(ctx context.Context) (func(), error) {
 		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-done:
+		return nil, context.Canceled
 	}
 }
 

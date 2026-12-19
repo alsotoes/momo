@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
@@ -287,10 +286,9 @@ type CASStore struct {
 	// Shared background I/O scheduler (#1439). Nil until EnableRecoveryQoS.
 	recoveryQoS atomic.Pointer[RecoveryQoS]
 
-	// Store lifetime context canceled at the start of Close (#1512), so QoS
+	// Store lifetime channel closed at the start of Close (#1512), so QoS
 	// waits/acquires in scrub/rebuild cannot block shutdown while paused.
-	closeCtx    context.Context
-	closeCancel context.CancelFunc
+	closeCh chan struct{}
 
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
@@ -371,7 +369,6 @@ func newCASStore(dataDir string, blobs BlobStore, opts ...func(*CASStore)) (*CAS
 		return nil, err
 	}
 
-	closeCtx, closeCancel := context.WithCancel(context.Background())
 	s := &CASStore{
 		db:           db,
 		base:         dataDir,
@@ -379,8 +376,7 @@ func newCASStore(dataDir string, blobs BlobStore, opts ...func(*CASStore)) (*CAS
 		gcDone:       make(chan struct{}),
 		scrubDone:    make(chan struct{}),
 		rebuildDone:  make(chan struct{}),
-		closeCtx:     closeCtx,
-		closeCancel:  closeCancel,
+		closeCh:      make(chan struct{}),
 		VerifyOnRead: true,
 		verifier:     everyReadVerifier{},
 		metaCache:    make(map[string]*cachedMeta),
@@ -397,8 +393,8 @@ func newCASStore(dataDir string, blobs BlobStore, opts ...func(*CASStore)) (*CAS
 // goroutines to finish. It is idempotent: repeated calls are safe.
 func (s *CASStore) Close() error {
 	s.closeOnce.Do(func() {
-		if s.closeCancel != nil {
-			s.closeCancel()
+		if s.closeCh != nil {
+			close(s.closeCh)
 		}
 		if s.gcDone != nil {
 			close(s.gcDone)

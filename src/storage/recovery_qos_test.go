@@ -137,3 +137,58 @@ func TestCASStoreCloseCancelsPausedQoSWait(t *testing.T) {
 		t.Fatal("Close hung while QoS paused")
 	}
 }
+
+func TestRecoveryQoSWaitDoneAndAcquireDoneCancel(t *testing.T) {
+	q, err := newRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, PauseLatencyMs: 10, ResumeLatencyMs: 5, MaxConcurrency: 1})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	q.ObserveForeground(100, 0)
+	done := make(chan struct{})
+	close(done)
+	if err := q.WaitDone(context.Background(), done, RecoveryScrub, 1, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitDone err=%v want Canceled", err)
+	}
+	q.ObserveForeground(0, 0)
+	rel, err := q.AcquireDone(context.Background(), done)
+	if err != nil || rel == nil {
+		t.Fatalf("AcquireDone closed done should acquire immediately: %v", err)
+	}
+	rel()
+	// Fill slot then cancel a second acquire.
+	rel2, err := q.AcquireDone(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("acquire2: %v", err)
+	}
+	if _, err := q.AcquireDone(context.Background(), done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("blocked AcquireDone err=%v want Canceled", err)
+	}
+	rel2()
+	// Bucket wait done cancellation.
+	q2, _ := newRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, ScrubOpsPerSec: 1})
+	if err := q2.WaitDone(context.Background(), done, RecoveryScrub, 2, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("bucket WaitDone err=%v want Canceled", err)
+	}
+}
+
+func TestRecoveryQoSStoreCloseChCancelsBackgroundHelpers(t *testing.T) {
+	s, err := NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	if err := s.EnableRecoveryQoS(common.ConfigurationRecoveryQoS{Enabled: true, PauseLatencyMs: 10, ResumeLatencyMs: 5}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	s.RecoveryQoS().ObserveForeground(100, 0)
+	_ = s.Close()
+	if _, ok := <-s.closeCh; ok {
+		t.Fatal("closeCh must be closed")
+	}
+	canceled, _, err := s.scrubWithQoS("h")
+	if err != nil || !canceled {
+		t.Fatalf("scrubWithQoS after close = canceled=%v err=%v", canceled, err)
+	}
+	if _, err := s.rebuildQoSAcquire("h"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("rebuildQoSAcquire after close err=%v", err)
+	}
+}
