@@ -105,6 +105,23 @@ func TestClientCacheEligibleAndRemove(t *testing.T) {
 	}
 }
 
+func TestClientCacheStoreRejectsInvalid(t *testing.T) {
+	cfg := cacheTestConfig(t.TempDir(), 4, 60)
+	// Oversized payload is ignored.
+	big := []byte("too-long")
+	clientCacheStore(cfg, "n", common.HashBytes(big), big)
+	// Hash mismatch is ignored.
+	clientCacheStore(cfg, "n", common.HashBytes([]byte("other")), big[:1])
+	// Invalid content hash never creates files.
+	clientCacheStore(cfg, "n", "bad", []byte("x"))
+	if _, err := os.Stat(filepath.Join(cfg.ClientCache.Dir, "blobs")); !os.IsNotExist(err) {
+		t.Fatal("invalid stores must not create cache entries")
+	}
+	if dir, err := clientCacheDir(common.Configuration{ClientCache: common.ConfigurationClientCache{Dir: ""}}); err != nil || dir == "" {
+		t.Fatalf("default dir: %q %v", dir, err)
+	}
+}
+
 func TestClientCacheOPRFDisabled(t *testing.T) {
 	cfg := cacheTestConfig(t.TempDir(), 64, 60)
 	cfg.Global.OPRFEnabled = true

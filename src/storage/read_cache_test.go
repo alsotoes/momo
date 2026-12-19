@@ -127,6 +127,51 @@ func TestReadCacheHashesRemoveAndBounds(t *testing.T) {
 	}
 }
 
+func TestReadCacheStreamAbortAndHashes(t *testing.T) {
+	s, err := NewCASStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	payload := []byte("too-big-for-tiny-cache")
+	h := common.HashBytes(payload)
+	if err := s.Put("obj", h, int64(len(payload)), "", bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	s.EnableReadCache(4, time.Minute) // payload exceeds budget: capture must abort
+	rc, err := s.openVerifiedBlob(h)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, payload) {
+		t.Fatal("oversized read must still return bytes")
+	}
+	if st := s.ReadCacheStats(); st.Entries != 0 {
+		t.Fatalf("oversized payload must not cache: %+v", st)
+	}
+	if hashes := s.ReadCacheHashes(8); len(hashes) != 0 {
+		t.Fatalf("hashes = %v", hashes)
+	}
+	// Arm a cache manually, then verify Hashes/read-cache metadata.
+	s.EnableReadCache(0, 0) // invalid bounds ignored
+	s.EnableReadCache(64, time.Minute)
+	c := s.readCache.Load()
+	a := []byte("aaaa")
+	c.Put(common.HashBytes(a), a)
+	if hashes := s.ReadCacheHashes(8); len(hashes) != 1 || hashes[0] != common.HashBytes(a) {
+		t.Fatalf("hashes = %v", hashes)
+	}
+	// Short read/Close before EOF must not populate.
+	rc2 := &cachedReadCloser{rc: io.NopCloser(strings.NewReader("partial")), hash: h, cache: c}
+	_, _ = rc2.Read(make([]byte, 2))
+	_ = rc2.Close()
+	if _, ok := c.Get(h); ok {
+		t.Fatal("partial read must not cache")
+	}
+}
+
 func TestReadCacheDisabledNoOp(t *testing.T) {
 	s, err := NewCASStore(t.TempDir())
 	if err != nil {
