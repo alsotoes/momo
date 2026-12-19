@@ -1850,9 +1850,6 @@ func defaultStorageConfig() ConfigurationStorage {
 		Durability:         "",
 		MultipartUploadTTL: "24h",
 		MaxObjectSize:      DefaultMaxObjectSize,
-		Compression:        "none",
-		CompressionLevel:   5,
-		CompressionMinSize: 1024,
 	}
 }
 
@@ -1926,27 +1923,6 @@ func loadStorageConfig(section *ini.Section) (ConfigurationStorage, error) {
 		cfg.Durability = durabilityName
 	} else {
 		cfg.Durability = ""
-	}
-
-	// #1426 transparent compression at rest.
-	cfg.Compression = section.Key("compression").String()
-	if cfg.Compression == "" {
-		cfg.Compression = "none"
-	}
-	if cfg.Compression != "none" && cfg.Compression != "gzip" {
-		return ConfigurationStorage{}, fmt.Errorf("invalid storage compression %q (valid: none, gzip): %w", cfg.Compression, syscall.EINVAL)
-	}
-	if lv, lerr := section.Key("compression_level").Int(); lerr == nil {
-		cfg.CompressionLevel = lv
-	}
-	if cfg.CompressionLevel < 1 || cfg.CompressionLevel > 9 {
-		return ConfigurationStorage{}, fmt.Errorf("[storage] compression_level must be in 1..9: %w", syscall.EINVAL)
-	}
-	if ms, merr := section.Key("compression_min_size").Int64(); merr == nil {
-		cfg.CompressionMinSize = ms
-	}
-	if cfg.CompressionMinSize <= 0 {
-		return ConfigurationStorage{}, fmt.Errorf("[storage] compression_min_size must be > 0: %w", syscall.EINVAL)
 	}
 
 	cfg.RebuildInterval, err = section.Key("rebuild_interval").Int()

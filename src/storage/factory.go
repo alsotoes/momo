@@ -100,17 +100,6 @@ func buildCAS(cfg common.ConfigurationStorage, daemon *common.Daemon, encKeyHex 
 		blobs = encBlobs
 	}
 
-	// #1426: compression sits above encryption (compress plaintext, then
-	// encrypt) so ciphertext is what the backend stores and reads invert both.
-	if cfg.Compression == "gzip" {
-		compBlobs, compErr := NewCompressedBlobStore(blobs, cfg, daemon.Data)
-		if compErr != nil {
-			_ = blobs.Close()
-			return nil, nil, fmt.Errorf("failed to initialize compressed blob store: %w", compErr)
-		}
-		blobs = compBlobs
-	}
-
 	// R3 durability profile (#931): once a durability barrier is installed,
 	// per-blob fsync in the local backend is disabled so the barrier owns
 	// durability at the ack boundary (fsync / group-commit / none) instead of

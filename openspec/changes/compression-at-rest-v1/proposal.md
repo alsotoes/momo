@@ -23,18 +23,10 @@ to clients and to the content-addressing contract.
 
 - `[storage] compression = none|gzip` (default none), `compression_level`, and
   `compression_min_size`.
-- A `CompressedBlobStore` wrapper placed **above** encryption (outermost
-  wrapper): plaintext -> compress -> encrypt -> backend, so stored bytes are
-  ciphertext and reads invert both layers (the earlier "below encryption"
-  wording was corrected during implementation research).
-- A small fixed 16-byte per-blob header carries magic `MOMC`, version, codec
-  (`0` raw, `1` gzip), and plaintext size. Blobs without a valid header (all
-  existing data) are read as raw. No expansion beyond the header: when gzip is
-  not smaller, the wrapper stores header + raw plaintext.
-- Bounded decompression: declared plaintext above the resolved max object size
-  is rejected with `EBADMSG`; reads enforce exact plaintext length and the gzip
-  trailer. Compression spools to temp files under the daemon data dir (bounded
-  memory; no goroutines added).
+- A `CompressedBlobStore` wrapper inserted below encryption: compress the
+  plaintext stream, then let the encryption layer wrap the result.
+- A small per-blob header carries magic, codec, and plaintext size. Blobs
+  without the header (all existing data) are read as raw.
 - Content hashing, deduplication, verify-on-read, scrub, and rebuild continue
   to operate on the plaintext.
 - Optional capabilities of the wrapped store (`SetSyncEnabled`, presence

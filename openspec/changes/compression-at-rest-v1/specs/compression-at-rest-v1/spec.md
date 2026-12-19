@@ -46,8 +46,7 @@ not the compressed bytes.
 
 ### Requirement: Composition and Capabilities
 
-Compression SHALL sit above encryption (outermost wrapper: plaintext ->
-compress -> encrypt -> backend) and SHALL forward optional wrapped-store
+Compression SHALL sit below encryption and SHALL forward optional wrapped-store
 capabilities used by durability and presence checks.
 
 #### Scenario: Encrypted compressed backend

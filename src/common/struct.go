@@ -329,14 +329,6 @@ type ConfigurationStorage struct {
 	// volume superblocks, larger ones go to the per-blob local layout.
 	// 0 or negative falls back to the default (1 MiB).
 	AdaptiveThreshold int64
-	// Compression selects transparent at-rest blob compression: "none"
-	// (default) or "gzip". Invalid values fail config load (#1426).
-	Compression string
-	// CompressionLevel is the gzip level (1..9, default 5) (#1426).
-	CompressionLevel int
-	// CompressionMinSize is the minimum plaintext size (bytes, >0, default
-	// 1024) eligible for compression (#1426).
-	CompressionMinSize int64
 	// MaxObjectSize is the object-size limit in bytes enforced by this store
 	// and every surface above it. Default 1 GiB; the ceiling is 5 TiB.
 	MaxObjectSize int64

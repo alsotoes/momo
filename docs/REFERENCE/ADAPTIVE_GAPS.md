@@ -45,7 +45,6 @@ Decision rules (from #1403):
 | Access heat for cold shedding | `access-heat-v1` | `[rebalance] access_heat_enabled` arms a bounded 4096-bucket lock-free access-heat sketch; R11 shed/join ordering prefers cold blobs with oldest-write fallback, decay/clear on shed/GC, and `access_heat` health + `momo_access_heat_*` telemetry (#1442). |
 | Load-aware read redirection + swarm cohesion | `load-redirect-v1` | `[load_redirect]` opt-in policy redirects reads on saturated nodes (or when local in-flight exceeds peer median × `cohesion_ratio`) to an alive, healthy, less-loaded placement replica; fresh reports, alive check, per-peer cooldown, one verified hop, local fallback, `load_redirect` health + `momo_load_redirect_*` telemetry; default off (#1451). |
 | Cooperative server cache + persistent client cache | `cooperative-cache-v1` | `[cache]` arms bounded hash-verified in-memory read cache with TTL/LRU, `MsgCache` advertises max 8 hashes for cache-aware load-redirect preference, `momo_read_cache_*` + health; `[client_cache]` adds validated per-tenant persistent client cache with atomic writes, TTL, eviction, corrupt/stale fallback; caches are hints only, never replicas (#1466). |
-| Transparent compression at rest | `compression-at-rest-v1` | `[storage] compression=none|gzip`, level 1..9, min size; outermost wrapper compresses plaintext then encrypts, 16-byte header with raw fallback and bounded decompression; content hash/verify stay plaintext (#1426). |
 
 ---
 
