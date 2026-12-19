@@ -69,6 +69,11 @@ type readCacheStatsProvider interface {
 	ReadCacheStats() storage.ReadCacheStats
 }
 
+// recoveryQoSStatsProvider is the optional background QoS source (#1439).
+type recoveryQoSStatsProvider interface {
+	RecoveryQoS() *storage.RecoveryQoS
+}
+
 // clusterStatsProvider is the optional scrape-time P2P/cluster gauge source
 // (R5 phase 3, #933). Implemented by the p2p transport/lease/scatter wiring.
 type clusterStatsProvider interface {
@@ -686,6 +691,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writePhiMetrics(w)
 	m.writeAccessHeatMetrics(w)
 	m.writeReadCacheMetrics(w)
+	m.writeRecoveryQoSMetrics(w)
 	m.writeAutoDrainMetrics(w)
 	m.writeLoadRedirectMetrics(w)
 	m.writeClusterMetrics(w)
@@ -884,6 +890,32 @@ func (m *MetricsCollector) writeLoadRedirectMetrics(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "# HELP momo_load_redirect_cohesion_total Read redirects triggered by swarm cohesion.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE momo_load_redirect_cohesion_total counter\n")
 	_, _ = fmt.Fprintf(w, "momo_load_redirect_cohesion_total %d\n", st.Cohesion)
+}
+
+// writeRecoveryQoSMetrics emits #1439 background scheduler telemetry.
+func (m *MetricsCollector) writeRecoveryQoSMetrics(w io.Writer) {
+	st := storage.RecoveryQoSStats{}
+	if p, ok := m.storageOverride.(recoveryQoSStatsProvider); ok && p != nil {
+		if q := p.RecoveryQoS(); q != nil {
+			st = q.Stats()
+		}
+	}
+	paused := 0
+	if st.Paused {
+		paused = 1
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_recovery_qos_paused Background work paused under pressure.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_recovery_qos_paused gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_recovery_qos_paused %d\n", paused)
+	_, _ = fmt.Fprintf(w, "# HELP momo_recovery_qos_throttled_total Background waits throttled.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_recovery_qos_throttled_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_recovery_qos_throttled_total %d\n", st.Throttled)
+	_, _ = fmt.Fprintf(w, "# HELP momo_recovery_qos_waits_total Background scheduler waits.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_recovery_qos_waits_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_recovery_qos_waits_total %d\n", st.Waits)
+	_, _ = fmt.Fprintf(w, "# HELP momo_recovery_qos_active Active background work slots.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_recovery_qos_active gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_recovery_qos_active %d\n", st.Active)
 }
 
 // writeAutoDrainMetrics emits #1450 self-drain counters and state.
@@ -1193,6 +1225,8 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		ReadCache *ReadCacheHealth `json:"read_cache,omitempty"`
 		// AutoDrain is omitted when self-drain is not enabled (#1450).
 		AutoDrain *AutoDrainHealth `json:"auto_drain,omitempty"`
+		// RecoveryQoS is omitted when the background scheduler is disabled (#1439).
+		RecoveryQoS *storage.RecoveryQoSStats `json:"recovery_qos,omitempty"`
 	}
 
 	uptime := time.Since(m.startTime).Seconds()
@@ -1295,6 +1329,14 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
+	var recoveryQoS *storage.RecoveryQoSStats
+	if p, ok := m.storageOverride.(recoveryQoSStatsProvider); ok && p != nil {
+		if q := p.RecoveryQoS(); q != nil {
+			st := q.Stats()
+			recoveryQoS = &st
+		}
+	}
+
 	var autoDrain *AutoDrainHealth
 	if m.autoDrainStatus != nil {
 		st := m.autoDrainStatus()
@@ -1388,6 +1430,7 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 		LoadRedirect:            loadRedirect,
 		ReadCache:               readCache,
 		AutoDrain:               autoDrain,
+		RecoveryQoS:             recoveryQoS,
 		PendingReplicationCount: pendingRep,
 		ScrubStatus: struct {
 			Running    bool   `json:"running"`

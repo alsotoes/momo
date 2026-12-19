@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -152,6 +153,28 @@ func (s *CASStore) runScrub() (err error) {
 
 	var quarantined []string
 	for _, hash := range hashes {
+		if q := s.recoveryQoS.Load(); q != nil {
+			if qerr := q.Wait(context.Background(), RecoveryScrub, 1, 1); qerr != nil {
+				return qerr
+			}
+			release, aerr := q.Acquire(context.Background())
+			if aerr != nil {
+				return aerr
+			}
+			canceled, ok, qerr := s.scrubBlob(hash)
+			release()
+			if qerr != nil {
+				log.Printf("STORAGE SCRUB: failed to verify blob %s: %v", hash, qerr)
+				continue
+			}
+			if canceled {
+				return nil
+			}
+			if ok {
+				quarantined = append(quarantined, hash)
+			}
+			continue
+		}
 		canceled, ok, qerr := s.scrubBlob(hash)
 		if qerr != nil {
 			log.Printf("STORAGE SCRUB: failed to verify blob %s: %v", hash, qerr)

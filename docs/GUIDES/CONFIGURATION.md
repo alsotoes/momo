@@ -262,6 +262,10 @@ This section controls the behavior of the decentralized polymorphic system and t
     | `momo_auto_drain_aborted_total` | counter | Safely aborted self-drains (#1450) |
     | `momo_auto_drain_draining` | gauge | Current draining state 0/1 (#1450) |
     | `momo_auto_drain_consecutive_unhealthy` | gauge | Consecutive unhealthy samples (#1450) |
+    | `momo_recovery_qos_paused` | gauge | Background work paused 0/1 (#1439) |
+    | `momo_recovery_qos_throttled_total` | counter | Background waits throttled (#1439) |
+    | `momo_recovery_qos_waits_total` | counter | Background scheduler waits (#1439) |
+    | `momo_recovery_qos_active` | gauge | Active background slots (#1439) |
 
     **Prometheus scrape config:**
     ```yaml
@@ -776,6 +780,16 @@ This section controls the Content-Addressable Storage (CAS) engine, including ba
     -   **Type:** String
     -   **Default:** (none; falls back to `daemon.drive`)
 
+
+### `[recovery_qos]` — Unified Background I/O QoS (#1439)
+
+Optional disabled-by-default shared scheduler for background scrub/rebuild (and future EC repair). Zero rates/concurrency mean unlimited, preserving historical behavior. `scrub_*` and `rebuild_*` token buckets are per-second; `max_concurrency` caps concurrent background slots; foreground latency/disk pressure pauses work with hysteresis (`pause_latency_ms` / `resume_latency_ms`, `disk_pause_percent`).
+
+-   **`enabled`** — Boolean, default `false`.
+-   **`scrub_bytes_per_sec`**, **`scrub_ops_per_sec`**, **`rebuild_bytes_per_sec`**, **`rebuild_ops_per_sec`** — `>= 0`, default `0` (unlimited).
+-   **`max_concurrency`** — `>= 0`, default `0` (unlimited).
+-   **`pause_latency_ms` / `resume_latency_ms`** — `>= 0`, `resume <= pause`; default `0`.
+-   **`disk_pause_percent`** — `0..100`, default `0` (disabled).
 
 ### `[consistency]` — Read Quorum Policy (#1443)
 

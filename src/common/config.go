@@ -43,6 +43,8 @@ const (
 	sectionAutoDrain = "auto_drain"
 	// sectionConsistency is the optional [consistency] section (#1443).
 	sectionConsistency = "consistency"
+	// sectionRecoveryQoS is the optional [recovery_qos] section (#1439).
+	sectionRecoveryQoS = "recovery_qos"
 	// sectionTenants is the name of the [tenants] section in the configuration file (R8, #936).
 	sectionTenants = "tenants"
 	// sectionACL is the prefix of the per-bucket ACL sections, `[acl.<bucket>]`.
@@ -312,6 +314,13 @@ func GetConfig(path string) (Configuration, error) {
 			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionConsistency, err)
 		}
 	}
+	config.RecoveryQoS = defaultRecoveryQoSConfig()
+	if qSec, qErr := cfg.GetSection(sectionRecoveryQoS); qErr == nil {
+		config.RecoveryQoS, err = loadRecoveryQoSConfig(qSec)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionRecoveryQoS, err)
+		}
+	}
 
 	// Load [momofs] section (optional). consistency=cached is deprecated:
 	// kernel-level consistency makes it redundant, so it is ignored with an
@@ -417,6 +426,30 @@ const (
 	defaultDomainBudgetSecs  = 10
 	defaultPlacementScanCap  = 64
 )
+
+func defaultRecoveryQoSConfig() ConfigurationRecoveryQoS {
+	return ConfigurationRecoveryQoS{}
+}
+
+func loadRecoveryQoSConfig(section *ini.Section) (ConfigurationRecoveryQoS, error) {
+	cfg := defaultRecoveryQoSConfig()
+	cfg.Enabled = section.Key("enabled").MustBool(false)
+	cfg.ScrubBytesPerSec = section.Key("scrub_bytes_per_sec").MustFloat64(0)
+	cfg.ScrubOpsPerSec = section.Key("scrub_ops_per_sec").MustFloat64(0)
+	cfg.RebuildBytesPerSec = section.Key("rebuild_bytes_per_sec").MustFloat64(0)
+	cfg.RebuildOpsPerSec = section.Key("rebuild_ops_per_sec").MustFloat64(0)
+	cfg.MaxConcurrency = section.Key("max_concurrency").MustInt(0)
+	cfg.PauseLatencyMs = section.Key("pause_latency_ms").MustFloat64(0)
+	cfg.ResumeLatencyMs = section.Key("resume_latency_ms").MustFloat64(0)
+	cfg.DiskPausePercent = section.Key("disk_pause_percent").MustFloat64(0)
+	if cfg.ScrubBytesPerSec < 0 || cfg.ScrubOpsPerSec < 0 || cfg.RebuildBytesPerSec < 0 ||
+		cfg.RebuildOpsPerSec < 0 || cfg.MaxConcurrency < 0 || cfg.DiskPausePercent < 0 ||
+		cfg.DiskPausePercent > 100 || cfg.PauseLatencyMs < 0 || cfg.ResumeLatencyMs < 0 ||
+		cfg.ResumeLatencyMs > cfg.PauseLatencyMs {
+		return ConfigurationRecoveryQoS{}, fmt.Errorf("invalid recovery_qos bounds: %w", syscall.EINVAL)
+	}
+	return cfg, nil
+}
 
 func defaultConsistencyConfig() ConfigurationConsistency {
 	return ConfigurationConsistency{ReadQuorum: "any"}

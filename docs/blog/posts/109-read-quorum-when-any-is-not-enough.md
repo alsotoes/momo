@@ -12,7 +12,7 @@ categories:
   - storage
 summary: "Add opt-in [consistency] read_quorum=any|quorum|all for metadata resolution and blob reads, counting responses/survivors, verifying survivor bytes, and returning EIO on shortfall while leaving the default any path unchanged."
 artifacts: [{type: spec, path: openspec/changes/read-consistency-v1}, {type: adr, path: docs/adr/0156-read-consistency-v1.md}, {type: issue, id: "1443"}]
-related: ["108-self-drain-with-a-safe-abort"]
+related: ["108-self-drain-with-a-safe-abort", "110-one-background-budget"]
 difficulty: "intermediate"
 pattern: "tunable-read-quorum"
 teaches:

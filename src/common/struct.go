@@ -522,6 +522,8 @@ type Configuration struct {
 	AutoDrain ConfigurationAutoDrain
 	// Consistency is the optional [consistency] read policy config (#1443).
 	Consistency ConfigurationConsistency
+	// RecoveryQoS is the optional [recovery_qos] background scheduler (#1439).
+	RecoveryQoS ConfigurationRecoveryQoS
 	// Cache is the optional [cache] server read-cache config (#1466).
 	Cache ConfigurationCache
 	// ClientCache is the optional [client_cache] persistent client cache (#1466).
@@ -629,6 +631,19 @@ type ConfigurationCoordinationFailover struct {
 	// Cooldown suppresses repeated resignations while the node stays unhealthy,
 	// in seconds.
 	Cooldown int
+}
+
+// ConfigurationRecoveryQoS controls the shared background I/O scheduler (#1439).
+type ConfigurationRecoveryQoS struct {
+	Enabled            bool
+	ScrubBytesPerSec   float64
+	ScrubOpsPerSec     float64
+	RebuildBytesPerSec float64
+	RebuildOpsPerSec   float64
+	MaxConcurrency     int
+	PauseLatencyMs     float64
+	ResumeLatencyMs    float64
+	DiskPausePercent   float64
 }
 
 // ConfigurationConsistency controls read consistency policy (#1443):
