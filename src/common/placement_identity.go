@@ -148,19 +148,19 @@ func capacitySkew(counts map[int]int, samples int) float64 {
 	if len(counts) <= 1 || samples == 0 {
 		return 0
 	}
-	min, max := samples, 0
+	minCount, maxCount := samples, 0
 	active := 0
 	for _, c := range counts {
 		active++
-		if c < min {
-			min = c
+		if c < minCount {
+			minCount = c
 		}
-		if c > max {
-			max = c
+		if c > maxCount {
+			maxCount = c
 		}
 	}
-	if active <= 1 || max == 0 {
+	if active <= 1 || maxCount == 0 {
 		return 0
 	}
-	return float64(max-min) / float64(samples) * 100
+	return float64(maxCount-minCount) / float64(samples) * 100
 }

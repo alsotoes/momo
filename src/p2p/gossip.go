@@ -359,12 +359,7 @@ func (g *Gossiper) broadcastLoad(peers []*Peer) {
 		}
 	}
 	if placementProvider != nil {
-		if payload, perr := EncodePlacementFingerprint(placementProvider()); perr == nil {
-			rpc := &RPC{From: g.cfg.LocalID, Type: MsgPlacement, Payload: payload}
-			for _, peer := range peers {
-				_ = g.transport.Send(peer.ID, rpc)
-			}
-		}
+		g.broadcastPlacement(peers, placementProvider())
 	}
 }
 
@@ -767,6 +762,17 @@ func (g *Gossiper) handleDrain(rpc *RPC) {
 	g.cbMu.RUnlock()
 	if obs != nil {
 		obs(rpc.From, draining)
+	}
+}
+
+func (g *Gossiper) broadcastPlacement(peers []*Peer, fp string) {
+	payload, perr := EncodePlacementFingerprint(fp)
+	if perr != nil {
+		return
+	}
+	rpc := &RPC{From: g.cfg.LocalID, Type: MsgPlacement, Payload: payload}
+	for _, peer := range peers {
+		_ = g.transport.Send(peer.ID, rpc)
 	}
 }
 
