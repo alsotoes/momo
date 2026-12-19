@@ -1,0 +1,74 @@
+package common
+
+import (
+	"errors"
+	"syscall"
+	"testing"
+)
+
+func testCluster() *ClusterMap {
+	return &ClusterMap{Nodes: []*Node{
+		{ID: 0, Addr: "a:1", Weight: 1, Domain: "rack-a"},
+		{ID: 1, Addr: "b:1", Weight: 2, Domain: "rack-b"},
+		{ID: 2, Addr: "c:1", Weight: 1, Domain: "rack-c"},
+	}}
+}
+
+func TestPlacementFingerprintCanonicalAndSensitive(t *testing.T) {
+	m := testCluster()
+	fp := PlacementFingerprint(m)
+	if fp == "" || len(fp) != 64 {
+		t.Fatalf("fingerprint=%q", fp)
+	}
+	if PlacementFingerprint(testCluster()) != fp {
+		t.Fatal("same config must yield identical fingerprint")
+	}
+	// Reordered nodes produce same canonical fingerprint.
+	rev := &ClusterMap{Nodes: []*Node{m.Nodes[2], m.Nodes[0], m.Nodes[1]}}
+	if PlacementFingerprint(rev) != fp {
+		t.Fatal("order should not change fingerprint")
+	}
+	changed := testCluster()
+	changed.Nodes[1].Weight = 3
+	if PlacementFingerprint(changed) == fp {
+		t.Fatal("weight change must change fingerprint")
+	}
+	dom := testCluster()
+	dom.Nodes[0].Domain = "rack-z"
+	if PlacementFingerprint(dom) == fp {
+		t.Fatal("domain change must change fingerprint")
+	}
+	drain := testCluster()
+	drain.Nodes[2].Drained.Store(true)
+	if PlacementFingerprint(drain) == fp {
+		t.Fatal("drain change must change fingerprint")
+	}
+	if PlacementFingerprint(nil) != "" {
+		t.Fatal("nil map fingerprint should be empty")
+	}
+}
+
+func TestDiffPlacementsReportsMovementAndDomains(t *testing.T) {
+	a := testCluster()
+	b := testCluster()
+	b.Nodes[0].Drained.Store(true)
+	rep, err := DiffPlacements(a, b, 200, 2)
+	if err != nil {
+		t.Fatalf("diff: %v", err)
+	}
+	if !rep.Mismatch || rep.MovementPct <= 0 || rep.Samples != 200 {
+		t.Fatalf("report=%+v", rep)
+	}
+	if rep.DomainViolations < 0 || rep.CapacitySkew < 0 {
+		t.Fatalf("bad counters: %+v", rep)
+	}
+	// Identical maps -> zero movement, no mismatch.
+	same, err := DiffPlacements(a, testCluster(), 100, 2)
+	if err != nil || same.Mismatch || same.MovementPct != 0 {
+		t.Fatalf("same report=%+v err=%v", same, err)
+	}
+	// Default sampling and nil error mapping.
+	if _, err := DiffPlacements(nil, a, 0, 1); err == nil || !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("nil map err=%v", err)
+	}
+}

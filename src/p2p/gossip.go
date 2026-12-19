@@ -161,6 +161,10 @@ type Gossiper struct {
 	drainProvider func() bool
 	// drainObserver learns peers' self-drain state (#1450).
 	drainObserver func(peerID int32, draining bool)
+	// placementProvider publishes local placement fingerprint (#1438).
+	placementProvider func() string
+	// placementObserver learns peers' placement fingerprint (#1438).
+	placementObserver func(peerID int32, fingerprint string)
 
 	// phi tracks optional phi-accrual failure detection (#1459). Nil in off mode.
 	phi *phiTracker
@@ -332,6 +336,7 @@ func (g *Gossiper) broadcastLoad(peers []*Peer) {
 	provider := g.loadProvider
 	cacheProvider := g.cacheProvider
 	drainProvider := g.drainProvider
+	placementProvider := g.placementProvider
 	g.cbMu.RUnlock()
 	if provider != nil {
 		load := provider()
@@ -350,6 +355,14 @@ func (g *Gossiper) broadcastLoad(peers []*Peer) {
 		for _, peer := range peers {
 			if err := g.transport.Send(peer.ID, rpc); err != nil {
 				log.Printf("Gossip drain state to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
+			}
+		}
+	}
+	if placementProvider != nil {
+		if payload, perr := EncodePlacementFingerprint(placementProvider()); perr == nil {
+			rpc := &RPC{From: g.cfg.LocalID, Type: MsgPlacement, Payload: payload}
+			for _, peer := range peers {
+				_ = g.transport.Send(peer.ID, rpc)
 			}
 		}
 	}
@@ -757,6 +770,34 @@ func (g *Gossiper) handleDrain(rpc *RPC) {
 	}
 }
 
+// SetPlacementProvider installs the local placement fingerprint publisher (#1438).
+func (g *Gossiper) SetPlacementProvider(fn func() string) {
+	g.cbMu.Lock()
+	g.placementProvider = fn
+	g.cbMu.Unlock()
+}
+
+// SetPlacementObserver installs the peer placement fingerprint observer (#1438).
+func (g *Gossiper) SetPlacementObserver(fn func(peerID int32, fingerprint string)) {
+	g.cbMu.Lock()
+	g.placementObserver = fn
+	g.cbMu.Unlock()
+}
+
+func (g *Gossiper) handlePlacement(rpc *RPC) {
+	fp, err := DecodePlacementFingerprint(rpc.Payload)
+	if err != nil {
+		log.Printf("Gossip: bad placement fingerprint from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
+		return
+	}
+	g.cbMu.RLock()
+	obs := g.placementObserver
+	g.cbMu.RUnlock()
+	if obs != nil {
+		obs(rpc.From, fp)
+	}
+}
+
 func (g *Gossiper) handleAck(rpc *RPC) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -962,6 +1003,8 @@ func (g *Gossiper) HandleRPC(rpc *RPC) {
 		g.handleCache(rpc)
 	case MsgDrain:
 		g.handleDrain(rpc)
+	case MsgPlacement:
+		g.handlePlacement(rpc)
 	case MsgQuery, MsgQueryResponse:
 		g.cbMu.RLock()
 		sg := g.scatterGather

@@ -293,3 +293,11 @@ Open questions for the author/maintainers:
 
 ### Prior art / comparison
 - zeta-object "crush-lite" plan (config-distributed, epoch'd map; no gossip/consensus): https://github.com/bhodgens/zeta-object/blob/main/docs/plan-distributed-zfs-backing.md
+
+
+## Phase B placement identity (#1438)
+
+Canonical `PlacementFingerprint` + gossip `MsgPlacement` mismatch guard and
+`-imp placement-diff -config A -config2 B` tool are implemented. Same config
+yields the same fingerprint on every node; mismatches surface in logs, metrics
+and `/health/detailed` and block new writes while reads remain available.

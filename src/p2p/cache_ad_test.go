@@ -81,3 +81,21 @@ func TestGossipDrainBroadcastAndObserve(t *testing.T) {
 	// Malformed payload is ignored without panicking.
 	g.handleDrain(&RPC{From: 2, Payload: []byte{9}})
 }
+
+func TestPlacementFingerprintWireBounds(t *testing.T) {
+	fp := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	wire, err := EncodePlacementFingerprint(fp)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	got, err := DecodePlacementFingerprint(wire)
+	if err != nil || got != fp {
+		t.Fatalf("decode got=%q err=%v", got, err)
+	}
+	if _, err := EncodePlacementFingerprint(""); err == nil {
+		t.Fatal("empty encode must fail")
+	}
+	if _, err := DecodePlacementFingerprint(make([]byte, PlacementFingerprintMaxLen+1)); err == nil {
+		t.Fatal("oversized decode must fail")
+	}
+}

@@ -67,6 +67,7 @@ func Run() {
 	serverIdPtr := flag.Int("id", -1, "Server daemon id")
 	filePathPtr := flag.String("file", "/tmp/momo", "File path to upload")
 	configPathPtr := flag.String("config", "conf/momo.conf", "Path to the configuration file")
+	config2PathPtr := flag.String("config2", "", "Second configuration file for placement-diff")
 	modePtr := flag.Int("mode", -1, "Replication mode to set (used with -imp repl)")
 	remotePathPtr := flag.String("remote-path", "", "Remote virtual directory path to upload the file to")
 	e2eeKeyPtr := flag.String("e2ee-key", "", "64-hex 256-bit E2EE master key for envelope encrypt/decrypt (client-held, never shared with the server); applies to native client mode and the S3 s3enc/s3dec impersonations")
@@ -147,6 +148,20 @@ func Run() {
 		if err := runServer(context.Background(), cfg, *serverIdPtr); err != nil {
 			fatalExit(ExitP2PError, "Server error: %v", common.SanitizeLog(err.Error()))
 		}
+	case "placement-diff":
+		if *config2PathPtr == "" {
+			fatalExit(ExitConfigError, "placement-diff requires -config and -config2")
+		}
+		cfgB, bErr := common.GetConfig(*config2PathPtr)
+		if bErr != nil {
+			fatalExit(ExitConfigError, "Failed to get second config: %v", common.SanitizeLog(bErr.Error()))
+		}
+		rep, dErr := common.DiffPlacements(common.NewClusterMap(cfg.Daemons), common.NewClusterMap(cfgB.Daemons), 1000, cfg.Global.ReplicationFactor)
+		if dErr != nil {
+			fatalExit(ExitConfigError, "placement-diff failed: %v", common.SanitizeLog(dErr.Error()))
+		}
+		out, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(out))
 	case "repl":
 		if *modePtr == -1 {
 			fatalExit(ExitConfigError, "Replication mode (-mode) must be specified for 'repl' impersonation")

@@ -981,3 +981,13 @@ pending replica sets and `MetadataRPCProvider` routes reads/writes/deletes to
 that union so records and vector clocks converge. `[momofs]
 metadata_shard_split_threshold/max/dry_run` control the opt-in trigger; default
 behavior is unchanged.
+
+
+### 4g-bis-4. Placement Identity Fingerprint (#1438)
+`common.PlacementFingerprint` hashes canonical sorted node identity/address/
+weight/drain/domain plus algorithm version `wrr-lite-v1`. Peers advertise the
+bounded fingerprint over gossip `MsgPlacement` (type 31); mismatch is logged,
+audited, exposed via `momo_placement_fingerprint_mismatch` and `/health/detailed`
+`placement`, and new writes are refused while reads remain available. The
+`-imp placement-diff -config A -config2 B` CLI reports movement %, domain
+violations and capacity skew before rollout.

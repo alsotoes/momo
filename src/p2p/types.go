@@ -141,6 +141,8 @@ const (
 	MsgCache MessageType = 29
 	// #1450: gossip self-drain state (1-byte 0/1).
 	MsgDrain MessageType = 30
+	// #1438: gossip placement fingerprint (bounded string).
+	MsgPlacement MessageType = 31
 )
 
 // RPC is a remote procedure call exchanged between peers.
@@ -539,6 +541,25 @@ func (p *Peer) CachedHashes() []string {
 
 // CacheAdvertisementMaxHashes bounds a single cache advertisement (#1466).
 const CacheAdvertisementMaxHashes = 8
+
+// PlacementFingerprintMaxLen bounds the gossip placement fingerprint payload (#1438).
+const PlacementFingerprintMaxLen = 128
+
+// EncodePlacementFingerprint validates and encodes the placement fingerprint.
+func EncodePlacementFingerprint(fp string) ([]byte, error) {
+	if fp == "" || len(fp) > PlacementFingerprintMaxLen {
+		return nil, fmt.Errorf("invalid placement fingerprint length: %w", syscall.EINVAL)
+	}
+	return []byte(fp), nil
+}
+
+// DecodePlacementFingerprint validates the bounded payload.
+func DecodePlacementFingerprint(data []byte) (string, error) {
+	if len(data) == 0 || len(data) > PlacementFingerprintMaxLen {
+		return "", fmt.Errorf("invalid placement fingerprint payload: %w", syscall.EBADMSG)
+	}
+	return string(data), nil
+}
 
 // EncodeDrainState encodes the 1-byte gossip self-drain state (#1450).
 func EncodeDrainState(draining bool) []byte {
