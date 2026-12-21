@@ -1034,3 +1034,12 @@ Opt-in `[storage] inline_max_size` (0..65536) stores small payloads in the
 `inline_blobs` bbolt bucket within the metadata transaction; Get serves inline
 bytes without blob I/O. Factory disables inline under encryption/gzip
 composition; default 0 preserves behavior; GC removes inline orphan entries.
+
+
+### Tenant Archive Export and Verified Erasure (#1461)
+`CASStore.ExportTenantArchive(tenantID)` builds a bounded (1000 objects / 16 MiB)
+JSON archive of `tenantID/`-prefixed objects with base64 content and sha256
+checksums; `VerifyTenantArchive` validates structure/checksums; `EraseTenant`
+deletes tenant-prefixed namespace objects and tenant config; `VerifyTenantErased`
+reports residual data (`EBUSY`). Object-level tenant binding beyond prefix and
+encrypted archive wrapping remain follow-up.
