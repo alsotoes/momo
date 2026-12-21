@@ -31,6 +31,7 @@ func TestIsLoopbackHost(t *testing.T) {
 
 func bearerReq(token string) *http.Request {
 	r := httptest.NewRequest(http.MethodPost, "/reload-secrets", nil)
+	r.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -102,6 +103,21 @@ func TestRequireMutationAuthGate(t *testing.T) {
 		want  int
 	}{
 		{"loopback no token", "", "127.0.0.1", bearerReq(""), http.StatusNoContent},
+		{"loopback cross-site origin", "", "127.0.0.1", func() *http.Request {
+			r := bearerReq("")
+			r.Header.Set("Origin", "http://evil.example")
+			return r
+		}(), http.StatusForbidden},
+		{"loopback cross-site fetch", "", "127.0.0.1", func() *http.Request {
+			r := bearerReq("")
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+			return r
+		}(), http.StatusForbidden},
+		{"loopback form content", "", "127.0.0.1", func() *http.Request {
+			r := httptest.NewRequest(http.MethodPost, "/reload-secrets", nil)
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			return r
+		}(), http.StatusForbidden},
 		{"loopback v6 no token", "", "::1", bearerReq(""), http.StatusNoContent},
 		{"non-loopback no token", "", "0.0.0.0", bearerReq(""), http.StatusForbidden},
 		{"routable no token", "", "10.0.0.5", bearerReq(""), http.StatusForbidden},

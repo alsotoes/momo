@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"sort"
@@ -1552,8 +1554,32 @@ func requireMutationAuth(h http.HandlerFunc, adminToken, host string) http.Handl
 			http.Error(w, "Forbidden: configure [metrics] admin_token to enable this endpoint on a non-loopback bind", http.StatusForbidden)
 			return
 		}
+		if r.Method == http.MethodPost && !loopbackMutationCSRFOk(r) {
+			http.Error(w, "Forbidden: cross-site or non-JSON admin mutation rejected", http.StatusForbidden)
+			return
+		}
 		h(w, r)
 	}
+}
+
+// loopbackMutationCSRFOk blocks browser cross-site simple requests to tokenless
+// loopback mutation endpoints: require JSON content type and reject cross-site
+// Origin/Sec-Fetch-Site (#1537).
+func loopbackMutationCSRFOk(r *http.Request) bool {
+	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || ct != "application/json" {
+		return false
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, perr := url.Parse(origin)
+		if perr != nil || !isLoopbackHost(u.Hostname()) {
+			return false
+		}
+	}
+	return true
 }
 
 // bearerAuthorized compares the request's bearer token in constant time. The

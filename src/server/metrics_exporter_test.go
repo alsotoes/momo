@@ -261,7 +261,7 @@ func TestStartMetricsServer_ReloadSecrets(t *testing.T) {
 
 	// POST must trigger the callback and return 200.
 	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/reload-secrets"
-	resp, err := http.Post(url, "text/plain", nil)
+	resp, err := http.Post(url, "application/json", nil)
 	if err != nil {
 		t.Fatalf("POST /reload-secrets failed: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestStartMetricsServer_ReloadSecretsFailureIs500(t *testing.T) {
 	go func() { StartMetricsServer(ctx, "127.0.0.1", port, NewMetricsCollector(), reloadFn, ""); close(done) }()
 	httpGetPort(t, port, "/health")
 
-	resp, err := http.Post("http://127.0.0.1:"+strconv.Itoa(port)+"/reload-secrets", "text/plain", nil)
+	resp, err := http.Post("http://127.0.0.1:"+strconv.Itoa(port)+"/reload-secrets", "application/json", nil)
 	if err != nil {
 		t.Fatalf("POST /reload-secrets: %v", err)
 	}
