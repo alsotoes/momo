@@ -206,7 +206,11 @@ func restoreSnapshotTx(tx *bolt.Tx, id, bucket string) (int, error) {
 		return 0, err
 	}
 	ns := tx.Bucket(bucketNamespace)
-	if err := deleteStaleNames(tx, ns, bucket+"/", keep); err != nil {
+	prefix := bucket + "/"
+	if bucket == "" {
+		prefix = ""
+	}
+	if err := deleteStaleNames(tx, ns, prefix, keep); err != nil {
 		return 0, err
 	}
 	restored := 0
@@ -282,4 +286,148 @@ func (s *CASStore) DeleteBucketSnapshot(id string) error {
 		}
 		return nil
 	})
+}
+
+// CreateMetadataSnapshot captures all namespace objects metadata (#1457).
+func (s *CASStore) CreateMetadataSnapshot() (snap BucketSnapshot, err error) {
+	defer common.RecoverErr("CASStore.CreateMetadataSnapshot", &err)
+	now := time.Now().UTC().UnixNano()
+	snap = BucketSnapshot{ID: "all-" + strconv.FormatInt(now, 36), Bucket: "", CreatedAt: now}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		if eerr := ensureSnapshotBuckets(tx); eerr != nil {
+			return eerr
+		}
+		count, cerr := captureSnapshotTx(tx, snap.ID, "")
+		if cerr != nil {
+			return cerr
+		}
+		snap.Objects = count
+		return putSnapshotHeaderTx(tx, snap)
+	})
+	return snap, err
+}
+
+// ListMetadataSnapshots lists whole-store snapshots in header-key order.
+func (s *CASStore) ListMetadataSnapshots() (out []BucketSnapshot, err error) {
+	defer common.RecoverErr("CASStore.ListMetadataSnapshots", &err)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSnapshots)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			var snap BucketSnapshot
+			if jerr := json.Unmarshal(v, &snap); jerr != nil {
+				return jerr
+			}
+			if snap.Bucket == "" {
+				out = append(out, snap)
+			}
+			return nil
+		})
+	})
+	return out, err
+}
+
+// VerifyMetadataSnapshot verifies header, item count and non-empty hashes (#1457).
+func (s *CASStore) VerifyMetadataSnapshot(id string) (err error) {
+	defer common.RecoverErr("CASStore.VerifyMetadataSnapshot", &err)
+	if id == "" {
+		return fmt.Errorf("snapshot id required: %w", syscall.EINVAL)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db.View(func(tx *bolt.Tx) error {
+		return verifyMetadataSnapshotTx(tx, id)
+	})
+}
+
+func verifyMetadataSnapshotTx(tx *bolt.Tx, id string) error {
+	hb := tx.Bucket(bucketSnapshots)
+	if hb == nil || hb.Get([]byte(id)) == nil {
+		return fmt.Errorf("snapshot %q not found: %w", id, syscall.ENOENT)
+	}
+	var snap BucketSnapshot
+	if jerr := json.Unmarshal(hb.Get([]byte(id)), &snap); jerr != nil {
+		return jerr
+	}
+	items := tx.Bucket(bucketSnapshotItems)
+	if items == nil {
+		return fmt.Errorf("snapshot items bucket missing: %w", syscall.EIO)
+	}
+	keep, lerr := loadSnapshotItems(items, id)
+	if lerr != nil {
+		return lerr
+	}
+	if len(keep) != snap.Objects {
+		return fmt.Errorf("snapshot item count %d != header %d: %w", len(keep), snap.Objects, syscall.EIO)
+	}
+	for name, item := range keep {
+		if name == "" || item.Hash == "" {
+			return fmt.Errorf("snapshot item corrupt: %w", syscall.EIO)
+		}
+	}
+	return nil
+}
+
+// RestoreMetadataSnapshot restores all namespace metadata to snapshot id (#1457).
+func (s *CASStore) RestoreMetadataSnapshot(id string) (restored int, err error) {
+	defer common.RecoverErr("CASStore.RestoreMetadataSnapshot", &err)
+	if err = s.VerifyMetadataSnapshot(id); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		n, rerr := restoreSnapshotTx(tx, id, "")
+		restored = n
+		return rerr
+	})
+	return restored, err
+}
+
+// DeleteMetadataSnapshot removes snapshot metadata (#1457).
+func (s *CASStore) DeleteMetadataSnapshot(id string) error { return s.DeleteBucketSnapshot(id) }
+
+// StartMetadataSnapshots schedules metadata snapshots with retention (#1457).
+func (s *CASStore) StartMetadataSnapshots(interval time.Duration, keep int) {
+	if interval <= 0 || keep < 1 {
+		return
+	}
+	s.snapshotOnce.Do(func() {
+		s.snapshotDone = make(chan struct{})
+		s.snapshotWG.Add(1)
+		go func() {
+			defer s.snapshotWG.Done()
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-s.snapshotDone:
+					return
+				case <-t.C:
+					s.snapshotTick(keep)
+				}
+			}
+		}()
+	})
+}
+
+func (s *CASStore) snapshotTick(keep int) {
+	if _, err := s.CreateMetadataSnapshot(); err != nil {
+		return
+	}
+	list, err := s.ListMetadataSnapshots()
+	if err != nil || len(list) <= keep {
+		return
+	}
+	for _, snap := range list[:len(list)-keep] {
+		if strings.HasPrefix(snap.ID, "all-") {
+			_ = s.DeleteMetadataSnapshot(snap.ID)
+		}
+	}
 }

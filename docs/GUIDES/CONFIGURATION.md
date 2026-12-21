@@ -1398,3 +1398,12 @@ stores eligible tiny payloads inline in the metadata DB bucket `inline_blobs`
 instead of the blob backend. Inline is disabled with an audit log when at-rest
 encryption or gzip compression is enabled; invalid values fail with `EINVAL`.
 Default `0` preserves existing behavior exactly.
+
+
+### Scheduled metadata snapshots (#1457)
+
+`[storage] metadata_snapshot_interval_seconds` (default `0` disabled) and
+`metadata_snapshot_keep` (default `7`, must be >=1) schedule whole-store
+metadata-only snapshots with retention pruning. Snapshots are verified before
+restore; blobs are immutable and never copied/deleted. Invalid values fail with
+`EINVAL`.
