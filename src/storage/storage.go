@@ -304,7 +304,7 @@ type CASStore struct {
 	inlineMaxSize      int64
 	stripeSize         int64
 	scrubDepth         string
-	notifyAllowPrivate bool
+	notifyAllowPrivate atomic.Bool
 }
 
 // SetScrubDepth configures shallow/deep scrub mode (#1440).

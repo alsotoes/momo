@@ -125,7 +125,7 @@ func (s *CASStore) DispatchNotification(bucket, key, versionID string, eventType
 		if !ruleMatches(rule, key, eventType) {
 			continue
 		}
-		if derr := dispatchToTarget(rule, bucket, key, versionID, eventType, now, retryMax, s.notifyAllowPrivate); derr != nil {
+		if derr := dispatchToTarget(rule, bucket, key, versionID, eventType, now, retryMax, s.notifyAllowPrivate.Load()); derr != nil {
 			log.Printf("AUDIT: notification rule %s delivery failed for %s: %v", rule.ID, key, common.SanitizeLog(derr.Error()))
 			out.Failed++
 			continue
@@ -221,7 +221,9 @@ func dispatchToTarget(rule NotificationRule, bucket, key, versionID string, even
 // response is returned immediately (retrying cannot help a rejected request).
 // SetNotificationAllowPrivateEndpoints explicitly permits private/loopback
 // webhook targets (default false blocks SSRF targets) (#1538).
-func (s *CASStore) SetNotificationAllowPrivateEndpoints(allow bool) { s.notifyAllowPrivate = allow }
+func (s *CASStore) SetNotificationAllowPrivateEndpoints(allow bool) {
+	s.notifyAllowPrivate.Store(allow)
+}
 
 func isBlockedWebhookIP(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()

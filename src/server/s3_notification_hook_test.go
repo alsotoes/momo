@@ -35,6 +35,7 @@ func TestAfterS3ObjectWriteBucket(t *testing.T) {
 		t.Fatalf("NewCASStore: %v", err)
 	}
 	defer func() { _ = store.Close() }()
+	store.SetNotificationAllowPrivateEndpoints(true)
 
 	bucket := "b"
 	if err := store.SetBucketVersioning(bucket, "Enabled"); err != nil {
@@ -74,6 +75,7 @@ func TestAfterS3ObjectWriteBucketSkipsFlatNamespace(t *testing.T) {
 		t.Fatalf("NewCASStore: %v", err)
 	}
 	defer func() { _ = store.Close() }()
+	store.SetNotificationAllowPrivateEndpoints(true)
 
 	// Must not panic or record anything for an empty bucket.
 	afterS3ObjectWriteBucket(store, "", "obj/key", "deadbeef", 42, 1)
@@ -106,6 +108,7 @@ func TestAfterS3ObjectWrite(t *testing.T) {
 		t.Fatalf("NewCASStore: %v", err)
 	}
 	defer func() { _ = store.Close() }()
+	store.SetNotificationAllowPrivateEndpoints(true)
 	if err := store.SetBucketVersioning("b", "Enabled"); err != nil {
 		t.Fatalf("SetBucketVersioning: %v", err)
 	}
