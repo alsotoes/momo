@@ -289,7 +289,10 @@ type CASStore struct {
 
 	// Store lifetime channel closed at the start of Close (#1512), so QoS
 	// waits/acquires in scrub/rebuild cannot block shutdown while paused.
-	closeCh chan struct{}
+	closeCh      chan struct{}
+	snapshotOnce sync.Once
+	snapshotDone chan struct{}
+	snapshotWG   sync.WaitGroup
 
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
@@ -419,6 +422,10 @@ func (s *CASStore) Close() error {
 	s.closeOnce.Do(func() {
 		if s.closeCh != nil {
 			close(s.closeCh)
+		}
+		if s.snapshotDone != nil {
+			close(s.snapshotDone)
+			s.snapshotWG.Wait()
 		}
 		if s.gcDone != nil {
 			close(s.gcDone)

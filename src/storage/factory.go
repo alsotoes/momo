@@ -141,6 +141,9 @@ func buildCAS(cfg common.ConfigurationStorage, daemon *common.Daemon, encKeyHex 
 	if tombstoneRetention <= 0 {
 		tombstoneRetention = 24 * time.Hour
 	}
+	if cfg.MetadataSnapshotIntervalSeconds > 0 {
+		s.StartMetadataSnapshots(time.Duration(cfg.MetadataSnapshotIntervalSeconds)*time.Second, cfg.MetadataSnapshotKeep)
+	}
 	s.StartGC(GCConfig{
 		Interval:           gcInterval,
 		TombstoneRetention: tombstoneRetention,

@@ -356,6 +356,10 @@ type ConfigurationStorage struct {
 	// InlineMaxSize stores payloads of this size or smaller inline in metadata
 	// (#1462); 0 disables (default). Valid 0..65536.
 	InlineMaxSize int64
+	// MetadataSnapshotIntervalSeconds schedules whole metadata snapshots (#1457); 0 disables.
+	MetadataSnapshotIntervalSeconds int
+	// MetadataSnapshotKeep keeps the newest N scheduled snapshots (default 7).
+	MetadataSnapshotKeep int
 	// VolumeSize is the size (bytes) at which a volume superblock is sealed
 	// and a new active volume is started (R-VS, #1128). 0 defaults to 1 GiB;
 	// values above MaxVolumeSize (32 GiB) are rejected.
