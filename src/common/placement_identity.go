@@ -34,13 +34,16 @@ func PlacementFingerprint(m *ClusterMap) string {
 		if drain {
 			weight = 0
 		}
-		entries = append(entries, fmt.Sprintf("%d|%s|%s|%d|%t", n.ID, strings.TrimSpace(strings.ToLower(n.Addr)), normalizeDomain(n.Domain), weight, drain))
+		entries = append(entries, fmt.Sprintf("%d|%s|%s|%d|%t|%s", n.ID, strings.TrimSpace(strings.ToLower(n.Addr)), normalizeDomain(n.Domain), weight, drain, normalizeDomain(n.Tier)))
 	}
 	sort.Strings(entries)
 	h := sha256.New()
 	alg := PlacementAlgorithmVersion
 	if m.TreePlacement {
 		alg = "crush-tree-v1"
+	}
+	if m.TieringEnabled {
+		alg += fmt.Sprintf("|tier:%s", normalizeDomain(m.PreferredTier))
 	}
 	h.Write([]byte(alg + "\n" + strings.Join(entries, "\n")))
 	return hex.EncodeToString(h.Sum(nil))

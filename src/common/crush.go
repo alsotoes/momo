@@ -26,6 +26,8 @@ type Node struct {
 	Domain string
 	// Drained excludes this node from new placements (#1450 self-drain).
 	Drained atomic.Bool
+	// Tier is the optional capability tag hot/warm/cold (#1453).
+	Tier string
 }
 
 // ClusterMap defines the topology of the storage cluster.
@@ -33,6 +35,10 @@ type ClusterMap struct {
 	Nodes []*Node
 	// TreePlacement enables opt-in full CRUSH tree placement (#1454).
 	TreePlacement bool
+	// TieringEnabled restricts new placement to PreferredTier when any node
+	// carries that tier (#1453); default false preserves behavior.
+	TieringEnabled bool
+	PreferredTier  string
 }
 
 // NewClusterMap builds the placement map from the configured daemons, carrying
@@ -48,7 +54,7 @@ func NewClusterMap(daemons []*Daemon) *ClusterMap {
 		if d.Drain {
 			weight = 0
 		}
-		nodes[i] = &Node{ID: i, Weight: weight, Addr: d.Host, Domain: d.FailureDomain}
+		nodes[i] = &Node{ID: i, Weight: weight, Addr: d.Host, Domain: d.FailureDomain, Tier: d.Tier}
 		if d.Drain {
 			nodes[i].Drained.Store(true)
 		}
@@ -109,6 +115,7 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 	if len(eligible) == 0 {
 		return nil, fmt.Errorf("cluster map has no nodes with positive weight: %w", syscall.EINVAL)
 	}
+	eligible = filterTierEligible(m, eligible)
 
 	if replicationFactor > len(eligible) {
 		log.Printf("WARNING: replication factor %d exceeds %d eligible nodes in cluster map, capping to %d",
@@ -213,6 +220,22 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 	}
 
 	return result, nil
+}
+
+func filterTierEligible(m *ClusterMap, eligible []*Node) []*Node {
+	if !m.TieringEnabled || m.PreferredTier == "" {
+		return eligible
+	}
+	out := make([]*Node, 0, len(eligible))
+	for _, n := range eligible {
+		if n.Tier == m.PreferredTier {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return eligible
+	}
+	return out
 }
 
 // treePlacement is the opt-in CRUSH-tree-v1 selection (#1454): one node per

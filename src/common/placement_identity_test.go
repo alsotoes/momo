@@ -108,3 +108,31 @@ func TestTreePlacementOptInDeterministicAndDomainSpread(t *testing.T) {
 		t.Fatalf("no-domain tree got=%v err=%v", got, err)
 	}
 }
+
+func TestTieringPlacementFilterAndFallback(t *testing.T) {
+	m := NewClusterMap([]*Daemon{{Host: "a", Tier: "hot"}, {Host: "b", Tier: "cold"}, {Host: "c", Tier: "hot"}})
+	got, err := m.Placement("x", 2)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("flat got=%v err=%v", got, err)
+	}
+	m.TieringEnabled = true
+	m.PreferredTier = "hot"
+	got, err = m.Placement("x", 2)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("tier got=%v err=%v", got, err)
+	}
+	for _, n := range got {
+		if n.Tier != "hot" {
+			t.Fatalf("expected hot tier got %q", n.Tier)
+		}
+	}
+	// Unavailable preferred tier falls back to all eligible nodes.
+	m.PreferredTier = "warm"
+	got, err = m.Placement("x", 2)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("fallback got=%v err=%v", got, err)
+	}
+	if PlacementFingerprint(m) == "" {
+		t.Fatal("fingerprint empty")
+	}
+}

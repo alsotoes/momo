@@ -60,6 +60,8 @@ type Daemon struct {
 	// Drain removes the node from new placements (weight 0) while its existing
 	// blobs migrate to their placement holders.
 	Drain bool
+	// Tier is the optional capability tag (hot/warm/cold) (#1453).
+	Tier string
 	// FailureDomain is the optional failure-domain label (rack/zone/DC) of the
 	// daemon (R1, #929). Empty means unclassified: the node shares the default
 	// failure domain with every other unclassified node.
@@ -540,6 +542,8 @@ type Configuration struct {
 	S3 ConfigurationS3
 	// Rebalance is the optional [rebalance] configuration (R11, #1143).
 	Rebalance ConfigurationRebalance
+	// Tiering is the optional [tiering] capability placement configuration (#1453).
+	Tiering ConfigurationTiering
 	// LoadRedirect is the optional [load_redirect] config (#1451).
 	LoadRedirect ConfigurationLoadRedirect
 	// AutoDrain is the optional [auto_drain] self-drain config (#1450).
@@ -670,6 +674,12 @@ type ConfigurationRecoveryQoS struct {
 	PauseLatencyMs       float64
 	ResumeLatencyMs      float64
 	DiskPausePercent     float64
+}
+
+// ConfigurationTiering controls opt-in capability-tier placement (#1453).
+type ConfigurationTiering struct {
+	Enabled       bool
+	PreferredTier string
 }
 
 // ConfigurationConsistency controls read consistency policy (#1443):
