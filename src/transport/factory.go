@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/alsotoes/momo/src/common"
@@ -58,7 +59,7 @@ func NewProtocolFactory(cfg common.Configuration) *ProtocolFactory {
 // loadCAIntoFactory loads the configured CA bundle; invalid configuration
 // fails closed unless explicit tls_insecure=true opts into insecure dialing.
 func loadCAIntoFactory(f *ProtocolFactory, cfg common.Configuration) error {
-	if common.HasPathTraversalChars(cfg.Global.CACertPath) {
+	if strings.Contains(cfg.Global.CACertPath, "..") || strings.ContainsRune(cfg.Global.CACertPath, '\\') {
 		if cfg.Global.TLSInsecure {
 			log.Printf("WARNING: CA cert path %q invalid; tls_insecure=true allows fallback", cfg.Global.CACertPath)
 			return nil
