@@ -27,6 +27,8 @@ import (
 	"github.com/alsotoes/momo/src/transport"
 )
 
+const msgIndexOutOfRange = "index out of range"
+
 // Exit codes for distinct failure classes (issue #935, R7)
 const (
 	ExitGenericError = 1 // Unclassified failure (backward compatible)
@@ -89,11 +91,11 @@ func Run() {
 	common.LogStdOut(cfg.Global.Debug)
 
 	if (*impersonationPtr == "server") && (*serverIdPtr >= len(cfg.Daemons) || *serverIdPtr < 0) {
-		fatalExit(ExitConfigError, "index out of range")
+		fatalExit(ExitConfigError, msgIndexOutOfRange)
 	}
 
 	if *impersonationPtr == "repl" && *serverIdPtr != -1 && (*serverIdPtr >= len(cfg.Daemons) || *serverIdPtr < 0) {
-		fatalExit(ExitConfigError, "index out of range")
+		fatalExit(ExitConfigError, msgIndexOutOfRange)
 	}
 
 	switch *impersonationPtr {
@@ -124,7 +126,7 @@ func Run() {
 		}
 
 		if serverId >= len(cfg.Daemons) || serverId < 0 {
-			fatalExit(ExitConfigError, "index out of range")
+			fatalExit(ExitConfigError, msgIndexOutOfRange)
 		}
 		// Envelope E2EE (zero-trust): client-held key for the native protocol.
 		// This overrides config values so the CLI flag is the source of truth;

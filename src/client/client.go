@@ -460,7 +460,7 @@ func sendFile(comm transport.Communicator, filePath string, meta *common.FileMet
 // (e.g., S3 or raw device backends).
 // s3Headers carries preserved S3 object metadata (Content-Type, x-amz-meta-*)
 // to replicated peers (issue #772); it may be nil.
-func ConnectStream(cfg common.Configuration, content io.Reader, name string, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error {
+func ConnectStream(cfg common.Configuration, content io.Reader, name, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode, replicationFactor int) error {
 	daemons := cfg.Daemons
 	if serverId < 0 || serverId >= len(daemons) {
 		err := fmt.Errorf("server ID %d is out of range: %w", serverId, syscall.EINVAL)
@@ -713,7 +713,7 @@ func decryptAndStreamPayload(cfg common.Configuration, r io.Reader, size int64, 
 // falling back to sibling replicas if any node fails. The router is injected
 // (#1149): there is no package-level default, so a caller decides the lifetime
 // of the learned trails and tests can supply a deterministic router.
-func DownloadWithFallbackRouter(cfg common.Configuration, encryptedName string, contentHash string, serverId int, dst io.Writer, router PheromoneRouter) (err error) {
+func DownloadWithFallbackRouter(cfg common.Configuration, encryptedName, contentHash string, serverId int, dst io.Writer, router PheromoneRouter) (err error) {
 	// 🛡️ Zero-Crash: Unified panic recovery for all network-facing methods (Rule 37/43).
 	defer common.RecoverErr("client.DownloadWithFallback", &err)
 

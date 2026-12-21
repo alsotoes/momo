@@ -302,7 +302,7 @@ func (r *RawBlobStore) reserveExtent(length int64) (offset, nextOffset int64, fr
 	return offset, nextOffset, free
 }
 
-func writeSpoolAt(spool *os.File, device *os.File, offset, length int64) error {
+func writeSpoolAt(spool, device *os.File, offset, length int64) error {
 	if length == 0 {
 		return nil
 	}

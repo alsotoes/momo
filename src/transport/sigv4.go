@@ -16,6 +16,8 @@ import (
 	"unicode/utf8"
 )
 
+const sigV4AmzDateHeader = "X-Amz-Date"
+
 type sigV4Components struct {
 	AccessKey     string
 	DateStamp     string
@@ -381,7 +383,7 @@ func parseSigV4QueryAuth(req *http.Request) (sigV4Components, bool) {
 		Region:        cred[c2+1 : c3],
 		SignedHeaders: q.Get("X-Amz-SignedHeaders"),
 		Signature:     q.Get("X-Amz-Signature"),
-		AmzDate:       q.Get("X-Amz-Date"),
+		AmzDate:       q.Get(sigV4AmzDateHeader),
 	}
 	if c.AccessKey == "" || c.Signature == "" || c.SignedHeaders == "" || c.AmzDate == "" {
 		return sigV4Components{}, false
@@ -421,7 +423,7 @@ func verifySigV4Timestamp(amzDate string) (ok bool) {
 // AWS presign maximum) to prevent extreme duration calculations (Rule 35).
 func verifySigV4Expiry(req *http.Request) bool {
 	q := req.URL.Query()
-	amzDate := q.Get("X-Amz-Date")
+	amzDate := q.Get(sigV4AmzDateHeader)
 	expires := q.Get("X-Amz-Expires")
 	if amzDate == "" || expires == "" {
 		return false
@@ -474,7 +476,7 @@ func verifySigV4Signature(req *http.Request, authHeader, secretKey string) bool 
 	// carries a date (AmzDate is populated solely by the presigned query path),
 	// so any fallback here would be dead code (issue #654). RFC 9110 SigV4
 	// requires the header-signed form to include X-Amz-Date, making it mandatory.
-	amzDate := req.Header.Get("X-Amz-Date")
+	amzDate := req.Header.Get(sigV4AmzDateHeader)
 	if amzDate == "" {
 		return false
 	}
