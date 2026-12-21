@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -177,15 +178,17 @@ func getS3Meta(store storage.Store, key string) map[string]string {
 // configuration. Returns nil if TLS is not configured (caller should log a
 // warning). The config uses mutual TLS authentication: the node presents its
 // own certificate and verifies peers against the CA.
-func buildP2PTLSConfig(cfg common.Configuration) *tls.Config {
+func buildP2PTLSConfig(cfg common.Configuration) (*tls.Config, error) {
+	if cfg.P2P.TLSCertFile == "" && cfg.P2P.TLSKeyFile == "" {
+		return nil, nil
+	}
 	if cfg.P2P.TLSCertFile == "" || cfg.P2P.TLSKeyFile == "" {
-		return nil
+		return nil, fmt.Errorf("p2p tls_cert_file and tls_key_file must be configured together: %w", syscall.EINVAL)
 	}
 
 	cert, err := tls.LoadX509KeyPair(cfg.P2P.TLSCertFile, cfg.P2P.TLSKeyFile)
 	if err != nil {
-		log.Printf("P2P: failed to load TLS cert/key (%s, %s): %v — falling back to plaintext", cfg.P2P.TLSCertFile, cfg.P2P.TLSKeyFile, err)
-		return nil
+		return nil, fmt.Errorf("failed to load P2P TLS cert/key: %w", syscall.EINVAL)
 	}
 
 	tlsConfig := &tls.Config{
@@ -196,20 +199,18 @@ func buildP2PTLSConfig(cfg common.Configuration) *tls.Config {
 	if cfg.P2P.TLSCAFile != "" {
 		caData, err := os.ReadFile(cfg.P2P.TLSCAFile)
 		if err != nil {
-			log.Printf("P2P: failed to read CA cert file %s: %v — peer verification disabled", cfg.P2P.TLSCAFile, err)
-		} else {
-			pool := x509.NewCertPool()
-			if pool.AppendCertsFromPEM(caData) {
-				tlsConfig.RootCAs = pool
-				tlsConfig.ClientCAs = pool
-				tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
-			} else {
-				log.Printf("P2P: failed to parse CA cert from %s — peer verification disabled", cfg.P2P.TLSCAFile)
-			}
+			return nil, fmt.Errorf("failed to read P2P CA cert file: %w", syscall.EIO)
 		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caData) {
+			return nil, fmt.Errorf("failed to parse P2P CA cert file: %w", syscall.EINVAL)
+		}
+		tlsConfig.RootCAs = pool
+		tlsConfig.ClientCAs = pool
+		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
 	}
 
-	return tlsConfig
+	return tlsConfig, nil
 }
 
 // bootstrapP2P starts the P2P transport and gossip protocol alongside the main daemon.
@@ -308,7 +309,11 @@ func gossipBasePort(cfg common.Configuration) int {
 
 // startP2PTransport builds and listens on the gossip transport.
 func startP2PTransport(cfg common.Configuration, serverId int, daemons []*common.Daemon, gossipAddr string) (*p2p.TCPTransport, bool) {
-	tlsConfig := buildP2PTLSConfig(cfg)
+	tlsConfig, tlsErr := buildP2PTLSConfig(cfg)
+	if tlsErr != nil {
+		log.Printf("CRITICAL: P2P TLS configuration invalid: %v", tlsErr)
+		return nil, false
+	}
 	if tlsConfig == nil {
 		log.Printf("CRITICAL: P2P transport is running without TLS — all P2P traffic is plaintext. Configure tls_cert_file, tls_key_file, and tls_ca_file under [p2p] for production.")
 	}
