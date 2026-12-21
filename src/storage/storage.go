@@ -34,6 +34,7 @@ var (
 	bucketS3Meta         = []byte("s3meta")            // Maps FileName -> JSON S3 object metadata (content-type, x-amz-meta-*)
 	bucketQuarantine     = []byte("quarantine")        // Maps ContentHash -> mark-and-hold flag (R2, #930)
 	bucketInline         = []byte("inline_blobs")      // Small payloads stored inline (#1462)
+	bucketObjectStripes  = []byte("object_stripes")    // Large object stripe records (#1463)
 	bucketTenantMeta     = []byte("tenant_meta")       // Maps TenantID -> JSON TenantConfig (R8, #936)
 	bucketAuditLog       = []byte("audit_log")         // Immutable append-only audit log entries (R8, #936)
 	bucketACL            = []byte("acl")               // Bucket/Object ACLs (R8, #936)
@@ -301,6 +302,16 @@ type CASStore struct {
 	metaCacheTTL  time.Duration
 	cacheMaxSize  int
 	inlineMaxSize int64
+	stripeSize    int64
+}
+
+// SetStripeSize configures opt-in large-object striping (0 disables) (#1463).
+func (s *CASStore) SetStripeSize(n int64) error {
+	if n < 0 || (n > 0 && n < 4096) {
+		return fmt.Errorf("invalid large_object_stripe_size %d: %w", n, syscall.EINVAL)
+	}
+	s.stripeSize = n
+	return nil
 }
 
 // SetInlineMaxSize configures inline payload threshold (0 disables, max 65536) (#1462).
@@ -353,6 +364,7 @@ var metaBuckets = [][]byte{
 	bucketAuditLog,
 	bucketTenantMeta,
 	bucketInline,
+	bucketObjectStripes,
 	bucketVersioning,
 	bucketObjectVersions,
 	bucketLifecycle,
@@ -508,6 +520,10 @@ func (s *CASStore) putWithMetadata(req putRequest) (applied bool, err error) {
 	if stale, serr := s.checkStaleWrite(req.name, req.writeTs, req.content); serr != nil || stale {
 		return false, serr
 	}
+	stripeCount, serr := s.prepareStripePut(&req)
+	if serr != nil {
+		return false, serr
+	}
 	inlineData, rerr := s.takeInlinePayload(&req)
 	if rerr != nil {
 		return false, rerr
@@ -518,17 +534,29 @@ func (s *CASStore) putWithMetadata(req putRequest) (applied bool, err error) {
 		}
 	}
 	if terr := s.db.Update(func(tx *bbolt.Tx) error {
-		if inlineData != nil {
-			if perr := tx.Bucket(bucketInline).Put([]byte(req.hash), inlineData); perr != nil {
-				return perr
-			}
-		}
-		return putMetadataRecord(tx, req)
+		return putLayoutMetadataTx(tx, req, inlineData, stripeCount, s.stripeSize)
 	}); terr != nil {
 		return false, terr
 	}
 	s.invalidateCache(req.name)
 	return true, nil
+}
+
+func putLayoutMetadataTx(tx *bbolt.Tx, req putRequest, inlineData []byte, stripeCount, stripeSize int64) error {
+	if inlineData != nil {
+		if err := tx.Bucket(bucketInline).Put([]byte(req.hash), inlineData); err != nil {
+			return err
+		}
+	}
+	if stripeCount > 0 {
+		var rec [16]byte
+		binary.BigEndian.PutUint64(rec[0:8], uint64(stripeCount))
+		binary.BigEndian.PutUint64(rec[8:16], uint64(stripeSize))
+		if err := tx.Bucket(bucketObjectStripes).Put([]byte(req.hash), rec[:]); err != nil {
+			return err
+		}
+	}
+	return putMetadataRecord(tx, req)
 }
 
 func (s *CASStore) checkStaleWrite(name string, writeTs int64, content io.Reader) (stale bool, err error) {
@@ -563,6 +591,89 @@ func (s *CASStore) takeInlinePayload(req *putRequest) ([]byte, error) {
 	}
 	req.content = io.MultiReader(bytes.NewReader(buf), req.content)
 	return nil, nil
+}
+
+func (s *CASStore) prepareStripePut(req *putRequest) (int64, error) {
+	if req.content == nil || s.stripeSize <= 0 || req.size <= s.stripeSize {
+		return 0, nil
+	}
+	n, err := s.storeStripedBlob(req.hash, req.content, s.stripeSize)
+	if err != nil {
+		return 0, err
+	}
+	req.content = nil
+	return n, nil
+}
+
+func (s *CASStore) storeStripedBlob(hash string, content io.Reader, stripe int64) (int64, error) {
+	buf := make([]byte, stripe)
+	var count int64
+	for {
+		n, rerr := io.ReadFull(content, buf)
+		if n > 0 {
+			key := fmt.Sprintf("%s.stripe.%d", hash, count)
+			if perr := s.blobs.PutBlob(key, bytes.NewReader(buf[:n])); perr != nil {
+				return 0, perr
+			}
+			count++
+		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+			break
+		}
+		if rerr != nil {
+			return 0, fmt.Errorf("stripe read: %w", syscall.EIO)
+		}
+	}
+	return count, nil
+}
+
+type stripeReadCloser struct {
+	io.Reader
+	closers []io.Closer
+}
+
+func (m *stripeReadCloser) Close() error {
+	var first error
+	for _, c := range m.closers {
+		if err := c.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (s *CASStore) openStripedBlob(hash string) (io.ReadCloser, bool) {
+	var count, stripe int64
+	_ = s.db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketObjectStripes)
+		if b == nil {
+			return nil
+		}
+		v := b.Get([]byte(hash))
+		if len(v) == 16 {
+			count = int64(binary.BigEndian.Uint64(v[0:8]))
+			stripe = int64(binary.BigEndian.Uint64(v[8:16]))
+		}
+		return nil
+	})
+	if count <= 0 {
+		return nil, false
+	}
+	readers := make([]io.Reader, 0, count)
+	closers := make([]io.Closer, 0, count)
+	for i := int64(0); i < count && i < 1024; i++ {
+		rc, err := s.blobs.GetBlob(fmt.Sprintf("%s.stripe.%d", hash, i))
+		if err != nil {
+			for _, c := range closers {
+				_ = c.Close()
+			}
+			return nil, false
+		}
+		readers = append(readers, rc)
+		closers = append(closers, rc)
+	}
+	_ = stripe
+	return &stripeReadCloser{Reader: io.MultiReader(readers...), closers: closers}, true
 }
 
 func (s *CASStore) storeBlobIfNeeded(hash string, content io.Reader) error {
@@ -741,6 +852,18 @@ func (s *CASStore) Get(name string) (rc io.ReadCloser, meta common.FileMetadata,
 		return nil, common.FileMetadata{}, err
 	}
 
+	// Striped payloads (#1463) reassemble bounded stripe readers on read.
+	if s.stripeSize > 0 {
+		if r, ok := s.openStripedBlob(hash); ok {
+			meta, merr := s.GetMeta(name)
+			if merr != nil {
+				_ = r.Close()
+				return nil, common.FileMetadata{}, merr
+			}
+			s.RecordAccess(hash)
+			return r, meta, nil
+		}
+	}
 	// Inline payloads (#1462) are returned directly from metadata without blob I/O.
 	if s.inlineMaxSize > 0 {
 		var inlineData []byte

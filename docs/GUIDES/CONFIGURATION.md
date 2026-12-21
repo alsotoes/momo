@@ -1407,3 +1407,11 @@ Default `0` preserves existing behavior exactly.
 metadata-only snapshots with retention pruning. Snapshots are verified before
 restore; blobs are immutable and never copied/deleted. Invalid values fail with
 `EINVAL`.
+
+
+### Large-object striping (#1463)
+
+`[storage] large_object_stripe_size` (bytes, default `0` disabled, valid `0` or
+`>= 4096`, `EINVAL` otherwise) opts into striping objects larger than the
+threshold into `hash.stripe.N` backend blobs with an `object_stripes` metadata
+record; reads reassemble stripes. Default 0 preserves existing behavior.

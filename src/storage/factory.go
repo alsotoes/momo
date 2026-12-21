@@ -128,9 +128,9 @@ func buildCAS(cfg common.ConfigurationStorage, daemon *common.Daemon, encKeyHex 
 	if err != nil {
 		return nil, blobs, err
 	}
-	if ierr := applyInlineConfig(s, cfg, encKeyHex); ierr != nil {
+	if err := applyStoreLayoutConfig(s, cfg, encKeyHex); err != nil {
 		_ = s.Close()
-		return nil, blobs, ierr
+		return nil, blobs, err
 	}
 
 	gcInterval := time.Duration(cfg.GCInterval) * time.Second
@@ -170,4 +170,13 @@ func applyInlineConfig(s *CASStore, cfg common.ConfigurationStorage, encKeyHex s
 		return nil
 	}
 	return s.SetInlineMaxSize(cfg.InlineMaxSize)
+}
+
+func applyStoreLayoutConfig(s *CASStore, cfg common.ConfigurationStorage, encKeyHex string) error {
+	if cfg.LargeObjectStripeSize > 0 {
+		if err := s.SetStripeSize(cfg.LargeObjectStripeSize); err != nil {
+			return err
+		}
+	}
+	return applyInlineConfig(s, cfg, encKeyHex)
 }
