@@ -71,3 +71,26 @@ func TestTenantArchiveValidation(t *testing.T) {
 		t.Fatalf("bad verify err=%v", err)
 	}
 }
+
+func TestTenantArchiveResidualAndMalformed(t *testing.T) {
+	s, _ := NewCASStore(t.TempDir())
+	defer func() { _ = s.Close() }()
+	if _, err := VerifyTenantArchive([]byte("not-json")); err == nil {
+		t.Fatal("malformed archive must fail")
+	}
+	if _, err := VerifyTenantArchive([]byte(`{"version":2,"tenant_id":"t"}`)); err == nil {
+		t.Fatal("unsupported version must fail")
+	}
+	if err := s.Put("t2/x", hashHex("x"), 1, "", bytes.NewReader([]byte("x"))); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := s.VerifyTenantErased("t2"); err == nil || !errors.Is(err, syscall.EBUSY) {
+		t.Fatalf("residual objects err=%v", err)
+	}
+	if err := s.PutTenantConfig(&common.TenantConfig{ID: "t3", MasterKeyID: "k"}); err != nil {
+		t.Fatalf("cfg: %v", err)
+	}
+	if err := s.VerifyTenantErased("t3"); err == nil || !errors.Is(err, syscall.EBUSY) {
+		t.Fatalf("residual config err=%v", err)
+	}
+}
