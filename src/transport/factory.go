@@ -20,6 +20,8 @@ type ProtocolFactory struct {
 	certPool         *x509.CertPool
 	tlsConfig        *tls.Config
 	useChallengeResp bool
+	// configErr is a fail-closed TLS configuration error surfaced by Dial/Listen.
+	configErr error
 }
 
 // NewProtocolFactory creates a new ProtocolFactory.
@@ -27,27 +29,20 @@ func NewProtocolFactory(cfg common.Configuration) *ProtocolFactory {
 	f := &ProtocolFactory{cfg: cfg}
 
 	if cfg.Global.CACertPath != "" {
-		if common.HasPathTraversalChars(cfg.Global.CACertPath) {
-			log.Printf("WARNING: CA cert path %q contains path traversal characters — falling back to InsecureSkipVerify", cfg.Global.CACertPath)
+		if err := loadCAIntoFactory(f, cfg); err != nil {
+			f.configErr = err
 			return f
 		}
-		pemData, err := os.ReadFile(cfg.Global.CACertPath)
-		if err != nil {
-			log.Printf("WARNING: failed to read CA cert file %s: %v (errno: ENOENT) — falling back to InsecureSkipVerify", cfg.Global.CACertPath, err)
-			return f
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pemData) {
-			log.Printf("WARNING: failed to parse CA cert from %s — falling back to InsecureSkipVerify", cfg.Global.CACertPath)
-			return f
-		}
-		f.certPool = pool
 	}
 
 	if cfg.Global.TLSCertPath != "" && cfg.Global.TLSKeyPath != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.Global.TLSCertPath, cfg.Global.TLSKeyPath)
 		if err != nil {
-			log.Printf("WARNING: failed to load TLS cert/key: %v — TCP connections will use plaintext", err)
+			if !cfg.Global.TLSInsecure {
+				f.configErr = fmt.Errorf("failed to load TLS cert/key (set tls_insecure=true to override): %w", syscall.EINVAL)
+				return f
+			}
+			log.Printf("WARNING: failed to load TLS cert/key: %v — tls_insecure=true allows fallback", err)
 			return f
 		}
 		f.tlsConfig = &tls.Config{
@@ -58,6 +53,36 @@ func NewProtocolFactory(cfg common.Configuration) *ProtocolFactory {
 	}
 
 	return f
+}
+
+// loadCAIntoFactory loads the configured CA bundle; invalid configuration
+// fails closed unless explicit tls_insecure=true opts into insecure dialing.
+func loadCAIntoFactory(f *ProtocolFactory, cfg common.Configuration) error {
+	if common.HasPathTraversalChars(cfg.Global.CACertPath) {
+		if cfg.Global.TLSInsecure {
+			log.Printf("WARNING: CA cert path %q invalid; tls_insecure=true allows fallback", cfg.Global.CACertPath)
+			return nil
+		}
+		return fmt.Errorf("invalid ca_cert_path %q: %w", cfg.Global.CACertPath, syscall.EINVAL)
+	}
+	pemData, err := os.ReadFile(cfg.Global.CACertPath)
+	if err != nil {
+		if cfg.Global.TLSInsecure {
+			log.Printf("WARNING: failed to read CA cert file %s; tls_insecure=true allows fallback", cfg.Global.CACertPath)
+			return nil
+		}
+		return fmt.Errorf("failed to read ca_cert_path %q: %w", cfg.Global.CACertPath, syscall.EIO)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemData) {
+		if cfg.Global.TLSInsecure {
+			log.Printf("WARNING: failed to parse CA cert from %s; tls_insecure=true allows fallback", cfg.Global.CACertPath)
+			return nil
+		}
+		return fmt.Errorf("failed to parse ca_cert_path %q: %w", cfg.Global.CACertPath, syscall.EINVAL)
+	}
+	f.certPool = pool
+	return nil
 }
 
 // NewCommunicator creates a new Communicator for the given connection based on the global protocol setting.
@@ -76,6 +101,9 @@ func (f *ProtocolFactory) NewCommunicator(conn net.Conn) (Communicator, error) {
 
 // Dial connects to a peer using the configured protocol and returns a Communicator.
 func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
+	if f.configErr != nil {
+		return nil, f.configErr
+	}
 	switch f.cfg.Global.Protocol {
 	case "momo-tcp", "s3-tcp":
 		conn, err := common.DialSocketWithContextAndTimeouts(context.Background(), address, f.cfg.DialTimeout(), f.cfg.IdleTimeout())
@@ -116,6 +144,9 @@ func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 
 // Listen starts a listener for the configured protocol.
 func (f *ProtocolFactory) Listen(address string) (MomoListener, error) {
+	if f.configErr != nil {
+		return nil, f.configErr
+	}
 	switch f.cfg.Global.Protocol {
 	case "momo-tcp":
 		l, err := net.Listen("tcp", address)

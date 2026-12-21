@@ -207,3 +207,8 @@
 **Audit:** The report was unfounded. `S3Communicator.HandshakeServer` bounds the whole handshake read at 64 KiB with `LimitedConnReader.SetLimit(65536)` (Rule 24); `parseSigV4AuthHeader` consumes at least one byte per iteration so it terminates and its cost is linear in an input that cannot exceed the read cap; canonical header values were already capped at 4096 bytes and signed headers at 16 entries.
 **Learning:** Before accepting an "unbounded loop" report, trace the input's upstream bounds. Per-loop iteration counters are dead code when the transport layer already caps total bytes; the right defense is the read limit plus explicit canonical-field caps, both already present here.
 **Prevention:** Verify parser input bounds end-to-end (read limit → per-field caps) before adding counters. When a hardening report is a false positive, close the loop with regression tests that pin the real bound instead of adding redundant guards.
+
+## 2026-12-21 - TLS Configuration Fail-Open
+**Vulnerability:** Configured CA/TLS cert load errors logged a warning and silently disabled TLS verification or fell back to plaintext/self-signed transport, allowing MITM or cleartext traffic from a typo or missing file.
+**Learning:** Security configuration must fail closed; a warning log is not a security control, and config loaders that return a zero/partial object can silently drop verification when callers do not check errors.
+**Prevention:** Propagate configuration errors into factory state and return them from Dial/Listen; only explicit `tls_insecure=true` may opt into insecure fallback. Test traversal/missing/malformed CA and cert/key paths plus explicit override.
