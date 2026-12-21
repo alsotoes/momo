@@ -53,7 +53,7 @@ type LearnedThresholds struct {
 // setting; the minimum tracks the observed quiet level, clamped below the
 // maximum. Both are clamped to [adaptiveMinFloor, adaptiveMaxCeiling] and the
 // minimum always keeps a gap of at least 10 points under the maximum.
-func ComputeThresholds(cfgMax, cfgMin float64, mean, stddev float64) LearnedThresholds {
+func ComputeThresholds(cfgMax, cfgMin, mean, stddev float64) LearnedThresholds {
 	upper := math.Max(cfgMax, mean+2*stddev+5)
 	upper = math.Min(math.Max(upper, adaptiveMaxFloor), adaptiveMaxCeiling)
 	lower := math.Min(cfgMin, mean*0.8)

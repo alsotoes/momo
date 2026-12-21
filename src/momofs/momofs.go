@@ -393,7 +393,7 @@ func (f *FS) GetAttr(p string) (*Entry, error) { return f.Lookup(p) }
 
 // SetAttr updates mode / ownership / mtime for p (R4-C2). Zero-valued
 // fields are ignored.
-func (f *FS) SetAttr(p string, mode *uint32, uid, gid *uint32, mtime *int64) (*Entry, error) {
+func (f *FS) SetAttr(p string, mode, uid, gid *uint32, mtime *int64) (*Entry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, err := normalizePath(p)

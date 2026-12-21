@@ -713,7 +713,7 @@ func decryptAndStreamPayload(cfg common.Configuration, r io.Reader, size int64, 
 // falling back to sibling replicas if any node fails. The router is injected
 // (#1149): there is no package-level default, so a caller decides the lifetime
 // of the learned trails and tests can supply a deterministic router.
-func DownloadWithFallbackRouter(cfg common.Configuration, encryptedName string, contentHash string, serverId int, dst io.Writer, router PheromoneRouter) (err error) {
+func DownloadWithFallbackRouter(cfg common.Configuration, encryptedName, contentHash string, serverId int, dst io.Writer, router PheromoneRouter) (err error) {
 	// 🛡️ Zero-Crash: Unified panic recovery for all network-facing methods (Rule 37/43).
 	defer common.RecoverErr("client.DownloadWithFallback", &err)
 

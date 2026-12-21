@@ -227,7 +227,7 @@ type VersioningStore interface {
 	GetVersionContent(bucket, key, versionID string) (rc io.ReadCloser, rec storage.VersionRecord, err error)
 	ListVersions(bucket, prefix, keyMarker, versionIDMarker string, maxKeys int) (page storage.VersionPage, err error)
 	DeleteVersion(bucket, key, versionID string, now int64, bypass bool) (deleted storage.VersionRecord, err error)
-	RepointNamespace(name string, hash string) error
+	RepointNamespace(name, hash string) error
 }
 
 func (m *S3Communicator) SetStore(store storage.Store) {

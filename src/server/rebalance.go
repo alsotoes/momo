@@ -48,7 +48,7 @@ func blobProbe() func(context.Context, int32, string) (bool, error) {
 // it compares local disk pressure against the configured water marks and, when
 // above the high mark, moves the coldest blobs to peers that already hold a
 // replica of them.
-func startRebalanceLoop(ctx context.Context, cs *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self int, rf int, rc common.ConfigurationRebalance) {
+func startRebalanceLoop(ctx context.Context, cs *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self, rf int, rc common.ConfigurationRebalance) {
 	if !rc.Enabled {
 		return
 	}
@@ -330,7 +330,7 @@ func peerLoadTier(id int32, rc common.ConfigurationRebalance) (tier int, disk ui
 // pickShedTarget returns the least-loaded peer in the blob's placement that is
 // not this node. Load awareness is best-effort: with no reports, the first
 // eligible peer is used as before.
-func pickShedTarget(cmap *common.ClusterMap, hash string, self int, rf int, rc common.ConfigurationRebalance) (int, bool) {
+func pickShedTarget(cmap *common.ClusterMap, hash string, self, rf int, rc common.ConfigurationRebalance) (int, bool) {
 	placement, err := cmap.Placement(hash, rf)
 	if err != nil {
 		return 0, false

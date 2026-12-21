@@ -147,7 +147,7 @@ func FormatListVersionsXML(bucket, prefix, keyMarker, versionIDMarker string, ma
 
 // formatVersionRecord writes a single version or delete marker entry directly to the buffer.
 // Extracted to lower cognitive complexity.
-func formatVersionRecord(buf *bytes.Buffer, rec storage.VersionRecord, timeBuf *[32]byte, intBuf *[32]byte) {
+func formatVersionRecord(buf *bytes.Buffer, rec storage.VersionRecord, timeBuf, intBuf *[32]byte) {
 	if rec.IsDeleteMarker {
 		buf.WriteString("<DeleteMarker>")
 	} else {
