@@ -297,13 +297,14 @@ type CASStore struct {
 
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
-	metaCache     map[string]*cachedMeta
-	metaCacheMu   sync.RWMutex
-	metaCacheTTL  time.Duration
-	cacheMaxSize  int
-	inlineMaxSize int64
-	stripeSize    int64
-	scrubDepth    string
+	metaCache          map[string]*cachedMeta
+	metaCacheMu        sync.RWMutex
+	metaCacheTTL       time.Duration
+	cacheMaxSize       int
+	inlineMaxSize      int64
+	stripeSize         int64
+	scrubDepth         string
+	notifyAllowPrivate atomic.Bool
 }
 
 // SetScrubDepth configures shallow/deep scrub mode (#1440).

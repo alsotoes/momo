@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -52,6 +53,7 @@ func newWebhookRecorder(failFirst int32, status int) *webhookRecorder {
 
 func TestNotificationConfigCRUD(t *testing.T) {
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	bucket := "test-bucket"
 	cfg := NotificationConfig{Rules: []NotificationRule{{
 		ID: "rule-1", Status: "Enabled",
@@ -93,6 +95,7 @@ func TestNotificationConfigCRUD(t *testing.T) {
 
 func TestNotificationEmptyBucket(t *testing.T) {
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	cfg := NotificationConfig{Rules: []NotificationRule{{ID: "r1", Status: "Enabled", Events: []EventType{EventObjectCreatedPut}}}}
 	if err := s.SetBucketNotification("", cfg); err == nil {
 		t.Fatal("expected error for empty bucket")
@@ -107,6 +110,7 @@ func TestDispatchNotificationDeliversWebhook(t *testing.T) {
 	defer rec.Close()
 
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	bucket := "test-bucket"
 	if err := s.SetBucketNotification(bucket, NotificationConfig{Rules: []NotificationRule{{
 		ID: "rule-1", Status: "Enabled",
@@ -163,6 +167,7 @@ func TestDispatchNotificationFiltering(t *testing.T) {
 	defer rec.Close()
 
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	bucket := "test-bucket"
 	if err := s.SetBucketNotification(bucket, NotificationConfig{Rules: []NotificationRule{
 		{ID: "prefix", Status: "Enabled", Events: []EventType{EventObjectCreatedPut}, Prefix: "logs/", HTTPUrl: rec.URL},
@@ -202,6 +207,7 @@ func TestDispatchNotificationRetryBackoff(t *testing.T) {
 	defer rec.Close()
 
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	bucket := "test-bucket"
 	if err := s.SetBucketNotification(bucket, NotificationConfig{Rules: []NotificationRule{{
 		ID: "r", Status: "Enabled", Events: []EventType{EventObjectCreatedPut}, HTTPUrl: rec.URL,
@@ -229,6 +235,7 @@ func TestDispatchNotificationExhaustedRetries(t *testing.T) {
 	defer rec.Close()
 
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	bucket := "test-bucket"
 	if err := s.SetBucketNotification(bucket, NotificationConfig{Rules: []NotificationRule{{
 		ID: "r", Status: "Enabled", Events: []EventType{EventObjectCreatedPut}, HTTPUrl: rec.URL,
@@ -255,6 +262,7 @@ func TestDispatchNotificationClientErrorNoRetry(t *testing.T) {
 	defer rec.Close()
 
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	bucket := "test-bucket"
 	if err := s.SetBucketNotification(bucket, NotificationConfig{Rules: []NotificationRule{{
 		ID: "r", Status: "Enabled", Events: []EventType{EventObjectCreatedPut}, HTTPUrl: rec.URL,
@@ -276,6 +284,7 @@ func TestDispatchNotificationClientErrorNoRetry(t *testing.T) {
 func TestDispatchNotificationUnsupportedTarget(t *testing.T) {
 	fastRetries(t)
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	bucket := "test-bucket"
 	if err := s.SetBucketNotification(bucket, NotificationConfig{Rules: []NotificationRule{{
 		ID: "sqs", Status: "Enabled", Events: []EventType{EventObjectCreatedPut},
@@ -294,6 +303,7 @@ func TestDispatchNotificationUnsupportedTarget(t *testing.T) {
 
 func TestDispatchNotificationNoConfig(t *testing.T) {
 	s := newTestStore(t)
+	s.SetNotificationAllowPrivateEndpoints(true)
 	out, err := s.DispatchNotification("no-such-bucket", "key", "v1", EventObjectCreatedPut, time.Now(), 3)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -342,5 +352,74 @@ func TestBuildS3EventPayload(t *testing.T) {
 	}
 	if r.EventTime != now.UTC().Format(time.RFC3339) {
 		t.Fatalf("eventTime = %q", r.EventTime)
+	}
+}
+
+func TestWebhookSSRFValidation(t *testing.T) {
+	cases := []struct {
+		url  string
+		priv bool
+		want bool
+	}{
+		{"ftp://example.com/x", false, false},
+		{"not-a-url", false, false},
+		{"http://localhost:8080/hook", false, false},
+		{"http://127.0.0.1:8080/hook", false, false},
+		{"http://10.0.0.5/hook", false, false},
+		{"http://169.254.169.254/latest/meta-data", false, false},
+		{"http://localhost:8080/hook", true, true},
+		{"http://unresolvable.invalid/hook", false, true},
+	}
+	for _, tc := range cases {
+		err := validateWebhookURL(tc.url, tc.priv)
+		if (err == nil) != tc.want {
+			t.Fatalf("validateWebhookURL(%q, %v) err=%v wantOK=%v", tc.url, tc.priv, err, tc.want)
+		}
+	}
+	// Default store blocks local webhook; explicit opt-in allows.
+	fastRetries(t)
+	rec := newWebhookRecorder(0, 0)
+	defer rec.Close()
+	s := newTestStore(t)
+	_ = s.SetBucketNotification("b", NotificationConfig{Rules: []NotificationRule{{ID: "r", Status: "Enabled", Events: []EventType{EventObjectCreatedPut}, HTTPUrl: rec.URL}}})
+	out, err := s.DispatchNotification("b", "k", "", EventObjectCreatedPut, time.Now(), 1)
+	if err != nil || out.Failed != 1 || out.Dispatched != 0 {
+		t.Fatalf("blocked default out=%+v err=%v", out, err)
+	}
+	s.SetNotificationAllowPrivateEndpoints(true)
+	out, err = s.DispatchNotification("b", "k", "", EventObjectCreatedPut, time.Now(), 1)
+	if err != nil || out.Dispatched != 1 {
+		t.Fatalf("allowed private out=%+v err=%v", out, err)
+	}
+	// Redirects are rejected.
+	redirect := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		http.Redirect(rw, r, "http://127.0.0.1:1/x", http.StatusFound)
+	}))
+	defer redirect.Close()
+	if err := s.SetBucketNotification("b", NotificationConfig{Rules: []NotificationRule{{ID: "r", Status: "Enabled", Events: []EventType{EventObjectCreatedPut}, HTTPUrl: redirect.URL}}}); err != nil {
+		t.Fatalf("set redirect notification: %v", err)
+	}
+	out, _ = s.DispatchNotification("b", "k", "", EventObjectCreatedPut, time.Now(), 1)
+	if out.Failed != 1 {
+		t.Fatalf("redirect should fail delivery: %+v", out)
+	}
+}
+
+func TestWebhookClientDialControlBlocksPrivate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	tr := webhookClient(false).Transport.(*http.Transport)
+	if _, err := tr.DialContext(ctx, "tcp", "127.0.0.1:1"); err == nil {
+		t.Fatal("blocked private dial should fail")
+	}
+	if tr.Proxy != nil {
+		t.Fatal("webhook transport must not use environment proxy")
+	}
+	tr2 := webhookClient(true).Transport.(*http.Transport)
+	if tr2.Proxy != nil {
+		t.Fatal("allow-private transport must not use proxy")
+	}
+	if err := validateWebhookURL("http://[::1]:80/hook", false); err == nil {
+		t.Fatal("IPv6 loopback must be blocked")
 	}
 }

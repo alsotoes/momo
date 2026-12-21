@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"syscall"
 	"time"
@@ -123,7 +125,7 @@ func (s *CASStore) DispatchNotification(bucket, key, versionID string, eventType
 		if !ruleMatches(rule, key, eventType) {
 			continue
 		}
-		if derr := dispatchToTarget(rule, bucket, key, versionID, eventType, now, retryMax); derr != nil {
+		if derr := dispatchToTarget(rule, bucket, key, versionID, eventType, webhookDispatchOptions{now: now, retryMax: retryMax, allowPrivate: s.notifyAllowPrivate.Load()}); derr != nil {
 			log.Printf("AUDIT: notification rule %s delivery failed for %s: %v", rule.ID, key, common.SanitizeLog(derr.Error()))
 			out.Failed++
 			continue
@@ -203,31 +205,98 @@ func buildS3EventPayload(bucket, key, versionID string, eventType EventType, now
 // dispatchToTarget delivers one event to the rule's target. Only HTTP webhooks
 // are supported; SQS/SNS/Lambda return an explicit not-implemented error rather
 // than silently succeeding.
-func dispatchToTarget(rule NotificationRule, bucket, key, versionID string, eventType EventType, now time.Time, retryMax int) error {
+type webhookDispatchOptions struct {
+	now          time.Time
+	retryMax     int
+	allowPrivate bool
+}
+
+func dispatchToTarget(rule NotificationRule, bucket, key, versionID string, eventType EventType, opts webhookDispatchOptions) error {
 	if rule.HTTPUrl == "" {
 		return fmt.Errorf("notification rule %s: only HttpUrl webhooks are supported: %w", rule.ID, syscall.ENOSYS)
 	}
-	payload, err := json.Marshal(buildS3EventPayload(bucket, key, versionID, eventType, now))
+	payload, err := json.Marshal(buildS3EventPayload(bucket, key, versionID, eventType, opts.now))
 	if err != nil {
 		return fmt.Errorf("notification rule %s: encode payload: %w: %v", rule.ID, syscall.EIO, err)
 	}
-	return dispatchHTTP(rule.HTTPUrl, payload, retryMax)
+	return dispatchHTTP(rule.HTTPUrl, payload, opts.retryMax, opts.allowPrivate)
 }
 
 // dispatchHTTP POSTs payload to url, retrying with exponential backoff up to
 // retryMax attempts. Network errors and 5xx responses are retried; a 4xx
 // response is returned immediately (retrying cannot help a rejected request).
-func dispatchHTTP(url string, payload []byte, retryMax int) error {
+// SetNotificationAllowPrivateEndpoints explicitly permits private/loopback
+// webhook targets (default false blocks SSRF targets) (#1538).
+func (s *CASStore) SetNotificationAllowPrivateEndpoints(allow bool) {
+	s.notifyAllowPrivate.Store(allow)
+}
+
+func isBlockedWebhookIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+func validateWebhookURL(raw string, allowPrivate bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("invalid notification webhook URL: %w", syscall.EINVAL)
+	}
+	if allowPrivate {
+		return nil
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("notification webhook target blocked: %w", syscall.EACCES)
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return nil // unresolved host will fail dial; DialContext re-checks IP
+	}
+	for _, ip := range ips {
+		if isBlockedWebhookIP(ip) {
+			return fmt.Errorf("notification webhook target blocked: %w", syscall.EACCES)
+		}
+	}
+	return nil
+}
+
+func webhookClient(allowPrivate bool) *http.Client {
+	dialer := &net.Dialer{Timeout: notificationHTTPTimeout}
+	if !allowPrivate {
+		dialer.Control = func(network, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return fmt.Errorf("webhook dial invalid address: %w", syscall.EINVAL)
+			}
+			if ip := net.ParseIP(host); ip != nil && isBlockedWebhookIP(ip) {
+				return fmt.Errorf("notification webhook target blocked: %w", syscall.EACCES)
+			}
+			return nil
+		}
+	}
+	tr := &http.Transport{DialContext: dialer.DialContext, Proxy: nil}
+	return &http.Client{
+		Timeout:   notificationHTTPTimeout,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return fmt.Errorf("notification webhook redirects disabled: %w", syscall.EACCES)
+		},
+	}
+}
+
+func dispatchHTTP(targetURL string, payload []byte, retryMax int, allowPrivate bool) error {
 	if retryMax < 1 {
 		retryMax = 1
 	}
-	client := &http.Client{Timeout: notificationHTTPTimeout}
+	if err := validateWebhookURL(targetURL, allowPrivate); err != nil {
+		return err
+	}
+	client := webhookClient(allowPrivate)
 	var lastErr error
 	for attempt := 0; attempt < retryMax; attempt++ {
 		if attempt > 0 {
 			time.Sleep(notificationRetryBackoff << (attempt - 1))
 		}
-		resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+		resp, err := client.Post(targetURL, "application/json", bytes.NewReader(payload))
 		if err != nil {
 			lastErr = err
 			continue
