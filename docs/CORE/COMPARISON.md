@@ -224,3 +224,10 @@ marked **Different** (e.g. goroutines instead of thread-per-core) count as Have.
 | **Parallel multi-node reads as default** | Every remote read splits across replicas (not just HPC) |
 | **AI-ready architecture** | Vector embeddings, semantic search, PII detection, intelligent tiering |
 | **Two independent rings** | Separate metadata (consistent hashing) and data (CRUSH) placement |
+
+
+## Geo stretch / multisite (#1455)
+Design approved in `docs/DESIGN/GEO_STRETCH_MULTISITE.md`: Mode A synchronous
+two-zone stretch with majority/witness write floor and minority read-only; Mode
+B async multisite with per-bucket/tenant RPO sync policy and bounded WAN
+replication; implemented in follow-up phases, single-region default unchanged.
