@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -367,6 +368,7 @@ func TestWebhookSSRFValidation(t *testing.T) {
 		{"http://10.0.0.5/hook", false, false},
 		{"http://169.254.169.254/latest/meta-data", false, false},
 		{"http://localhost:8080/hook", true, true},
+		{"http://unresolvable.invalid/hook", false, true},
 	}
 	for _, tc := range cases {
 		err := validateWebhookURL(tc.url, tc.priv)
@@ -400,5 +402,24 @@ func TestWebhookSSRFValidation(t *testing.T) {
 	out, _ = s.DispatchNotification("b", "k", "", EventObjectCreatedPut, time.Now(), 1)
 	if out.Failed != 1 {
 		t.Fatalf("redirect should fail delivery: %+v", out)
+	}
+}
+
+func TestWebhookClientDialControlBlocksPrivate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	tr := webhookClient(false).Transport.(*http.Transport)
+	if _, err := tr.DialContext(ctx, "tcp", "127.0.0.1:1"); err == nil {
+		t.Fatal("blocked private dial should fail")
+	}
+	if tr.Proxy != nil {
+		t.Fatal("webhook transport must not use environment proxy")
+	}
+	tr2 := webhookClient(true).Transport.(*http.Transport)
+	if tr2.Proxy != nil {
+		t.Fatal("allow-private transport must not use proxy")
+	}
+	if err := validateWebhookURL("http://[::1]:80/hook", false); err == nil {
+		t.Fatal("IPv6 loopback must be blocked")
 	}
 }

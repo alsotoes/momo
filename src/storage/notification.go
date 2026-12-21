@@ -125,7 +125,7 @@ func (s *CASStore) DispatchNotification(bucket, key, versionID string, eventType
 		if !ruleMatches(rule, key, eventType) {
 			continue
 		}
-		if derr := dispatchToTarget(rule, bucket, key, versionID, eventType, now, retryMax, s.notifyAllowPrivate.Load()); derr != nil {
+		if derr := dispatchToTarget(rule, bucket, key, versionID, eventType, webhookDispatchOptions{now: now, retryMax: retryMax, allowPrivate: s.notifyAllowPrivate.Load()}); derr != nil {
 			log.Printf("AUDIT: notification rule %s delivery failed for %s: %v", rule.ID, key, common.SanitizeLog(derr.Error()))
 			out.Failed++
 			continue
@@ -205,15 +205,21 @@ func buildS3EventPayload(bucket, key, versionID string, eventType EventType, now
 // dispatchToTarget delivers one event to the rule's target. Only HTTP webhooks
 // are supported; SQS/SNS/Lambda return an explicit not-implemented error rather
 // than silently succeeding.
-func dispatchToTarget(rule NotificationRule, bucket, key, versionID string, eventType EventType, now time.Time, retryMax int, allowPrivate bool) error {
+type webhookDispatchOptions struct {
+	now          time.Time
+	retryMax     int
+	allowPrivate bool
+}
+
+func dispatchToTarget(rule NotificationRule, bucket, key, versionID string, eventType EventType, opts webhookDispatchOptions) error {
 	if rule.HTTPUrl == "" {
 		return fmt.Errorf("notification rule %s: only HttpUrl webhooks are supported: %w", rule.ID, syscall.ENOSYS)
 	}
-	payload, err := json.Marshal(buildS3EventPayload(bucket, key, versionID, eventType, now))
+	payload, err := json.Marshal(buildS3EventPayload(bucket, key, versionID, eventType, opts.now))
 	if err != nil {
 		return fmt.Errorf("notification rule %s: encode payload: %w: %v", rule.ID, syscall.EIO, err)
 	}
-	return dispatchHTTP(rule.HTTPUrl, payload, retryMax, allowPrivate)
+	return dispatchHTTP(rule.HTTPUrl, payload, opts.retryMax, opts.allowPrivate)
 }
 
 // dispatchHTTP POSTs payload to url, retrying with exponential backoff up to
