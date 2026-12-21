@@ -1438,3 +1438,12 @@ placement fingerprint.
 Design-only phase; no config keys are active yet. Planned modes and safety
 rules are specified in `docs/DESIGN/GEO_STRETCH_MULTISITE.md`; single-region
 default remains unchanged.
+
+
+### Notification webhook SSRF guard (#1538)
+
+S3 notification webhook targets are validated to `http`/`https` and blocked by
+default when resolving to loopback, private, link-local, unspecified or
+multicast IPs; redirects are rejected and the dialed IP is re-checked. Set
+`[s3] notification_allow_private_endpoints = true` (default `false`) to
+explicitly allow local/private webhook targets for operator testing.

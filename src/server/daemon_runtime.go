@@ -625,6 +625,9 @@ func (rt *daemonRuntime) configureCommunicator(comm transport.Communicator) {
 	if bcComm, ok := comm.(interface{ SetConfiguredBucket(string) }); ok {
 		bcComm.SetConfiguredBucket(rt.cfg.Storage.S3Bucket)
 	}
+	if ns, ok := rt.store.(interface{ SetNotificationAllowPrivateEndpoints(bool) }); ok {
+		ns.SetNotificationAllowPrivateEndpoints(rt.cfg.S3.NotificationAllowPrivateEndpoints)
+	}
 	// R10 Phase 3 (#938): propagate the webhook retry budget so gateway-
 	// dispatched events (multipart completion, delete) use the configured bound.
 	if nrComm, ok := comm.(interface{ SetNotificationRetryMax(int) }); ok {

@@ -204,6 +204,9 @@ type ConfigurationS3 struct {
 	// notification rule, with exponential backoff between attempts. Default 3;
 	// validated at config load to be >= 1.
 	NotificationRetryMax int
+	// NotificationAllowPrivateEndpoints permits loopback/private webhook targets
+	// for S3 notifications (SSRF guard opt-in; default false) (#1538).
+	NotificationAllowPrivateEndpoints bool
 	// ReadHeaderTimeoutSeconds bounds every S3 HTTP request and response header
 	// read, in seconds. Default 10; valid range 1..60 (keeps slowloris
 	// protection finite).

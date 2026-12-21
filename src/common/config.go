@@ -903,6 +903,7 @@ func loadS3Config(section *ini.Section) (ConfigurationS3, error) {
 		return ConfigurationS3{}, fmt.Errorf("'lifecycle_worker_interval' must be >= 0: %w", syscall.EINVAL)
 	}
 	s3Cfg.NotificationRetryMax = section.Key("notification_retry_max").MustInt(3)
+	s3Cfg.NotificationAllowPrivateEndpoints = section.Key("notification_allow_private_endpoints").MustBool(false)
 	if s3Cfg.NotificationRetryMax < 1 {
 		return ConfigurationS3{}, fmt.Errorf("'notification_retry_max' must be >= 1: %w", syscall.EINVAL)
 	}
