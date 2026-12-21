@@ -100,6 +100,17 @@ another closure makes `recover()` return nil. `op` is passed by value, so the
 helpers add no heap allocation. Recoveries that need multi-resource cleanup or a
 per-object detail argument may remain explicit and inline.
 
+### 10. GitHub CodeQL Advisory SAST
+CodeQL runs as a second independent SAST signal alongside SonarCloud,
+`golangci-lint`, and Pentest (`.github/workflows/codeql.yml`):
+- Triggers: push to `master`, pull requests to `master`, weekly schedule,
+  manual dispatch; advisory first (not yet a required branch check).
+- `languages: go`, `build-mode: manual`, `queries: security-extended`; the
+  workflow builds every module listed in `go.work` explicitly because root
+  `go build ./...` does not traverse nested modules.
+- CodeQL complements but does not replace dependency CVE scanning
+  (Dependabot / `govulncheck`) or Sonar complexity/coverage gates.
+
 ---
 
 ## Complexity Budget: 🛡️ Sentinel Code Health
