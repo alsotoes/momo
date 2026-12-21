@@ -1,7 +1,5 @@
 package server
 
-const headerContentType = "Content-Type"
-
 import (
 	"context"
 	"crypto/subtle"
@@ -31,6 +29,8 @@ import (
 	"github.com/alsotoes/momo/src/storage"
 	"github.com/alsotoes/momo/src/transport"
 )
+
+const headerContentType = "Content-Type"
 
 // securityHeadersMiddleware adds standard security headers to HTTP responses.
 // 🛡️ Sentinel: Medium priority enhancement to prevent XSS, clickjacking, and MIME sniffing.
