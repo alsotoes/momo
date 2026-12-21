@@ -1043,3 +1043,10 @@ checksums; `VerifyTenantArchive` validates structure/checksums; `EraseTenant`
 deletes tenant-prefixed namespace objects and tenant config; `VerifyTenantErased`
 reports residual data (`EBUSY`). Object-level tenant binding beyond prefix and
 encrypted archive wrapping remain follow-up.
+
+
+### Erasure-Coding Codec Phase 1 (#1427)
+`storage.EncodeErasure(data,k,m)` and `ReconstructErasure(shards,k,m)` implement
+a pure-Go GF(256) systematic k+m codec (data shards + Vandermonde parity,
+bounded 32 shards, below-k `EIO`). Mode-4 storage lifecycle/placement/repair/GC
+wiring is follow-up.
