@@ -7,13 +7,11 @@ Proposed
 Low
 
 ## Context
-MomoFS currently buffers FUSE writes per handle and materializes a whole blob on Flush. `r4-momofs` still records mmap/byte-range correctness, POSIX locks, and scrub/heal/GC coexistence as follow-ups. Concurrent POSIX clients need coherent partial writes and locks without corrupting content-addressed blobs or interrupting rebuild/GC.
+FUSE POSIX advisory byte-range locking needs a bounded local lock manager before
+mount/distributed integration.
 
 ## Decision
-- Byte-Range Writes: MomoFS SHALL support concurrent byte-range writes and mmap-backed updates with deterministic conflict semantics and correct persistence on Flush/fsync.
-- mmap Correctness: Mapped reads/writes SHALL reflect the documented coherence rules and SHALL NOT expose unmaterialized data after crash/remount.
-- POSIX Advisory Locks: The filesystem SHALL provide shared/exclusive advisory locks with bounded lease/lifetime semantics and safe behavior across local handles and coordinated nodes.
-- Scrub and GC Coexistence: Live FUSE files and in-flight writes SHALL NOT be reclaimed or quarantined while a handle still references them; rebuild/scrub SHALL continue safely.
+- Advisory byte-range locks: `LockManager.Acquire` SHALL grant shared-shared/same-owner and reject incompatible overlapping exclusive/shared pairs with `EAGAIN`; `Unlock` missing SHALL return `ENOENT`; `Renew` extends leases; expired locks SHALL be ignored; invalid path/owner/lease/range SHALL return `EINVAL`.
 
 ## Consequences
 

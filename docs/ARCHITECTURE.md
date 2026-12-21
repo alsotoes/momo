@@ -1050,3 +1050,10 @@ encrypted archive wrapping remain follow-up.
 a pure-Go GF(256) systematic k+m codec (data shards + Vandermonde parity,
 bounded 32 shards, below-k `EIO`). Mode-4 storage lifecycle/placement/repair/GC
 wiring is follow-up.
+
+
+### momofs POSIX Locks Phase 1 (#1458)
+`momofs.LockManager` implements bounded local POSIX advisory byte-range locks:
+shared/exclusive compatibility, owner identity, lease expiry, renew/unlock and
+conflict `EAGAIN`/missing `ENOENT`/invalid `EINVAL`. FUSE byte-range writes,
+mmap materialization and cross-node lock coordination remain follow-up.
