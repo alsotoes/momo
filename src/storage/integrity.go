@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"syscall"
 	"time"
 
@@ -88,6 +90,8 @@ func (v *verifyingReadCloser) Close() error { return v.underlying.Close() }
 type ScrubConfig struct {
 	// Interval is how often the scrub passes over referenced blobs.
 	Interval time.Duration
+	// Depth selects shallow (existence) or deep (hash verify); empty uses store setting.
+	Depth string
 }
 
 // DefaultScrubConfig returns sensible defaults for the scrubber (1 hour).
@@ -240,10 +244,16 @@ func (s *CASStore) scrubBlob(hash string) (canceled, quarantined bool, err error
 
 	rc, err := s.blobs.GetBlob(hash)
 	if err != nil {
-		if err == syscall.ENOENT {
+		if errors.Is(err, syscall.ENOENT) || os.IsNotExist(err) {
 			return false, false, nil
 		}
 		return false, false, err
+	}
+	if s.scrubDepth == "shallow" {
+		if cerr := rc.Close(); cerr != nil {
+			return false, false, cerr
+		}
+		return false, false, nil
 	}
 	digest, rerr := common.HashReader(rc)
 	closeErr := rc.Close()

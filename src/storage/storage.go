@@ -303,6 +303,16 @@ type CASStore struct {
 	cacheMaxSize  int
 	inlineMaxSize int64
 	stripeSize    int64
+	scrubDepth    string
+}
+
+// SetScrubDepth configures shallow/deep scrub mode (#1440).
+func (s *CASStore) SetScrubDepth(depth string) error {
+	if depth != "" && depth != "shallow" && depth != "deep" {
+		return fmt.Errorf("invalid scrub depth %q: %w", depth, syscall.EINVAL)
+	}
+	s.scrubDepth = depth
+	return nil
 }
 
 // SetStripeSize configures opt-in large-object striping (0 disables) (#1463).
