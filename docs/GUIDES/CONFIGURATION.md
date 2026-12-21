@@ -1389,3 +1389,12 @@ available; automatic peer config apply is intentionally out of scope.
 domain-aware tree selection (one node per failure domain by hash score, then
 score fill) and switches the placement fingerprint algorithm label to
 `crush-tree-v1`. Flat `wrr-lite-v1` remains default unchanged.
+
+
+### Inline small blobs (#1462)
+
+`[storage] inline_max_size` (bytes, default `0` disabled, valid `0..65536`)
+stores eligible tiny payloads inline in the metadata DB bucket `inline_blobs`
+instead of the blob backend. Inline is disabled with an audit log when at-rest
+encryption or gzip compression is enabled; invalid values fail with `EINVAL`.
+Default `0` preserves existing behavior exactly.

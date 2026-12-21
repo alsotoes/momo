@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"log"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -127,6 +128,10 @@ func buildCAS(cfg common.ConfigurationStorage, daemon *common.Daemon, encKeyHex 
 	if err != nil {
 		return nil, blobs, err
 	}
+	if ierr := applyInlineConfig(s, cfg, encKeyHex); ierr != nil {
+		_ = s.Close()
+		return nil, blobs, ierr
+	}
 
 	gcInterval := time.Duration(cfg.GCInterval) * time.Second
 	if gcInterval <= 0 {
@@ -149,4 +154,17 @@ func buildCAS(cfg common.ConfigurationStorage, daemon *common.Daemon, encKeyHex 
 	s.StartScrub(ScrubConfig{Interval: scrubInterval})
 
 	return s, blobs, nil
+}
+
+// applyInlineConfig arms inline small-blob storage only when no encryption or
+// compression is active (composition rule #1462).
+func applyInlineConfig(s *CASStore, cfg common.ConfigurationStorage, encKeyHex string) error {
+	if cfg.InlineMaxSize <= 0 {
+		return nil
+	}
+	if encKeyHex != "" || cfg.Compression == "gzip" {
+		log.Printf("AUDIT: inline_max_size disabled because encryption/compression is enabled (#1462)")
+		return nil
+	}
+	return s.SetInlineMaxSize(cfg.InlineMaxSize)
 }

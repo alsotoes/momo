@@ -353,6 +353,9 @@ type ConfigurationStorage struct {
 	// MaxObjectSize is the object-size limit in bytes enforced by this store
 	// and every surface above it. Default 1 GiB; the ceiling is 5 TiB.
 	MaxObjectSize int64
+	// InlineMaxSize stores payloads of this size or smaller inline in metadata
+	// (#1462); 0 disables (default). Valid 0..65536.
+	InlineMaxSize int64
 	// VolumeSize is the size (bytes) at which a volume superblock is sealed
 	// and a new active volume is started (R-VS, #1128). 0 defaults to 1 GiB;
 	// values above MaxVolumeSize (32 GiB) are rejected.
