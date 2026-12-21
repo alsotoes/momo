@@ -1,5 +1,7 @@
 package server
 
+const headerContentType = "Content-Type"
+
 import (
 	"context"
 	"crypto/subtle"
@@ -1237,14 +1239,14 @@ func (m *MetricsCollector) writeLatencyHistograms(w io.Writer) {
 }
 
 func (m *MetricsCollector) handler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.Header().Set(headerContentType, "text/plain; version=0.0.4; charset=utf-8")
 	m.writeMetrics(w)
 }
 
 // detailedHealthHandler returns a JSON response with detailed cluster health information.
 // This includes node state, disk usage, peer health, replication status, and scrub status.
 func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(headerContentType, "application/json")
 
 	type ScrubHealth struct {
 		Running    bool   `json:"running"`
@@ -1566,7 +1568,7 @@ func requireMutationAuth(h http.HandlerFunc, adminToken, host string) http.Handl
 // loopback mutation endpoints: require JSON content type and reject cross-site
 // Origin/Sec-Fetch-Site (#1537).
 func loopbackMutationCSRFOk(r *http.Request) bool {
-	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	ct, _, err := mime.ParseMediaType(r.Header.Get(headerContentType))
 	if err != nil || ct != "application/json" {
 		return false
 	}
