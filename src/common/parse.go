@@ -15,55 +15,60 @@ func SafeParseInt(b []byte) (int64, error) {
 	if idx == -1 {
 		idx = len(b)
 	}
-
 	if idx == 0 {
-		return 0, fmt.Errorf("parse int %q: %w: %w", b[:idx], syscall.EINVAL, strconv.ErrSyntax)
+		return 0, parseIntError(b, idx, strconv.ErrSyntax)
 	}
+	sign, start, err := parseSign(b, idx)
+	if err != nil {
+		return 0, err
+	}
+	res, err := parseDigits(b, start, idx, sign)
+	if err != nil {
+		return 0, err
+	}
+	if sign == -1 {
+		return int64(^res + 1), nil
+	}
+	return int64(res), nil
+}
 
-	// Manual iteration to avoid string allocation and provide defensive character checking
-	var res uint64
+func parseIntError(b []byte, idx int, sentinel error) error {
+	return fmt.Errorf("parse int %q: %w: %w", b[:idx], syscall.EINVAL, sentinel)
+}
+
+func parseSign(b []byte, idx int) (int64, int, error) {
 	var sign int64 = 1
 	start := 0
-
 	if b[0] == '-' {
 		sign = -1
 		start = 1
 	} else if b[0] == '+' {
 		start = 1
 	}
-
 	if start == idx {
-		return 0, fmt.Errorf("parse int %q: %w: %w", b[:idx], syscall.EINVAL, strconv.ErrSyntax)
+		return 0, 0, parseIntError(b, idx, strconv.ErrSyntax)
 	}
+	return sign, start, nil
+}
 
-	// Constants for overflow checks
+func parseDigits(b []byte, start, idx int, sign int64) (uint64, error) {
 	const cutoff = uint64(1<<63 - 1)
 	const maxVal = cutoff / 10
-
+	var res uint64
 	for i := start; i < idx; i++ {
 		c := b[i]
 		if c < '0' || c > '9' {
-			return 0, fmt.Errorf("parse int %q: %w: %w", b[:idx], syscall.EINVAL, strconv.ErrSyntax)
+			return 0, parseIntError(b, idx, strconv.ErrSyntax)
 		}
-
 		v := uint64(c - '0')
-
-		// Overflow check
 		if res > maxVal || (res == maxVal && v > cutoff%10) {
 			if sign == -1 && res == maxVal && v == cutoff%10+1 {
-				// Handle math.MinInt64 edge case
 				res = uint64(1 << 63)
 				continue
 			}
-			return 0, fmt.Errorf("parse int %q: %w: %w", b[:idx], syscall.EINVAL, strconv.ErrRange)
+			return 0, parseIntError(b, idx, strconv.ErrRange)
 		}
-
 		res = res*10 + v
 	}
-
-	if sign == -1 {
-		return int64(^res + 1), nil
-	}
-
-	return int64(res), nil
+	return res, nil
 }

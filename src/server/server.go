@@ -473,43 +473,45 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 // returned as-is. If no suitable mode is found, falls back to ReplicationNone (0)
 // to ensure the file is at least stored locally.
 func downgradeToServerSideMode(currentMode int, replicationOrder []int, clientSideModes []int) int {
-	isClientSide := func(mode int) bool {
-		for _, csm := range clientSideModes {
-			if mode == csm {
-				return true
-			}
-		}
-		return false
-	}
-
-	// If the current mode is already server-side, no downgrade needed.
-	if !isClientSide(currentMode) {
+	if !isClientSideMode(currentMode, clientSideModes) {
 		return currentMode
 	}
-
-	// Find the position of currentMode in replicationOrder and walk forward.
-	startIdx := 0
-	for i, mode := range replicationOrder {
-		if mode == currentMode {
-			startIdx = i + 1
-			break
-		}
+	startIdx := findReplicationModeIndex(replicationOrder, currentMode)
+	if m, ok := firstServerSideMode(replicationOrder, startIdx, len(replicationOrder), clientSideModes); ok {
+		return m
 	}
-
-	for i := startIdx; i < len(replicationOrder); i++ {
-		if !isClientSide(replicationOrder[i]) {
-			return replicationOrder[i]
-		}
-	}
-
 	// No server-side mode found after current position — scan from the beginning.
-	for i := 0; i < startIdx && i < len(replicationOrder); i++ {
-		if !isClientSide(replicationOrder[i]) {
-			return replicationOrder[i]
+	if m, ok := firstServerSideMode(replicationOrder, 0, startIdx, clientSideModes); ok {
+		return m
+	}
+	return common.ReplicationNone
+}
+
+func isClientSideMode(mode int, clientSideModes []int) bool {
+	for _, csm := range clientSideModes {
+		if mode == csm {
+			return true
 		}
 	}
+	return false
+}
 
-	return common.ReplicationNone
+func findReplicationModeIndex(order []int, target int) int {
+	for i, mode := range order {
+		if mode == target {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func firstServerSideMode(order []int, from, to int, clientSideModes []int) (int, bool) {
+	for i := from; i < to && i < len(order); i++ {
+		if !isClientSideMode(order[i], clientSideModes) {
+			return order[i], true
+		}
+	}
+	return 0, false
 }
 
 // startSecretsReloadWatcher installs a SIGHUP handler and blocks in the reload
