@@ -128,6 +128,12 @@ func buildCAS(cfg common.ConfigurationStorage, daemon *common.Daemon, encKeyHex 
 	if err != nil {
 		return nil, blobs, err
 	}
+	if cfg.LargeObjectStripeSize > 0 {
+		if serr := s.SetStripeSize(cfg.LargeObjectStripeSize); serr != nil {
+			_ = s.Close()
+			return nil, blobs, serr
+		}
+	}
 	if ierr := applyInlineConfig(s, cfg, encKeyHex); ierr != nil {
 		_ = s.Close()
 		return nil, blobs, ierr

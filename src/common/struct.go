@@ -356,6 +356,8 @@ type ConfigurationStorage struct {
 	// InlineMaxSize stores payloads of this size or smaller inline in metadata
 	// (#1462); 0 disables (default). Valid 0..65536.
 	InlineMaxSize int64
+	// LargeObjectStripeSize enables opt-in large-object striping (#1463); 0 disabled.
+	LargeObjectStripeSize int64
 	// MetadataSnapshotIntervalSeconds schedules whole metadata snapshots (#1457); 0 disables.
 	MetadataSnapshotIntervalSeconds int
 	// MetadataSnapshotKeep keeps the newest N scheduled snapshots (default 7).
