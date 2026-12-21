@@ -200,7 +200,9 @@ var (
 )
 
 // OnForget is a no-op placeholder for the inode lifecycle hook.
-func (d *fuseDir) OnForget() {}
+func (d *fuseDir) OnForget() {
+	// No-op: inode lifecycle hook placeholder; nothing to release.
+}
 
 // Statfs reports filesystem-wide statistics.
 func (d *fuseDir) Statfs(ctx context.Context, out *fuse.StatfsOut) (errno syscall.Errno) {
@@ -567,8 +569,7 @@ func (h *fuseFileHandle) Flush(ctx context.Context) (errno syscall.Errno) {
 
 // Release closes the open handle.
 func (h *fuseFileHandle) Release(ctx context.Context) (errno syscall.Errno) {
-	defer fuseRecover(&errno)
-	return h.flush()
+	return h.Flush(ctx)
 }
 
 // ---- path helpers -----------------------------------------------------------

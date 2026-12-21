@@ -3081,7 +3081,7 @@ func (m *S3Communicator) validateSSEHeaders(req *http.Request) error {
 		"X-Amz-Server-Side-Encryption-Customer-Key",
 		"X-Amz-Server-Side-Encryption-Customer-Key-MD5",
 	} {
-		if v := req.Header.Get(h); v != "" {
+		if req.Header.Get(h) != "" {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest",
 				"Server-side encryption with customer-provided keys (SSE-C) is not supported."+sseHonestBoundary, "")

@@ -1067,7 +1067,7 @@ func (g *Gossiper) handleHeartbeat(rpc *RPC) {
 		if pi.ID == g.cfg.LocalID {
 			continue
 		}
-		if existing := g.transport.Peers().Get(pi.ID); existing == nil {
+		if g.transport.Peers().Get(pi.ID) == nil {
 			peer := NewPeer(pi.ID, pi.Addr)
 			g.transport.Peers().Add(peer)
 			log.Printf("Gossip: discovered new peer %d at %s via heartbeat from %d", pi.ID, pi.Addr, rpc.From)
@@ -1108,7 +1108,7 @@ func (g *Gossiper) handleMembership(rpc *RPC) {
 		if pi.ID == g.cfg.LocalID {
 			continue
 		}
-		if existing := g.transport.Peers().Get(pi.ID); existing == nil {
+		if g.transport.Peers().Get(pi.ID) == nil {
 			peer := NewPeer(pi.ID, pi.Addr)
 			g.transport.Peers().Add(peer)
 			log.Printf("Gossip: new peer %d joined via membership update from %d", pi.ID, rpc.From)
