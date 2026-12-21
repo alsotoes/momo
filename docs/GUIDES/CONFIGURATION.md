@@ -1431,3 +1431,10 @@ Missing blobs are tolerated in both modes.
 nodes carrying that tier when any exist; otherwise it falls back to all
 eligible nodes. Default disabled preserves behavior; tier tags are part of the
 placement fingerprint.
+
+
+### Geo stretch / multisite (design, #1455)
+
+Design-only phase; no config keys are active yet. Planned modes and safety
+rules are specified in `docs/DESIGN/GEO_STRETCH_MULTISITE.md`; single-region
+default remains unchanged.
