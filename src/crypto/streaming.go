@@ -12,8 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const errInvalidChunkSizeFmt = "invalid chunk size %d"
-
 const (
 	// ChunkSize is the default plaintext chunk length for streaming AEAD. It is
 	// the historical value so existing callers observe identical behavior unless
@@ -284,7 +282,7 @@ func (c *Cipher) decryptStreamV4(ciphertext io.Reader, dst io.Writer) (err error
 		}
 
 		if sealedLen > uint32(MaxChunkSize) {
-			return wrapStreamErr(ErrStreamFormat, errInvalidChunkSizeFmt, sealedLen)
+			return wrapStreamErr(ErrStreamFormat, "invalid chunk size %d", sealedLen)
 		}
 		if sealedLen == 0 {
 			return wrapStreamErr(ErrStreamFormat, "invalid zero-length chunk")
@@ -352,7 +350,7 @@ func (c *Cipher) decryptStreamLegacy(ciphertext io.Reader, dst io.Writer) (err e
 
 		sealedLen := binary.BigEndian.Uint32(lenBuf)
 		if sealedLen == 0 || sealedLen > uint32(MaxChunkSize) {
-			return wrapStreamErr(ErrStreamFormat, errInvalidChunkSizeFmt, sealedLen)
+			return wrapStreamErr(ErrStreamFormat, "invalid chunk size %d", sealedLen)
 		}
 
 		sealed := sealedBuf[:sealedLen]
@@ -403,7 +401,7 @@ func (c *Cipher) decryptStreamV3(ciphertext io.Reader, dst io.Writer) (err error
 		}
 
 		if sealedLen > uint32(MaxChunkSize) {
-			return wrapStreamErr(ErrStreamFormat, errInvalidChunkSizeFmt, sealedLen)
+			return wrapStreamErr(ErrStreamFormat, "invalid chunk size %d", sealedLen)
 		}
 		if sealedLen == 0 {
 			return wrapStreamErr(ErrStreamFormat, "invalid zero-length chunk")
