@@ -520,14 +520,9 @@ func (s *CASStore) putWithMetadata(req putRequest) (applied bool, err error) {
 	if stale, serr := s.checkStaleWrite(req.name, req.writeTs, req.content); serr != nil || stale {
 		return false, serr
 	}
-	var stripeCount int64
-	if req.content != nil && s.stripeSize > 0 && req.size > s.stripeSize {
-		n, serr := s.storeStripedBlob(req.hash, req.content, s.stripeSize)
-		if serr != nil {
-			return false, serr
-		}
-		stripeCount = n
-		req.content = nil
+	stripeCount, serr := s.prepareStripePut(&req)
+	if serr != nil {
+		return false, serr
 	}
 	inlineData, rerr := s.takeInlinePayload(&req)
 	if rerr != nil {
@@ -592,6 +587,18 @@ func (s *CASStore) takeInlinePayload(req *putRequest) ([]byte, error) {
 	}
 	req.content = io.MultiReader(bytes.NewReader(buf), req.content)
 	return nil, nil
+}
+
+func (s *CASStore) prepareStripePut(req *putRequest) (int64, error) {
+	if req.content == nil || s.stripeSize <= 0 || req.size <= s.stripeSize {
+		return 0, nil
+	}
+	n, err := s.storeStripedBlob(req.hash, req.content, s.stripeSize)
+	if err != nil {
+		return 0, err
+	}
+	req.content = nil
+	return n, nil
 }
 
 func (s *CASStore) storeStripedBlob(hash string, content io.Reader, stripe int64) (int64, error) {
