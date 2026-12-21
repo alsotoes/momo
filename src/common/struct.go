@@ -315,6 +315,8 @@ type ConfigurationStorage struct {
 	TombstoneRetention int
 	// ScrubInterval is how often the background integrity scrub runs, in seconds.
 	ScrubInterval int
+	// ScrubDepth selects shallow (existence) or deep (hash verify) scrub; default deep.
+	ScrubDepth string
 	// VerifyOnRead re-derives the blob SHA-256 at read EOF and fails reads when
 	// the content no longer matches its address key. Defaults to true (issue #924).
 	VerifyOnRead bool

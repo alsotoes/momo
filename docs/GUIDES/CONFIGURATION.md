@@ -1415,3 +1415,10 @@ restore; blobs are immutable and never copied/deleted. Invalid values fail with
 `>= 4096`, `EINVAL` otherwise) opts into striping objects larger than the
 threshold into `hash.stripe.N` backend blobs with an `object_stripes` metadata
 record; reads reassemble stripes. Default 0 preserves existing behavior.
+
+
+### Scrub depth (#1440)
+
+`[storage] scrub_depth` selects `deep` (default: content-hash verification) or
+`shallow` (blob existence/open only). Invalid values fail with `EINVAL`.
+Missing blobs are tolerated in both modes.
