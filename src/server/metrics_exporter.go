@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"sort"
@@ -27,6 +29,8 @@ import (
 	"github.com/alsotoes/momo/src/storage"
 	"github.com/alsotoes/momo/src/transport"
 )
+
+const headerContentType = "Content-Type"
 
 // securityHeadersMiddleware adds standard security headers to HTTP responses.
 // 🛡️ Sentinel: Medium priority enhancement to prevent XSS, clickjacking, and MIME sniffing.
@@ -1235,14 +1239,14 @@ func (m *MetricsCollector) writeLatencyHistograms(w io.Writer) {
 }
 
 func (m *MetricsCollector) handler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.Header().Set(headerContentType, "text/plain; version=0.0.4; charset=utf-8")
 	m.writeMetrics(w)
 }
 
 // detailedHealthHandler returns a JSON response with detailed cluster health information.
 // This includes node state, disk usage, peer health, replication status, and scrub status.
 func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(headerContentType, "application/json")
 
 	type ScrubHealth struct {
 		Running    bool   `json:"running"`
@@ -1552,8 +1556,32 @@ func requireMutationAuth(h http.HandlerFunc, adminToken, host string) http.Handl
 			http.Error(w, "Forbidden: configure [metrics] admin_token to enable this endpoint on a non-loopback bind", http.StatusForbidden)
 			return
 		}
+		if r.Method == http.MethodPost && !loopbackMutationCSRFOk(r) {
+			http.Error(w, "Forbidden: cross-site or non-JSON admin mutation rejected", http.StatusForbidden)
+			return
+		}
 		h(w, r)
 	}
+}
+
+// loopbackMutationCSRFOk blocks browser cross-site simple requests to tokenless
+// loopback mutation endpoints: require JSON content type and reject cross-site
+// Origin/Sec-Fetch-Site (#1537).
+func loopbackMutationCSRFOk(r *http.Request) bool {
+	ct, _, err := mime.ParseMediaType(r.Header.Get(headerContentType))
+	if err != nil || ct != "application/json" {
+		return false
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, perr := url.Parse(origin)
+		if perr != nil || !isLoopbackHost(u.Hostname()) {
+			return false
+		}
+	}
+	return true
 }
 
 // bearerAuthorized compares the request's bearer token in constant time. The
