@@ -29,6 +29,7 @@ const (
 	sectionMomofs = "momofs"
 	// sectionAdaptive is the name of the optional [adaptive] section (#1145).
 	sectionAdaptive = "adaptive"
+	sectionTiering  = "tiering"
 	// sectionS3 is the name of the optional [s3] section in the configuration file.
 	sectionS3 = "s3"
 	// sectionRebalance is the name of the optional [rebalance] section (R11, #1143).
@@ -355,6 +356,12 @@ func GetConfig(path string) (Configuration, error) {
 	}
 
 	// Load [adaptive] section (optional, #1145). Disabled by default.
+	if tierSec, tErr := cfg.GetSection(sectionTiering); tErr == nil {
+		config.Tiering, err = loadTieringConfig(tierSec)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionTiering, err)
+		}
+	}
 	if adaptiveSec, aErr := cfg.GetSection(sectionAdaptive); aErr == nil {
 		config.Adaptive, err = loadAdaptiveConfig(adaptiveSec)
 		if err != nil {
@@ -2192,6 +2199,10 @@ func loadDaemons(cfg *ini.File) ([]*Daemon, error) {
 			return nil, fmt.Errorf("invalid 'weight' %d in section [%s]: must be >= 1: %w", d.Weight, sectionName, syscall.EINVAL)
 		}
 		d.Drain = section.Key("drain").MustBool(false)
+		d.Tier = strings.TrimSpace(strings.ToLower(section.Key("tier").String()))
+		if d.Tier != "" && d.Tier != "hot" && d.Tier != "warm" && d.Tier != "cold" {
+			return nil, fmt.Errorf("invalid 'tier' %q in section [%s]: must be hot/warm/cold: %w", d.Tier, sectionName, syscall.EINVAL)
+		}
 
 		if key, err := section.GetKey("metrics_port"); err == nil {
 			v, e := key.Int()
@@ -2212,4 +2223,16 @@ func loadDaemons(cfg *ini.File) ([]*Daemon, error) {
 	}
 
 	return daemons, nil
+}
+
+func loadTieringConfig(section *ini.Section) (ConfigurationTiering, error) {
+	cfg := ConfigurationTiering{Enabled: section.Key("enabled").MustBool(false)}
+	cfg.PreferredTier = strings.TrimSpace(strings.ToLower(section.Key("preferred_tier").String()))
+	if cfg.PreferredTier != "" && cfg.PreferredTier != "hot" && cfg.PreferredTier != "warm" && cfg.PreferredTier != "cold" {
+		return ConfigurationTiering{}, fmt.Errorf("'preferred_tier' must be hot/warm/cold: %w", syscall.EINVAL)
+	}
+	if cfg.Enabled && cfg.PreferredTier == "" {
+		return ConfigurationTiering{}, fmt.Errorf("'preferred_tier' required when tiering enabled: %w", syscall.EINVAL)
+	}
+	return cfg, nil
 }

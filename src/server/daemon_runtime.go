@@ -404,6 +404,8 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 	// ⚡ Bolt: Pre-build the ClusterMap during boot to avoid per-request allocations.
 	rt.cmap = common.NewClusterMap(rt.daemons)
 	rt.cmap.TreePlacement = rt.cfg.Global.PlacementCrushTree
+	rt.cmap.TieringEnabled = rt.cfg.Tiering.Enabled
+	rt.cmap.PreferredTier = rt.cfg.Tiering.PreferredTier
 	rt.placementFingerprint = common.PlacementFingerprint(rt.cmap)
 	rt.placementEpoch = rt.cfg.Global.PlacementEpoch
 

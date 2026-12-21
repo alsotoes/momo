@@ -1422,3 +1422,12 @@ record; reads reassemble stripes. Default 0 preserves existing behavior.
 `[storage] scrub_depth` selects `deep` (default: content-hash verification) or
 `shallow` (blob existence/open only). Invalid values fail with `EINVAL`.
 Missing blobs are tolerated in both modes.
+
+
+### Capability tier placement (#1453)
+
+`[daemon.N] tier` accepts `hot`, `warm`, or `cold` (empty default). Opt-in
+`[tiering] enabled = true` with `preferred_tier` restricts new placement to
+nodes carrying that tier when any exist; otherwise it falls back to all
+eligible nodes. Default disabled preserves behavior; tier tags are part of the
+placement fingerprint.
