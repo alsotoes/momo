@@ -15,6 +15,13 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
+const (
+	protocolMomoTCP  = "momo-tcp"
+	protocolS3TCP    = "s3-tcp"
+	protocolMomoQUIC = "momo-quic"
+	protocolS3QUIC   = "s3-quic"
+)
+
 // ProtocolFactory is responsible for creating Communicator instances based on configuration.
 type ProtocolFactory struct {
 	cfg              common.Configuration
@@ -89,11 +96,11 @@ func loadCAIntoFactory(f *ProtocolFactory, cfg common.Configuration) error {
 // NewCommunicator creates a new Communicator for the given connection based on the global protocol setting.
 func (f *ProtocolFactory) NewCommunicator(conn net.Conn) (Communicator, error) {
 	switch f.cfg.Global.Protocol {
-	case "momo-tcp":
+	case protocolMomoTCP:
 		m := newMomoTCPCommunicator(conn, f.cfg.NativeControlTimeout(), f.cfg.NativeOperationTimeout(), f.cfg.IdleTimeout())
 		m.SetChallengeResponse(f.useChallengeResp)
 		return m, nil
-	case "s3-tcp":
+	case protocolS3TCP:
 		return f.newS3Communicator(conn), nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol for raw connection: %q", f.cfg.Global.Protocol)
@@ -106,7 +113,7 @@ func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 		return nil, f.configErr
 	}
 	switch f.cfg.Global.Protocol {
-	case "momo-tcp", "s3-tcp":
+	case protocolMomoTCP, protocolS3TCP:
 		conn, err := common.DialSocketWithContextAndTimeouts(context.Background(), address, f.cfg.DialTimeout(), f.cfg.IdleTimeout())
 		if err != nil {
 			return nil, err
@@ -120,7 +127,7 @@ func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 			conn = tlsConn
 		}
 		return f.NewCommunicator(conn)
-	case "momo-quic", "s3-quic":
+	case protocolMomoQUIC, protocolS3QUIC:
 		ctx, cancel := context.WithTimeout(context.Background(), f.cfg.DialTimeout())
 		defer cancel()
 		var clientCert *tls.Certificate
@@ -132,7 +139,7 @@ func (f *ProtocolFactory) Dial(address string) (Communicator, error) {
 		if err != nil {
 			return nil, err
 		}
-		if f.cfg.Global.Protocol == "s3-quic" {
+		if f.cfg.Global.Protocol == protocolS3QUIC {
 			return f.newS3Communicator(NewQUICNetConn(stream, conn)), nil
 		}
 		m := newMomoQUICCommunicator(stream, conn, f.cfg.NativeControlTimeout(), f.cfg.NativeOperationTimeout(), f.cfg.IdleTimeout())
@@ -149,7 +156,7 @@ func (f *ProtocolFactory) Listen(address string) (MomoListener, error) {
 		return nil, f.configErr
 	}
 	switch f.cfg.Global.Protocol {
-	case "momo-tcp":
+	case protocolMomoTCP:
 		l, err := net.Listen("tcp", address)
 		if err != nil {
 			return nil, err
@@ -158,7 +165,7 @@ func (f *ProtocolFactory) Listen(address string) (MomoListener, error) {
 			l = tls.NewListener(l, f.tlsConfig)
 		}
 		return &TCPListener{Listener: l, factory: f}, nil
-	case "s3-tcp":
+	case protocolS3TCP:
 		if f.tlsConfig == nil && !f.cfg.Global.TLSInsecure {
 			return nil, fmt.Errorf("s3-tcp requires TLS (configure tls_cert/tls_key) or set tls_insecure=true to allow cleartext S3 serving: %w", syscall.EINVAL)
 		}
@@ -172,13 +179,13 @@ func (f *ProtocolFactory) Listen(address string) (MomoListener, error) {
 			log.Printf("WARNING: s3-tcp without TLS (tls_insecure=true); S3 credentials and blob content travel in cleartext")
 		}
 		return &TCPListener{Listener: l, factory: f}, nil
-	case "momo-quic", "s3-quic":
+	case protocolMomoQUIC, protocolS3QUIC:
 		// Use the configured TLS certificate when available (issue #624);
 		// fall back to a self-signed certificate only when not configured.
-		tlsConf := &tls.Config{NextProtos: []string{"momo-quic"}}
+		tlsConf := &tls.Config{NextProtos: []string{protocolMomoQUIC}}
 		if f.tlsConfig != nil {
 			tlsConf = f.tlsConfig.Clone()
-			tlsConf.NextProtos = []string{"momo-quic"}
+			tlsConf.NextProtos = []string{protocolMomoQUIC}
 			if f.certPool != nil {
 				// Mutual TLS: require and verify client certificates against
 				// the configured CA pool, mirroring buildP2PTLSConfig.
