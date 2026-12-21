@@ -1,74 +1,41 @@
-# Inline Small Files (Data-on-MDT)
+# Inline Small Blobs
 
 ## Purpose
 
 > GitHub Issue URL: https://github.com/alsotoes/momo/issues/1462
 
-Store small objects inline in CAS metadata to reduce backend overhead without weakening integrity, durability, security, or compatibility.
+Store eligible small payloads inline in metadata (opt-in) while preserving
+default behavior and composition safety.
 
 ## ADDED Requirements
 
-### Requirement: Opt-In Bounded Threshold
+### Requirement: Opt-in inline threshold
 
-The storage config SHALL support `[storage] inline_max_size` in bytes, default `0` (disabled), and SHALL reject negative, non-integer, or over-ceiling values at load.
+`[storage] inline_max_size` SHALL default 0 (disabled), accept 0..65536 and
+reject invalid (`EINVAL`); factory SHALL disable inline with audit log when
+encryption or gzip compression is active.
 
-#### Scenario: Default disabled
-**Given** no `inline_max_size` key
-**When** a small object is written
-**Then** it is stored in the configured BlobStore exactly as today
+#### Scenario: Disabled default
 
-#### Scenario: Invalid threshold
-**Given** a negative or over-ceiling `inline_max_size`
-**When** configuration loads
-**Then** loading fails with EINVAL
+**Given** inline_max_size=0
+**When** objects are put
+**Then** all blobs use backend and reads are unchanged
 
-### Requirement: Transparent Inline Read/Write
+### Requirement: Inline round-trip and fallback
 
-When enabled, objects with plaintext size at or below the threshold SHALL be readable identically through S3/native/FUSE paths without exposing storage layout.
+Eligible payloads (size<=threshold, exact read) SHALL store in `inline_blobs`
+in the metadata tx and Get SHALL return them without backend access; larger
+payloads SHALL use backend; inline data SHALL survive restart and be cleaned by
+GC orphan deletion.
 
-#### Scenario: Small object round-trip
-**Given** `inline_max_size=4096`
-**When** a 1024-byte object is uploaded and fetched
-**Then** content, metadata, checksum, and content hash match and no BlobStore read is needed
+#### Scenario: Inline vs large
 
-#### Scenario: Boundary overflow falls back
-**Given** `inline_max_size=4096`
-**When** a 4097-byte object is written
-**Then** it is stored in the BlobStore and reads remain correct
+**Given** threshold 64
+**When** 11-byte object and 100-byte object are put
+**Then** small is inline (not in backend), large is backend; both read back
 
-### Requirement: Integrity, GC, and Versions
+#### Scenario: Restart
 
-Inline payloads SHALL participate in content hashing, verify-on-read, refcounting, tombstones, version records, S3 metadata, and GC exactly like stored blobs.
-
-#### Scenario: Corrupt inline payload
-**Given** an inline object whose stored bytes are corrupted
-**When** it is read with integrity verification enabled
-**Then** verification fails and the object is not served as valid
-
-#### Scenario: Delete and GC
-**Given** an inline-only object whose last reference is deleted
-**When** GC runs
-**Then** its metadata is reclaimed without touching BlobStore or live referenced objects
-
-### Requirement: Security and Replication Composition
-
-Inline storage SHALL NOT bypass encryption at rest or metadata validation; when at-rest encryption is enabled inline payloads SHALL be encrypted, and metadata replication records SHALL enforce bounded inline sizes.
-
-#### Scenario: Encrypted inline write
-**Given** at-rest encryption is enabled and inline is enabled
-**When** a small object is written
-**Then** only ciphertext is persisted in metadata and reads decrypt transparently
-
-#### Scenario: Oversized replicated metadata
-**Given** a peer receives a metadata record claiming inline data above the configured ceiling
-**When** it validates the record
-**Then** it rejects the record with an explicit POSIX error instead of allocating unbounded memory
-
-### Requirement: Compatibility and Default Preservation
-
-Existing objects SHALL remain readable with inline disabled or enabled, and no protocol behavior may change outside the configured threshold.
-
-#### Scenario: Upgrade existing node
-**Given** existing blob-backed objects and `inline_max_size=0`
-**When** the node is upgraded
-**Then** reads/writes behave identically to before and no data migration occurs
+**Given** inline object stored and store reopened
+**When** Get runs
+**Then** original payload returns

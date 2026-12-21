@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"log"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -126,6 +127,18 @@ func buildCAS(cfg common.ConfigurationStorage, daemon *common.Daemon, encKeyHex 
 	s, err := newCASStore(daemon.Data, blobs, WithDurability(durabilityName))
 	if err != nil {
 		return nil, blobs, err
+	}
+	if cfg.InlineMaxSize > 0 {
+		// Composition rule (#1462): never store inline plaintext when at-rest
+		// encryption or compression is active; fall back to normal blob path.
+		if encKeyHex == "" && cfg.Compression != "gzip" {
+			if ierr := s.SetInlineMaxSize(cfg.InlineMaxSize); ierr != nil {
+				_ = s.Close()
+				return nil, blobs, ierr
+			}
+		} else {
+			log.Printf("AUDIT: inline_max_size disabled because encryption/compression is enabled (#1462)")
+		}
 	}
 
 	gcInterval := time.Duration(cfg.GCInterval) * time.Second

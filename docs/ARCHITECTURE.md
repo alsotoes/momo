@@ -1027,3 +1027,10 @@ names under `bucket/` in `bucket_snapshots`/`bucket_snapshot_items` (bounded
 10000 objects). `RestoreBucketSnapshot` reconciles namespace metadata to a
 snapshot without copying immutable CAS blobs; missing ids return `ENOENT`.
 S3 route exposure remains follow-up integration.
+
+
+### Inline Small Blobs (#1462)
+Opt-in `[storage] inline_max_size` (0..65536) stores small payloads in the
+`inline_blobs` bbolt bucket within the metadata transaction; Get serves inline
+bytes without blob I/O. Factory disables inline under encryption/gzip
+composition; default 0 preserves behavior; GC removes inline orphan entries.

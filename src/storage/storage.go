@@ -33,6 +33,7 @@ var (
 	bucketModTimes       = []byte("modtimes")          // Maps FileName -> modification timestamp (unix nano)
 	bucketS3Meta         = []byte("s3meta")            // Maps FileName -> JSON S3 object metadata (content-type, x-amz-meta-*)
 	bucketQuarantine     = []byte("quarantine")        // Maps ContentHash -> mark-and-hold flag (R2, #930)
+	bucketInline         = []byte("inline_blobs")      // Small payloads stored inline (#1462)
 	bucketTenantMeta     = []byte("tenant_meta")       // Maps TenantID -> JSON TenantConfig (R8, #936)
 	bucketAuditLog       = []byte("audit_log")         // Immutable append-only audit log entries (R8, #936)
 	bucketACL            = []byte("acl")               // Bucket/Object ACLs (R8, #936)
@@ -292,10 +293,20 @@ type CASStore struct {
 
 	// Phase 3: Metadata cache for distributed reads (TTL=60s)
 	// Maps name -> cached metadata + expiry time
-	metaCache    map[string]*cachedMeta
-	metaCacheMu  sync.RWMutex
-	metaCacheTTL time.Duration
-	cacheMaxSize int
+	metaCache     map[string]*cachedMeta
+	metaCacheMu   sync.RWMutex
+	metaCacheTTL  time.Duration
+	cacheMaxSize  int
+	inlineMaxSize int64
+}
+
+// SetInlineMaxSize configures inline payload threshold (0 disables, max 65536) (#1462).
+func (s *CASStore) SetInlineMaxSize(n int64) error {
+	if n < 0 || n > 65536 {
+		return fmt.Errorf("invalid inline_max_size %d: %w", n, syscall.EINVAL)
+	}
+	s.inlineMaxSize = n
+	return nil
 }
 
 // RawSpaceStats forwards raw-backend space accounting when the blob backend
@@ -338,6 +349,7 @@ var metaBuckets = [][]byte{
 	bucketACL,
 	bucketAuditLog,
 	bucketTenantMeta,
+	bucketInline,
 	bucketVersioning,
 	bucketObjectVersions,
 	bucketLifecycle,
@@ -489,10 +501,29 @@ func (s *CASStore) putWithMetadata(req putRequest) (applied bool, err error) {
 	if stale, serr := s.checkStaleWrite(req.name, req.writeTs, req.content); serr != nil || stale {
 		return false, serr
 	}
-	if berr := s.storeBlobIfNeeded(req.hash, req.content); berr != nil {
-		return false, berr
+	var inlineData []byte
+	if req.content != nil && s.inlineMaxSize > 0 && req.size > 0 && req.size <= s.inlineMaxSize {
+		buf, rerr := io.ReadAll(io.LimitReader(req.content, s.inlineMaxSize+1))
+		if rerr != nil {
+			return false, fmt.Errorf("inline read: %w", syscall.EIO)
+		}
+		if int64(len(buf)) == req.size {
+			inlineData = buf
+		} else {
+			req.content = io.MultiReader(bytes.NewReader(buf), req.content)
+		}
+	}
+	if inlineData == nil {
+		if berr := s.storeBlobIfNeeded(req.hash, req.content); berr != nil {
+			return false, berr
+		}
 	}
 	if terr := s.db.Update(func(tx *bbolt.Tx) error {
+		if inlineData != nil {
+			if perr := tx.Bucket(bucketInline).Put([]byte(req.hash), inlineData); perr != nil {
+				return perr
+			}
+		}
 		return putMetadataRecord(tx, req)
 	}); terr != nil {
 		return false, terr
@@ -696,6 +727,26 @@ func (s *CASStore) Get(name string) (rc io.ReadCloser, meta common.FileMetadata,
 		return nil, common.FileMetadata{}, err
 	}
 
+	// Inline payloads (#1462) are returned directly from metadata without blob I/O.
+	if s.inlineMaxSize > 0 {
+		var inlineData []byte
+		_ = s.db.View(func(tx *bbolt.Tx) error {
+			if b := tx.Bucket(bucketInline); b != nil {
+				if v := b.Get([]byte(hash)); v != nil {
+					inlineData = append([]byte(nil), v...)
+				}
+			}
+			return nil
+		})
+		if inlineData != nil {
+			meta, merr := s.GetMeta(name)
+			if merr != nil {
+				return nil, common.FileMetadata{}, merr
+			}
+			s.RecordAccess(hash)
+			return io.NopCloser(bytes.NewReader(inlineData)), meta, nil
+		}
+	}
 	// Blob open (possibly a survivor-set degraded fetch, R2) happens with NO
 	// lock held so a slow network repair does not block concurrent writers.
 	f, blobErr := s.openVerifiedBlob(hash)
