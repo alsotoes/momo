@@ -534,25 +534,29 @@ func (s *CASStore) putWithMetadata(req putRequest) (applied bool, err error) {
 		}
 	}
 	if terr := s.db.Update(func(tx *bbolt.Tx) error {
-		if inlineData != nil {
-			if perr := tx.Bucket(bucketInline).Put([]byte(req.hash), inlineData); perr != nil {
-				return perr
-			}
-		}
-		if stripeCount > 0 {
-			var rec [16]byte
-			binary.BigEndian.PutUint64(rec[0:8], uint64(stripeCount))
-			binary.BigEndian.PutUint64(rec[8:16], uint64(s.stripeSize))
-			if perr := tx.Bucket(bucketObjectStripes).Put([]byte(req.hash), rec[:]); perr != nil {
-				return perr
-			}
-		}
-		return putMetadataRecord(tx, req)
+		return putLayoutMetadataTx(tx, req, inlineData, stripeCount, s.stripeSize)
 	}); terr != nil {
 		return false, terr
 	}
 	s.invalidateCache(req.name)
 	return true, nil
+}
+
+func putLayoutMetadataTx(tx *bbolt.Tx, req putRequest, inlineData []byte, stripeCount, stripeSize int64) error {
+	if inlineData != nil {
+		if err := tx.Bucket(bucketInline).Put([]byte(req.hash), inlineData); err != nil {
+			return err
+		}
+	}
+	if stripeCount > 0 {
+		var rec [16]byte
+		binary.BigEndian.PutUint64(rec[0:8], uint64(stripeCount))
+		binary.BigEndian.PutUint64(rec[8:16], uint64(stripeSize))
+		if err := tx.Bucket(bucketObjectStripes).Put([]byte(req.hash), rec[:]); err != nil {
+			return err
+		}
+	}
+	return putMetadataRecord(tx, req)
 }
 
 func (s *CASStore) checkStaleWrite(name string, writeTs int64, content io.Reader) (stale bool, err error) {
