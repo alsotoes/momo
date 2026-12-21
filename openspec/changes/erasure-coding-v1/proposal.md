@@ -4,45 +4,29 @@ github_issue_url: https://github.com/alsotoes/momo/issues/1427
 github_issue_title: "feat(storage): erasure-coded replication mode (k+m)"
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
-github_issue_labels: [enhancement, design, automation]
+github_issue_labels: [enhancement, automation, severity:medium, design]
 github_pr_id:
 ---
-# Change: Erasure-Coded Replication Mode (k+m)
+# Change: Erasure-Coded Replication (Phase 1 Codec)
 
-**Related Issues:**
-- https://github.com/alsotoes/momo/issues/1427 (business brief)
-- https://github.com/alsotoes/momo/issues/928 (production-readiness roadmap, Phase 7)
+**Related Issues:** https://github.com/alsotoes/momo/issues/1427
 
 ## Why
 
-Replication stores full copies. For large, durable datasets that means 3x or
-5x overhead. Erasure coding stores k data shards plus m parity shards and
-survives any m losses, cutting overhead while keeping the cluster usable from
-any node.
+Mode 4 needs k+m shard math and reconstruction before mode-4 storage wiring.
 
 ## What Changes
 
-- New replication mode 4, selected explicitly (client/config/replication order).
-  It is not auto-selected by the polymorphic controller in v1.
-- `[storage] erasure_data_shards` (k, default 4), `erasure_parity_shards`
-  (m, default 2), and `erasure_shard_size`.
-- Whole-object encoding: split into k equal data shards, compute m parity
-  shards, place shards via CRUSH across failure domains.
-- An EC descriptor in object metadata records k, m, shard size, original size,
-  and shard identity, so any node can reconstruct from k verified shards.
-- Write, read/reconstruct, repair, GC, scrub, metrics, and S3 multipart compose
-  with the shard lifecycle.
+- Phase 1 pure-Go GF(256) systematic erasure codec in `src/storage/erasure.go`:
+  `EncodeErasure(data,k,m)` returns k data + m Vandermonde parity shards with
+  padding; `ReconstructErasure(shards,k,m)` reconstructs k data from any k of
+  k+m shards, refuses below-k (`EIO`), validates bounds (`EINVAL`, max 32
+  shards), avoids adding klauspost dependency in phase 1.
+- Tests encode/reconstruct with two losses, below-k refusal, bounds.
+- Docs/OpenSpec/ADR no-blog; mode 4 storage lifecycle/placement/repair/GC/S3
+  wiring is follow-up phase tracked in tasks.
 
 ## Non-Goals
 
-- Migrating existing replicated objects to EC.
-- Range/shard-level fast paths in v1: a range read reconstructs the object then
-  slices it.
-- Per-bucket or per-tenant EC profiles.
-- Adaptive k/m or automatic mode selection.
-- Erasure coding for metadata.
-
-## Dependency
-
-`github.com/klauspost/reedsolomon` (Apache-2.0) for GF arithmetic; no hand-rolled
-coding matrices.
+- No mode-4 storage integration in this phase, no shard placement/GC/repair,
+  no new dependency yet.
