@@ -6,7 +6,18 @@ import (
 	"io"
 	"syscall"
 	"testing"
+
+	"github.com/alsotoes/momo/src/common"
 )
+
+func mustLocalBlob(t *testing.T, dir string) BlobStore {
+	t.Helper()
+	b, err := NewLocalBlobStore(dir)
+	if err != nil {
+		t.Fatalf("local: %v", err)
+	}
+	return b
+}
 
 func TestInlineSmallBlobsRoundTripAndRestart(t *testing.T) {
 	dir := t.TempDir()
@@ -77,5 +88,30 @@ func TestInlineSmallBlobsSurviveRestart(t *testing.T) {
 	_ = rc.Close()
 	if !bytes.Equal(got, body) {
 		t.Fatalf("restart body=%q", got)
+	}
+}
+
+func TestInlineCompositionGuardAndMismatchFallback(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := newCASStore(dir, mustLocalBlob(t, dir))
+	defer func() { _ = s.Close() }()
+	_ = s.SetInlineMaxSize(32)
+	if err := applyInlineConfig(s, common.ConfigurationStorage{InlineMaxSize: 32, Compression: "gzip"}, ""); err != nil {
+		t.Fatalf("gzip guard: %v", err)
+	}
+	if err := applyInlineConfig(s, common.ConfigurationStorage{InlineMaxSize: 32}, "aa"); err != nil {
+		t.Fatalf("encrypt guard: %v", err)
+	}
+	if err := applyInlineConfig(s, common.ConfigurationStorage{InlineMaxSize: 0}, ""); err != nil {
+		t.Fatalf("zero guard: %v", err)
+	}
+	req := &putRequest{hash: "h", size: 10, content: bytes.NewReader([]byte("short"))}
+	got, err := s.takeInlinePayload(req)
+	if err != nil || got != nil || req.content == nil {
+		t.Fatalf("mismatch fallback got=%q err=%v", got, err)
+	}
+	body, _ := io.ReadAll(req.content)
+	if string(body) != "short" {
+		t.Fatalf("fallback body=%q", body)
 	}
 }

@@ -501,17 +501,9 @@ func (s *CASStore) putWithMetadata(req putRequest) (applied bool, err error) {
 	if stale, serr := s.checkStaleWrite(req.name, req.writeTs, req.content); serr != nil || stale {
 		return false, serr
 	}
-	var inlineData []byte
-	if req.content != nil && s.inlineMaxSize > 0 && req.size > 0 && req.size <= s.inlineMaxSize {
-		buf, rerr := io.ReadAll(io.LimitReader(req.content, s.inlineMaxSize+1))
-		if rerr != nil {
-			return false, fmt.Errorf("inline read: %w", syscall.EIO)
-		}
-		if int64(len(buf)) == req.size {
-			inlineData = buf
-		} else {
-			req.content = io.MultiReader(bytes.NewReader(buf), req.content)
-		}
+	inlineData, rerr := s.takeInlinePayload(&req)
+	if rerr != nil {
+		return false, rerr
 	}
 	if inlineData == nil {
 		if berr := s.storeBlobIfNeeded(req.hash, req.content); berr != nil {
@@ -549,6 +541,21 @@ func (s *CASStore) checkStaleWrite(name string, writeTs int64, content io.Reader
 		}
 	}
 	return true, nil
+}
+
+func (s *CASStore) takeInlinePayload(req *putRequest) ([]byte, error) {
+	if req.content == nil || s.inlineMaxSize <= 0 || req.size <= 0 || req.size > s.inlineMaxSize {
+		return nil, nil
+	}
+	buf, err := io.ReadAll(io.LimitReader(req.content, s.inlineMaxSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("inline read: %w", syscall.EIO)
+	}
+	if int64(len(buf)) == req.size {
+		return buf, nil
+	}
+	req.content = io.MultiReader(bytes.NewReader(buf), req.content)
+	return nil, nil
 }
 
 func (s *CASStore) storeBlobIfNeeded(hash string, content io.Reader) error {
