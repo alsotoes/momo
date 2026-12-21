@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/alsotoes/momo/src/common"
 )
 
 func TestScrubDepthShallowVsDeep(t *testing.T) {
@@ -45,4 +47,17 @@ func TestScrubDepthShallowVsDeep(t *testing.T) {
 		t.Fatalf("missing scrub canceled=%v q=%v err=%v", canceled, q, err)
 	}
 	_ = time.Now()
+}
+
+func TestScrubDepthFactoryValidation(t *testing.T) {
+	dir := t.TempDir()
+	_, err := NewStore(common.ConfigurationStorage{Backend: common.BackendLocal, ScrubDepth: "bad"}, &common.Daemon{Data: dir}, "")
+	if err == nil || !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("bad factory depth err=%v", err)
+	}
+	st, err := NewStore(common.ConfigurationStorage{Backend: common.BackendLocal, ScrubDepth: "shallow", GCInterval: 3600, TombstoneRetention: 3600}, &common.Daemon{Data: t.TempDir()}, "")
+	if err != nil {
+		t.Fatalf("shallow store: %v", err)
+	}
+	_ = st.Close()
 }
