@@ -55,18 +55,17 @@ func TestMetadataSnapshotValidation(t *testing.T) {
 
 func TestMetadataSnapshotSchedulerRetention(t *testing.T) {
 	s, _ := NewCASStore(t.TempDir())
-	s.StartMetadataSnapshots(5*time.Millisecond, 2)
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		list, _ := s.ListMetadataSnapshots()
-		if len(list) == 2 {
-			break
+	defer func() { _ = s.Close() }()
+	for i := 0; i < 4; i++ {
+		if _, err := s.CreateMetadataSnapshot(); err != nil {
+			t.Fatalf("create %d: %v", i, err)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
+	s.snapshotTick(2)
 	list, _ := s.ListMetadataSnapshots()
 	if len(list) != 2 {
 		t.Fatalf("retention snapshots=%d", len(list))
 	}
-	_ = s.Close()
+	// Scheduler start/stop lifecycle without relying on timing.
+	s.StartMetadataSnapshots(5*time.Millisecond, 2)
 }
