@@ -183,7 +183,7 @@ type Store interface {
 	io.Closer
 	// Put stores a blob and its metadata (name, hash, size, remote path) under
 	// the given name, reading the content from the provided reader.
-	Put(name, hash string, size int64, remotePath string, content io.Reader) error
+	Put(name string, hash string, size int64, remotePath string, content io.Reader) error
 	// Get retrieves the blob content stream and metadata for the given name.
 	Get(name string) (io.ReadCloser, common.FileMetadata, error)
 	// GetMeta returns file metadata without opening the content stream. Query
@@ -474,7 +474,7 @@ func (s *CASStore) Close() error {
 
 // Put saves an object to the store.
 // If the hash already exists, it only updates the namespace mapping (deduplication).
-func (s *CASStore) Put(name, hash string, size int64, remotePath string, content io.Reader) (err error) {
+func (s *CASStore) Put(name string, hash string, size int64, remotePath string, content io.Reader) (err error) {
 	return s.PutWithMetadata(name, hash, size, remotePath, content, MetadataFields{})
 }
 

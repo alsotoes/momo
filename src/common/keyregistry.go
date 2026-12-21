@@ -56,7 +56,7 @@ func (kr *KeyRegistry) fireChangeHooks(entry KeyEntry) {
 // StoreKey stores a new key version in the registry.
 // If a key with the same purpose and tenant already exists, it increments the version.
 // Returns the KeyID of the stored key.
-func (kr *KeyRegistry) StoreKey(ctx context.Context, purpose string, material []byte, algorithm, tenantID string, status KeyStatus, oprfShareIndex int) (string, error) {
+func (kr *KeyRegistry) StoreKey(ctx context.Context, purpose string, material []byte, algorithm string, tenantID string, status KeyStatus, oprfShareIndex int) (string, error) {
 	if len(material) == 0 {
 		return "", fmt.Errorf("key material cannot be empty: %w", syscall.EINVAL)
 	}

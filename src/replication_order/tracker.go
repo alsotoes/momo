@@ -95,7 +95,7 @@ func WithSizeBuckets(thresholds []int64) TrackerOption {
 
 // ewma updates an exponentially weighted moving average with smoothing factor
 // alpha (0 < alpha <= 1). A higher alpha reacts faster to new samples.
-func ewma(old, sample, alpha float64) float64 {
+func ewma(old, sample float64, alpha float64) float64 {
 	return alpha*sample + (1.0-alpha)*old
 }
 
