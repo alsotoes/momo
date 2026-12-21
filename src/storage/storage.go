@@ -848,7 +848,7 @@ func (s *CASStore) Get(name string) (rc io.ReadCloser, meta common.FileMetadata,
 		defer s.mu.RUnlock()
 		return s.db.View(func(tx *bbolt.Tx) error {
 			// Check tombstone first — deleted names should appear as not found.
-			if ts := tx.Bucket(bucketTombstones).Get([]byte(name)); ts != nil {
+			if tx.Bucket(bucketTombstones).Get([]byte(name)) != nil {
 				return syscall.ENOENT
 			}
 			h := tx.Bucket(bucketNamespace).Get([]byte(name))
@@ -1022,7 +1022,7 @@ func (s *CASStore) lookupHash(name string) (string, error) {
 	var hash string
 	err := s.db.View(func(tx *bbolt.Tx) error {
 		// Check tombstone first — deleted names should appear as not found.
-		if ts := tx.Bucket(bucketTombstones).Get([]byte(name)); ts != nil {
+		if tx.Bucket(bucketTombstones).Get([]byte(name)) != nil {
 			return syscall.ENOENT
 		}
 		h := tx.Bucket(bucketNamespace).Get([]byte(name))
@@ -1276,7 +1276,7 @@ func (s *CASStore) GetHashForName(name string) (hash string, err error) {
 	defer s.mu.RUnlock()
 
 	err = s.db.View(func(tx *bbolt.Tx) error {
-		if ts := tx.Bucket(bucketTombstones).Get([]byte(name)); ts != nil {
+		if tx.Bucket(bucketTombstones).Get([]byte(name)) != nil {
 			return syscall.ENOENT
 		}
 		h := tx.Bucket(bucketNamespace).Get([]byte(name))
@@ -1509,7 +1509,7 @@ func (s *CASStore) GetBlobPath(name string) (path string, err error) {
 
 	var hash string
 	err = s.db.View(func(tx *bbolt.Tx) error {
-		if ts := tx.Bucket(bucketTombstones).Get([]byte(name)); ts != nil {
+		if tx.Bucket(bucketTombstones).Get([]byte(name)) != nil {
 			return syscall.ENOENT
 		}
 		h := tx.Bucket(bucketNamespace).Get([]byte(name))

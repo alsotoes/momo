@@ -41,7 +41,9 @@ func (everyReadVerifier) Verify(underlying io.ReadCloser, hash string) io.ReadCl
 }
 
 // MarkTrusted is a structural no-op: this verifier always verifies.
-func (everyReadVerifier) MarkTrusted(string) {}
+func (everyReadVerifier) MarkTrusted(string) {
+	// No-op: every read verifier must verify; trust marking is not supported.
+}
 
 // verifiedCache serves a blob WITHOUT re-hashing once it is in a trusted set.
 // A blob enters trust ONLY after a successful full SHA-256 verification in
