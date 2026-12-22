@@ -142,7 +142,7 @@ func (r *rebalanceRunner) runPass(ctx context.Context, name string, pass func() 
 }
 
 // rebalanceCycle performs one evaluation. It returns how many blobs moved.
-func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self int, rf int, rc common.ConfigurationRebalance) (moved int, err error) {
+func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self, rf int, rc common.ConfigurationRebalance) (moved int, err error) {
 	defer common.RecoverErr("rebalanceCycle", &err)
 	usedPct, err := diskUsedPercent(cs)
 	if err != nil {
@@ -162,7 +162,11 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 	// (bucket sketch, #1442), tying on oldest write; otherwise keep the
 	// historical oldest-write proxy.
 	sortBlobsForShedding(blobs, cs, rc)
+	return shedBlobsForCycle(ctx, cs, pusher, cmap, self, rf, rc, blobs, usedPct), nil
+}
 
+func shedBlobsForCycle(ctx context.Context, cs *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self, rf int, rc common.ConfigurationRebalance, blobs []storage.BlobInfo, usedPct float64) int {
+	moved := 0
 	for _, blob := range blobs {
 		if moved >= rc.MaxShedPerCycle || usedPct <= rc.DiskLowWater {
 			break
@@ -171,21 +175,10 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 		if !ok {
 			continue
 		}
-		// Count guard (#1260): Push is a no-op when the target already holds the
-		// blob, so dropping the local copy would reduce the replica count. Only
-		// shed to a peer that does not already have it. Without a probe the
-		// legacy behavior is preserved.
-		if probe := blobProbe(); probe != nil {
-			if present, perr := probe(ctx, int32(target), blob.Hash); perr != nil || present {
-				continue
-			}
-		}
-		if err := pusher.Push(ctx, blob.Hash, target); err != nil {
-			log.Printf("AUDIT: rebalance push of %s to node %d failed: %v", common.SanitizeLog(blob.Hash), target, err)
+		if !shedTargetDoesNotHaveBlob(ctx, target, blob.Hash) {
 			continue
 		}
-		if err := cs.DropBlob(blob.Hash); err != nil {
-			log.Printf("AUDIT: rebalance drop of %s failed: %v", common.SanitizeLog(blob.Hash), err)
+		if !shedOneBlob(ctx, cs, pusher, blob.Hash, target) {
 			continue
 		}
 		moved++
@@ -193,7 +186,32 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 			usedPct = pct
 		}
 	}
-	return moved, nil
+	return moved
+}
+
+// Count guard (#1260): Push is a no-op when the target already holds the
+// blob, so dropping the local copy would reduce the replica count. Only
+// shed to a peer that does not already have it. Without a probe the
+// legacy behavior is preserved.
+func shedTargetDoesNotHaveBlob(ctx context.Context, target int, hash string) bool {
+	probe := blobProbe()
+	if probe == nil {
+		return true
+	}
+	present, perr := probe(ctx, int32(target), hash)
+	return perr == nil && !present
+}
+
+func shedOneBlob(ctx context.Context, cs *storage.CASStore, pusher rebalancePusher, hash string, target int) bool {
+	if err := pusher.Push(ctx, hash, target); err != nil {
+		log.Printf("AUDIT: rebalance push of %s to node %d failed: %v", common.SanitizeLog(hash), target, err)
+		return false
+	}
+	if err := cs.DropBlob(hash); err != nil {
+		log.Printf("AUDIT: rebalance drop of %s failed: %v", common.SanitizeLog(hash), err)
+		return false
+	}
+	return true
 }
 
 // sortBlobsForShedding orders local blobs cold-first. Access heat is a

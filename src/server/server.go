@@ -472,7 +472,7 @@ func bootstrapP2P(ctx context.Context, cfg common.Configuration, serverId int, d
 // If the current mode is already server-side (not in clientSideModes), it is
 // returned as-is. If no suitable mode is found, falls back to ReplicationNone (0)
 // to ensure the file is at least stored locally.
-func downgradeToServerSideMode(currentMode int, replicationOrder []int, clientSideModes []int) int {
+func downgradeToServerSideMode(currentMode int, replicationOrder, clientSideModes []int) int {
 	if !isClientSideMode(currentMode, clientSideModes) {
 		return currentMode
 	}
