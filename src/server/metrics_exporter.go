@@ -1243,60 +1243,102 @@ func (m *MetricsCollector) handler(w http.ResponseWriter, r *http.Request) {
 	m.writeMetrics(w)
 }
 
+// ScrubHealth reports the latest scrub status in /health/detailed.
+type ScrubHealth struct {
+	Running    bool   `json:"running"`
+	LastRun    int64  `json:"last_run_unix_nano"`
+	ErrorCount uint64 `json:"error_count"`
+}
+
+// DetailedHealthResponse is the JSON body returned by /health/detailed.
+type DetailedHealthResponse struct {
+	NodeID                  int         `json:"node_id"`
+	UptimeSeconds           float64     `json:"uptime_seconds"`
+	State                   string      `json:"state"`
+	DiskUsedBytes           uint64      `json:"disk_used_bytes"`
+	DiskFreeBytes           uint64      `json:"disk_free_bytes"`
+	DiskPercentUsed         float64     `json:"disk_percent_used"`
+	PeersAlive              int         `json:"peers_alive"`
+	PeersSuspect            int         `json:"peers_suspect"`
+	PeersOffline            int         `json:"peers_offline"`
+	ReplicationMode         string      `json:"replication_mode"`
+	PendingReplicationCount int         `json:"pending_replication_count"`
+	ScrubStatus             ScrubHealth `json:"scrub_status"`
+	LeasesActive            int         `json:"leases_active"`
+	ScatterQueriesPending   uint64      `json:"scatter_queries_pending"`
+	// LearnedState is omitted when no provider is installed (#1287).
+	LearnedState *LearnedState `json:"learned_state,omitempty"`
+	// ReplicationClockSkew is omitted when no provider is installed (#1447).
+	ReplicationClockSkew *ReplicationClockSkewHealth `json:"replication_clock_skew,omitempty"`
+	// MetadataHints is omitted when the storage provider lacks MetadataHintStats (#1446).
+	MetadataHints *MetadataHintsHealth `json:"metadata_hints,omitempty"`
+	// ConnectionCapacity is omitted when no admission provider is installed (#1448).
+	ConnectionCapacity *ConnectionCapacityInfo `json:"connection_capacity,omitempty"`
+	// GossipTunables is omitted when no gossip tunables provider is installed (#1449).
+	GossipTunables *GossipTunablesHealth `json:"gossip_tunables,omitempty"`
+	// PhiFailureDetector is omitted when phi detection is disabled (#1459).
+	PhiFailureDetector *PhiFailureDetectorHealth `json:"phi_failure_detector,omitempty"`
+	// AccessHeat is omitted when the storage provider lacks AccessHeatStats (#1442).
+	AccessHeat *AccessHeatHealth `json:"access_heat,omitempty"`
+	// LoadRedirect is omitted when load redirection is not configured (#1451).
+	LoadRedirect *LoadRedirectHealth `json:"load_redirect,omitempty"`
+	// ReadCache is omitted when the read cache is not armed (#1466).
+	ReadCache *ReadCacheHealth `json:"read_cache,omitempty"`
+	// AutoDrain is omitted when self-drain is not enabled (#1450).
+	AutoDrain *AutoDrainHealth `json:"auto_drain,omitempty"`
+	// RecoveryQoS is omitted when the background scheduler is disabled (#1439).
+	RecoveryQoS *storage.RecoveryQoSStats `json:"recovery_qos,omitempty"`
+	Placement   *PlacementHealth          `json:"placement,omitempty"`
+}
+
 // detailedHealthHandler returns a JSON response with detailed cluster health information.
 // This includes node state, disk usage, peer health, replication status, and scrub status.
 func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(headerContentType, "application/json")
+	resp := m.buildDetailedHealthResponse()
+	_ = json.NewEncoder(w).Encode(resp)
+}
 
-	type ScrubHealth struct {
-		Running    bool   `json:"running"`
-		LastRun    int64  `json:"last_run_unix_nano"`
-		ErrorCount uint64 `json:"error_count"`
+func (m *MetricsCollector) buildDetailedHealthResponse() DetailedHealthResponse {
+	diskUsed, diskFree, diskPct := m.healthDiskUsage()
+	peersAlive, peersSuspect, peersOffline, repMode, pendingRep, scatterPending := m.healthClusterStatus()
+	scrubRunning, scrubLastRun, scrubErrors := m.healthScrubStatus()
+	_ = m.healthActiveLeases()
+	return DetailedHealthResponse{
+		NodeID:                  0, // Will be filled by server
+		UptimeSeconds:           time.Since(m.startTime).Seconds(),
+		State:                   healthState(diskFree, diskPct, peersSuspect),
+		DiskUsedBytes:           diskUsed,
+		DiskFreeBytes:           diskFree,
+		DiskPercentUsed:         diskPct,
+		PeersAlive:              peersAlive,
+		PeersSuspect:            peersSuspect,
+		PeersOffline:            peersOffline,
+		ReplicationMode:         repMode,
+		LearnedState:            m.learnedStateNow(),
+		ReplicationClockSkew:    m.healthClockSkew(),
+		MetadataHints:           m.healthMetadataHints(),
+		ConnectionCapacity:      m.connectionCapacityNow(),
+		GossipTunables:          m.healthGossipTunables(),
+		PhiFailureDetector:      m.healthPhi(),
+		AccessHeat:              m.healthAccessHeat(),
+		LoadRedirect:            m.healthLoadRedirect(),
+		ReadCache:               m.healthReadCache(),
+		AutoDrain:               m.healthAutoDrain(),
+		RecoveryQoS:             m.healthRecoveryQoS(),
+		Placement:               m.healthPlacement(),
+		PendingReplicationCount: pendingRep,
+		ScrubStatus: ScrubHealth{
+			Running:    scrubRunning,
+			LastRun:    scrubLastRun,
+			ErrorCount: scrubErrors,
+		},
+		LeasesActive:          0,
+		ScatterQueriesPending: scatterPending,
 	}
+}
 
-	type DetailedHealthResponse struct {
-		NodeID                  int         `json:"node_id"`
-		UptimeSeconds           float64     `json:"uptime_seconds"`
-		State                   string      `json:"state"`
-		DiskUsedBytes           uint64      `json:"disk_used_bytes"`
-		DiskFreeBytes           uint64      `json:"disk_free_bytes"`
-		DiskPercentUsed         float64     `json:"disk_percent_used"`
-		PeersAlive              int         `json:"peers_alive"`
-		PeersSuspect            int         `json:"peers_suspect"`
-		PeersOffline            int         `json:"peers_offline"`
-		ReplicationMode         string      `json:"replication_mode"`
-		PendingReplicationCount int         `json:"pending_replication_count"`
-		ScrubStatus             ScrubHealth `json:"scrub_status"`
-		LeasesActive            int         `json:"leases_active"`
-		ScatterQueriesPending   uint64      `json:"scatter_queries_pending"`
-		// LearnedState is omitted when no provider is installed (#1287).
-		LearnedState *LearnedState `json:"learned_state,omitempty"`
-		// ReplicationClockSkew is omitted when no provider is installed (#1447).
-		ReplicationClockSkew *ReplicationClockSkewHealth `json:"replication_clock_skew,omitempty"`
-		// MetadataHints is omitted when the storage provider lacks MetadataHintStats (#1446).
-		MetadataHints *MetadataHintsHealth `json:"metadata_hints,omitempty"`
-		// ConnectionCapacity is omitted when no admission provider is installed (#1448).
-		ConnectionCapacity *ConnectionCapacityInfo `json:"connection_capacity,omitempty"`
-		// GossipTunables is omitted when no gossip tunables provider is installed (#1449).
-		GossipTunables *GossipTunablesHealth `json:"gossip_tunables,omitempty"`
-		// PhiFailureDetector is omitted when phi detection is disabled (#1459).
-		PhiFailureDetector *PhiFailureDetectorHealth `json:"phi_failure_detector,omitempty"`
-		// AccessHeat is omitted when the storage provider lacks AccessHeatStats (#1442).
-		AccessHeat *AccessHeatHealth `json:"access_heat,omitempty"`
-		// LoadRedirect is omitted when load redirection is not configured (#1451).
-		LoadRedirect *LoadRedirectHealth `json:"load_redirect,omitempty"`
-		// ReadCache is omitted when the read cache is not armed (#1466).
-		ReadCache *ReadCacheHealth `json:"read_cache,omitempty"`
-		// AutoDrain is omitted when self-drain is not enabled (#1450).
-		AutoDrain *AutoDrainHealth `json:"auto_drain,omitempty"`
-		// RecoveryQoS is omitted when the background scheduler is disabled (#1439).
-		RecoveryQoS *storage.RecoveryQoSStats `json:"recovery_qos,omitempty"`
-		Placement   *PlacementHealth          `json:"placement,omitempty"`
-	}
-
-	uptime := time.Since(m.startTime).Seconds()
-
-	// Get disk usage
+func (m *MetricsCollector) healthDiskUsage() (uint64, uint64, float64) {
 	diskUsed, diskFree, diskPct := uint64(0), uint64(0), 0.0
 	if m.storageOverride != nil {
 		if used, free, err := m.storageOverride.GetDiskUsage(); err == nil {
@@ -1307,221 +1349,205 @@ func (m *MetricsCollector) detailedHealthHandler(w http.ResponseWriter, r *http.
 			}
 		}
 	}
+	return diskUsed, diskFree, diskPct
+}
 
-	// Get peer counts
-	peersAlive, peersSuspect, peersOffline := 0, 0, 0
-	if m.clusterOverride != nil {
-		peersAlive = m.clusterOverride.PeerStateCount(0)
-		peersSuspect = m.clusterOverride.PeerStateCount(1)
-		peersOffline = m.clusterOverride.PeerStateCount(2)
+func (m *MetricsCollector) healthClusterStatus() (alive, suspect, offline int, repMode string, pendingRep int, scatterPending uint64) {
+	if m.clusterOverride == nil {
+		return 0, 0, 0, "unknown", 0, 0
 	}
-
-	// Get replication status
-	repMode, pendingRep := "unknown", 0
-	if m.clusterOverride != nil {
-		if rp, ok := m.clusterOverride.(interface{ GetReplicationStatus() (string, int) }); ok {
-			repMode, pendingRep = rp.GetReplicationStatus()
-		}
+	alive = m.clusterOverride.PeerStateCount(0)
+	suspect = m.clusterOverride.PeerStateCount(1)
+	offline = m.clusterOverride.PeerStateCount(2)
+	repMode = "unknown"
+	if rp, ok := m.clusterOverride.(interface{ GetReplicationStatus() (string, int) }); ok {
+		repMode, pendingRep = rp.GetReplicationStatus()
 	}
-
-	// Get scrub status
-	scrubRunning, scrubLastRun, scrubErrors := false, int64(0), uint64(0)
-	if m.storageOverride != nil {
-		if rs, ok := m.storageOverride.(interface{ ScrubStatus() (bool, int64, uint64) }); ok {
-			scrubRunning, scrubLastRun, scrubErrors = rs.ScrubStatus()
-		}
+	if sq, ok := m.clusterOverride.(interface{ ScatterCounters() (uint64, uint64) }); ok {
+		_, scatterPending = sq.ScatterCounters()
 	}
+	return alive, suspect, offline, repMode, pendingRep, scatterPending
+}
 
-	// Get leases active
-	leasesActive := 0
-	if m.storageOverride != nil {
-		if ls, ok := m.storageOverride.(interface{ ActiveLeases() int }); ok {
-			leasesActive = ls.ActiveLeases()
-		}
+func (m *MetricsCollector) healthScrubStatus() (bool, int64, uint64) {
+	if m.storageOverride == nil {
+		return false, 0, 0
 	}
-	_ = leasesActive
+	return m.storageOverride.ScrubStatus()
+}
 
-	// Get scatter queries pending
-	scatterPending := uint64(0)
-	if m.clusterOverride != nil {
-		if sq, ok := m.clusterOverride.(interface{ ScatterCounters() (uint64, uint64) }); ok {
-			_, scatterPending = sq.ScatterCounters()
-		}
+func (m *MetricsCollector) healthActiveLeases() int {
+	if m.storageOverride == nil {
+		return 0
 	}
+	if ls, ok := m.storageOverride.(interface{ ActiveLeases() int }); ok {
+		return ls.ActiveLeases()
+	}
+	return 0
+}
 
-	// Determine state
-	state := "healthy"
+func healthState(diskFree uint64, diskPct float64, peersSuspect int) string {
 	if diskFree == 0 || diskPct >= 99.0 {
-		state = "critical"
-	} else if peersSuspect > 0 || diskPct > 90.0 {
-		state = "degraded"
+		return "critical"
 	}
-
-	var clockSkew *ReplicationClockSkewHealth
-	if tp := m.replicationTelemetryNow(); tp != nil {
-		clockSkew = &ReplicationClockSkewHealth{
-			MaxObservedSkewSeconds: tp.MaxObservedSkew.Seconds(),
-			RefusalCount:           tp.RefusalCount,
-			LastRefusalUnixNano:    tp.LastRefusalUnixNano,
-			LastRefusalSource:      sanitizeRefusalSource(tp.LastRefusalSource),
-		}
+	if peersSuspect > 0 || diskPct > 90.0 {
+		return "degraded"
 	}
+	return "healthy"
+}
 
-	var metadataHints *MetadataHintsHealth
-	if hp, ok := m.storageOverride.(metadataHintStatsProvider); ok && hp != nil {
-		pendingHints, oldestHint, err := hp.MetadataHintStats()
-		if err != nil {
-			log.Printf("metrics: MetadataHintStats() failed: %v", err)
-			pendingHints, oldestHint = 0, 0
-		}
-		metadataHints = &MetadataHintsHealth{
-			Pending:          pendingHints,
-			OldestUnixNano:   oldestHint,
-			ReplayLagSeconds: metadataHintReplayLag(pendingHints, oldestHint),
-		}
+func (m *MetricsCollector) healthClockSkew() *ReplicationClockSkewHealth {
+	tp := m.replicationTelemetryNow()
+	if tp == nil {
+		return nil
 	}
-
-	var gossipTunables *GossipTunablesHealth
-	if tp := m.gossipTunablesNow(); tp != nil {
-		gossipTunables = &GossipTunablesHealth{
-			HeartbeatIntervalMs: tp.HeartbeatInterval.Milliseconds(),
-			SuspicionTimeoutMs:  tp.SuspicionTimeout.Milliseconds(),
-			PingTimeoutMs:       tp.PingTimeout.Milliseconds(),
-			Fanout:              tp.Fanout,
-			IndirectPingCount:   tp.IndirectPingCount,
-			Version:             tp.Version,
-			Source:              tp.Source,
-		}
+	return &ReplicationClockSkewHealth{
+		MaxObservedSkewSeconds: tp.MaxObservedSkew.Seconds(),
+		RefusalCount:           tp.RefusalCount,
+		LastRefusalUnixNano:    tp.LastRefusalUnixNano,
+		LastRefusalSource:      sanitizeRefusalSource(tp.LastRefusalSource),
 	}
+}
 
-	var placement *PlacementHealth
-	if fp, _ := m.placementFingerprint.Load().(string); fp != "" {
-		placement = &PlacementHealth{Fingerprint: fp, Mismatch: m.placementMismatch.Load()}
+func (m *MetricsCollector) healthMetadataHints() *MetadataHintsHealth {
+	hp, ok := m.storageOverride.(metadataHintStatsProvider)
+	if !ok || hp == nil {
+		return nil
 	}
-
-	var recoveryQoS *storage.RecoveryQoSStats
-	if p, ok := m.storageOverride.(recoveryQoSStatsProvider); ok && p != nil {
-		if q := p.RecoveryQoS(); q != nil {
-			st := q.Stats()
-			recoveryQoS = &st
-		}
+	pendingHints, oldestHint, err := hp.MetadataHintStats()
+	if err != nil {
+		log.Printf("metrics: MetadataHintStats() failed: %v", err)
+		pendingHints, oldestHint = 0, 0
 	}
-
-	var autoDrain *AutoDrainHealth
-	if m.autoDrainStatus != nil {
-		st := m.autoDrainStatus()
-		if st.Enabled {
-			autoDrain = &AutoDrainHealth{
-				Enabled: true, Draining: st.Draining, Triggered: st.Triggered,
-				Completed: st.Completed, Aborted: st.Aborted,
-				ConsecutiveUnhealthy: st.ConsecutiveUnhealthy, LastReason: st.LastReason,
-				DiskPercent: st.DiskPercent, MemoryPercent: st.MemoryPercent,
-				Goroutines: st.Goroutines, ReadLatencyMs: st.ReadLatencyMs,
-			}
-		}
+	return &MetadataHintsHealth{
+		Pending:          pendingHints,
+		OldestUnixNano:   oldestHint,
+		ReplayLagSeconds: metadataHintReplayLag(pendingHints, oldestHint),
 	}
+}
 
-	var readCache *ReadCacheHealth
-	if rp, ok := m.storageOverride.(readCacheStatsProvider); ok && rp != nil {
-		st := rp.ReadCacheStats()
-		if st.Enabled {
-			readCache = &ReadCacheHealth{
-				Enabled: true, Entries: st.Entries, Bytes: st.Bytes, MaxBytes: st.MaxBytes,
-				TTLSeconds: st.TTLSeconds, Hits: st.Hits, Misses: st.Misses,
-				Evictions: st.Evictions, Expirations: st.Expirations,
-			}
-		}
+func (m *MetricsCollector) healthGossipTunables() *GossipTunablesHealth {
+	tp := m.gossipTunablesNow()
+	if tp == nil {
+		return nil
 	}
-
-	var loadRedirect *LoadRedirectHealth
-	if m.loadRedirectStatus != nil {
-		st := m.loadRedirectStatus()
-		loadRedirect = &LoadRedirectHealth{
-			Enabled:          st.Enabled,
-			Attempts:         st.Attempts,
-			Successes:        st.Successes,
-			Fallbacks:        st.Fallbacks,
-			Rejections:       st.Rejections,
-			Cohesion:         st.Cohesion,
-			CooldownSeconds:  st.CooldownSeconds,
-			CohesionRatio:    st.CohesionRatio,
-			CohesionMinPeers: st.CohesionMinPeers,
-		}
+	return &GossipTunablesHealth{
+		HeartbeatIntervalMs: tp.HeartbeatInterval.Milliseconds(),
+		SuspicionTimeoutMs:  tp.SuspicionTimeout.Milliseconds(),
+		PingTimeoutMs:       tp.PingTimeout.Milliseconds(),
+		Fanout:              tp.Fanout,
+		IndirectPingCount:   tp.IndirectPingCount,
+		Version:             tp.Version,
+		Source:              tp.Source,
 	}
+}
 
-	var accessHeat *AccessHeatHealth
-	if hp, ok := m.storageOverride.(accessHeatStatsProvider); ok && hp != nil {
-		st := hp.AccessHeatStats()
-		accessHeat = &AccessHeatHealth{
-			Enabled:           st.Enabled,
-			BucketCapacity:    st.BucketCapacity,
-			BucketsUsed:       st.BucketsUsed,
-			TotalObservations: st.TotalObservations,
-			EvictionsHot:      st.EvictionsHot,
-			EvictionsFallback: st.EvictionsFallback,
-		}
+func (m *MetricsCollector) healthPlacement() *PlacementHealth {
+	fp, _ := m.placementFingerprint.Load().(string)
+	if fp == "" {
+		return nil
 	}
+	return &PlacementHealth{Fingerprint: fp, Mismatch: m.placementMismatch.Load()}
+}
 
-	var phiHealth *PhiFailureDetectorHealth
-	if st := m.phiStatusNow(); st != nil && st.Mode != "" && st.Mode != p2p.PhiModeOff {
-		scores := make(map[string]float64, len(st.Scores))
-		for id, score := range st.Scores {
-			scores[strconv.Itoa(int(id))] = score
-		}
-		phiHealth = &PhiFailureDetectorHealth{
-			Mode:               st.Mode,
-			WindowSize:         st.WindowSize,
-			MinSamples:         st.MinSamples,
-			Threshold:          st.Threshold,
-			Scores:             scores,
-			ThresholdCrossings: st.Crossings,
-			Suspicions:         st.Suspicions,
-		}
+func (m *MetricsCollector) healthRecoveryQoS() *storage.RecoveryQoSStats {
+	p, ok := m.storageOverride.(recoveryQoSStatsProvider)
+	if !ok || p == nil {
+		return nil
 	}
-
-	resp := DetailedHealthResponse{
-		NodeID:                  0, // Will be filled by server
-		UptimeSeconds:           uptime,
-		State:                   state,
-		DiskUsedBytes:           diskUsed,
-		DiskFreeBytes:           diskFree,
-		DiskPercentUsed:         diskPct,
-		PeersAlive:              peersAlive,
-		PeersSuspect:            peersSuspect,
-		PeersOffline:            peersOffline,
-		ReplicationMode:         repMode,
-		LearnedState:            m.learnedStateNow(),
-		ReplicationClockSkew:    clockSkew,
-		MetadataHints:           metadataHints,
-		ConnectionCapacity:      m.connectionCapacityNow(),
-		GossipTunables:          gossipTunables,
-		PhiFailureDetector:      phiHealth,
-		AccessHeat:              accessHeat,
-		LoadRedirect:            loadRedirect,
-		ReadCache:               readCache,
-		AutoDrain:               autoDrain,
-		RecoveryQoS:             recoveryQoS,
-		Placement:               placement,
-		PendingReplicationCount: pendingRep,
-		ScrubStatus: struct {
-			Running    bool   `json:"running"`
-			LastRun    int64  `json:"last_run_unix_nano"`
-			ErrorCount uint64 `json:"error_count"`
-		}{
-			Running:    scrubRunning,
-			LastRun:    scrubLastRun,
-			ErrorCount: scrubErrors,
-		},
-		LeasesActive:          0,
-		ScatterQueriesPending: scatterPending,
+	q := p.RecoveryQoS()
+	if q == nil {
+		return nil
 	}
+	st := q.Stats()
+	return &st
+}
 
-	// We need the node ID - get it from storage if available
-	if m.storageOverride != nil {
-		// NodeID would be determined by the server
+func (m *MetricsCollector) healthAutoDrain() *AutoDrainHealth {
+	if m.autoDrainStatus == nil {
+		return nil
 	}
+	st := m.autoDrainStatus()
+	if !st.Enabled {
+		return nil
+	}
+	return &AutoDrainHealth{
+		Enabled: true, Draining: st.Draining, Triggered: st.Triggered,
+		Completed: st.Completed, Aborted: st.Aborted,
+		ConsecutiveUnhealthy: st.ConsecutiveUnhealthy, LastReason: st.LastReason,
+		DiskPercent: st.DiskPercent, MemoryPercent: st.MemoryPercent,
+		Goroutines: st.Goroutines, ReadLatencyMs: st.ReadLatencyMs,
+	}
+}
 
-	_ = json.NewEncoder(w).Encode(resp)
+func (m *MetricsCollector) healthReadCache() *ReadCacheHealth {
+	rp, ok := m.storageOverride.(readCacheStatsProvider)
+	if !ok || rp == nil {
+		return nil
+	}
+	st := rp.ReadCacheStats()
+	if !st.Enabled {
+		return nil
+	}
+	return &ReadCacheHealth{
+		Enabled: true, Entries: st.Entries, Bytes: st.Bytes, MaxBytes: st.MaxBytes,
+		TTLSeconds: st.TTLSeconds, Hits: st.Hits, Misses: st.Misses,
+		Evictions: st.Evictions, Expirations: st.Expirations,
+	}
+}
+
+func (m *MetricsCollector) healthLoadRedirect() *LoadRedirectHealth {
+	if m.loadRedirectStatus == nil {
+		return nil
+	}
+	st := m.loadRedirectStatus()
+	return &LoadRedirectHealth{
+		Enabled:          st.Enabled,
+		Attempts:         st.Attempts,
+		Successes:        st.Successes,
+		Fallbacks:        st.Fallbacks,
+		Rejections:       st.Rejections,
+		Cohesion:         st.Cohesion,
+		CooldownSeconds:  st.CooldownSeconds,
+		CohesionRatio:    st.CohesionRatio,
+		CohesionMinPeers: st.CohesionMinPeers,
+	}
+}
+
+func (m *MetricsCollector) healthAccessHeat() *AccessHeatHealth {
+	hp, ok := m.storageOverride.(accessHeatStatsProvider)
+	if !ok || hp == nil {
+		return nil
+	}
+	st := hp.AccessHeatStats()
+	return &AccessHeatHealth{
+		Enabled:           st.Enabled,
+		BucketCapacity:    st.BucketCapacity,
+		BucketsUsed:       st.BucketsUsed,
+		TotalObservations: st.TotalObservations,
+		EvictionsHot:      st.EvictionsHot,
+		EvictionsFallback: st.EvictionsFallback,
+	}
+}
+
+func (m *MetricsCollector) healthPhi() *PhiFailureDetectorHealth {
+	st := m.phiStatusNow()
+	if st == nil || st.Mode == "" || st.Mode == p2p.PhiModeOff {
+		return nil
+	}
+	scores := make(map[string]float64, len(st.Scores))
+	for id, score := range st.Scores {
+		scores[strconv.Itoa(int(id))] = score
+	}
+	return &PhiFailureDetectorHealth{
+		Mode:               st.Mode,
+		WindowSize:         st.WindowSize,
+		MinSamples:         st.MinSamples,
+		Threshold:          st.Threshold,
+		Scores:             scores,
+		ThresholdCrossings: st.Crossings,
+		Suspicions:         st.Suspicions,
+	}
 }
 
 // StartMetricsServer starts an HTTP server exposing Prometheus metrics on the given
