@@ -1280,7 +1280,7 @@ func (m *S3Communicator) handleS3GetObject(req *http.Request, bucket, key string
 	if handled {
 		return 0, 0, herr
 	}
-	if err := m.serveGetBody(req, rc, meta, etag, s3Headers, contentType, forceChecksumHeader, span); err != nil {
+	if err := m.serveGetBody(rc, getResponseContext{req: req, span: span, meta: meta, etag: etag, s3Headers: s3Headers, contentType: contentType, forceChecksumHeader: forceChecksumHeader}); err != nil {
 		return 0, 0, err
 	}
 	m.recordDownloadSuccess(downloadStart, span.bodyLen)
@@ -1312,12 +1312,22 @@ func (m *S3Communicator) resolveGetRange(rangeHeader string, meta common.FileMet
 	return span, false, nil
 }
 
-func (m *S3Communicator) serveGetBody(req *http.Request, rc io.Reader, meta common.FileMetadata, etag string, s3Headers map[string]string, contentType, forceChecksumHeader string, span getRangeSpan) error {
-	_ = m.conn.SetWriteDeadline(time.Now().Add(copyTimeoutForSize(span.bodyLen)))
-	if err := m.writeGetHeaders(req, span.serveRange, span.start, span.end, meta, etag, s3Headers, contentType, forceChecksumHeader, span.bodyLen); err != nil {
+type getResponseContext struct {
+	req                 *http.Request
+	span                getRangeSpan
+	meta                common.FileMetadata
+	etag                string
+	s3Headers           map[string]string
+	contentType         string
+	forceChecksumHeader string
+}
+
+func (m *S3Communicator) serveGetBody(rc io.Reader, ctx getResponseContext) error {
+	_ = m.conn.SetWriteDeadline(time.Now().Add(copyTimeoutForSize(ctx.span.bodyLen)))
+	if err := m.writeGetHeaders(ctx); err != nil {
 		return err
 	}
-	return streamGetBody(m.conn, rc, span.serveRange, span.start, span.bodyLen)
+	return streamGetBody(m.conn, rc, ctx.span.serveRange, ctx.span.start, ctx.span.bodyLen)
 }
 
 // checksumGetResponse handles GET with x-amz-checksum-mode: ENABLED, buffering
@@ -1408,34 +1418,34 @@ func copyTimeoutForSize(bodyLen int64) time.Duration {
 	return copyTimeout
 }
 
-func (m *S3Communicator) writeGetHeaders(req *http.Request, serveRange bool, start, end int64, meta common.FileMetadata, etag string, s3Headers map[string]string, contentType, forceChecksumHeader string, bodyLen int64) error {
+func (m *S3Communicator) writeGetHeaders(ctx getResponseContext) error {
 	// ⚡ Bolt: Eliminate http.Response allocation and bytes.Buffer using stack buffer direct write
 	var buf [16384]byte
 	b := buf[:0]
-	if serveRange {
+	if ctx.span.serveRange {
 		b = append(b, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes "...)
-		b = strconv.AppendInt(b, start, 10)
+		b = strconv.AppendInt(b, ctx.span.start, 10)
 		b = append(b, "-"...)
-		b = strconv.AppendInt(b, end, 10)
+		b = strconv.AppendInt(b, ctx.span.end, 10)
 		b = append(b, "/"...)
-		b = strconv.AppendInt(b, meta.Size, 10)
+		b = strconv.AppendInt(b, ctx.meta.Size, 10)
 		b = append(b, "\r\nContent-Length: "...)
 	} else {
 		b = append(b, "HTTP/1.1 200 OK\r\nContent-Length: "...)
 	}
-	b = strconv.AppendInt(b, bodyLen, 10)
+	b = strconv.AppendInt(b, ctx.span.bodyLen, 10)
 	b = append(b, "\r\nETag: \""...)
-	b = append(b, etag...)
+	b = append(b, ctx.etag...)
 	b = append(b, "\"\r\nLast-Modified: "...)
-	b = time.Unix(0, meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
+	b = time.Unix(0, ctx.meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
 	b = append(b, "\r\n"...)
 	// A partial response carries only part of the object, so a whole-object
 	// checksum cannot describe it. Clients validate per range and abort with
 	// a checksum mismatch, so checksums are omitted on 206 (issue #1354).
-	wantChecksums := checksumModeEnabled(req) && !serveRange
-	b = appendS3MetaHeaders(b, s3Headers, contentType, wantChecksums)
-	if forceChecksumHeader != "" && !serveRange {
-		b = append(b, forceChecksumHeader...)
+	wantChecksums := checksumModeEnabled(ctx.req) && !ctx.span.serveRange
+	b = appendS3MetaHeaders(b, ctx.s3Headers, ctx.contentType, wantChecksums)
+	if ctx.forceChecksumHeader != "" && !ctx.span.serveRange {
+		b = append(b, ctx.forceChecksumHeader...)
 		b = append(b, "\r\n"...)
 	}
 	b = append(b, s3ConnectionClose...)

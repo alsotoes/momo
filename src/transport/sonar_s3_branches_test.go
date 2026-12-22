@@ -201,10 +201,10 @@ func TestS3BodyAndWriterBranches(t *testing.T) {
 	if err := streamGetBody(&failingWriterConn{}, io.NopCloser(bytes.NewReader(nil)), true, 1, 2); err == nil {
 		t.Fatal("range skip failure expected")
 	}
-	if err := comm.writeGetHeaders(httptest.NewRequest("GET", "/", nil), true, 0, 1, common.FileMetadata{Size: 2}, "etag", nil, "text/plain", "", 2); err == nil {
+	if err := comm.writeGetHeaders(getResponseContext{req: httptest.NewRequest("GET", "/", nil), span: getRangeSpan{start: 0, end: 1, bodyLen: 2, serveRange: true}, meta: common.FileMetadata{Size: 2}, etag: "etag", contentType: "text/plain"}); err == nil {
 		t.Fatal("header write failure expected")
 	}
-	if err := comm.serveGetBody(httptest.NewRequest("GET", "/", nil), io.NopCloser(bytes.NewReader([]byte("abc"))), common.FileMetadata{Size: 3}, "e", nil, "", "", getRangeSpan{start: 0, end: 2, bodyLen: 3, serveRange: true}); err == nil {
+	if err := comm.serveGetBody(io.NopCloser(bytes.NewReader([]byte("abc"))), getResponseContext{req: httptest.NewRequest("GET", "/", nil), span: getRangeSpan{start: 0, end: 2, bodyLen: 3, serveRange: true}, meta: common.FileMetadata{Size: 3}, etag: "e"}); err == nil {
 		t.Fatal("serveGetBody failure expected")
 	}
 	if ct := copyTimeoutForSize(1 << 30); ct <= 5*time.Second {
