@@ -275,3 +275,7 @@
 ## 2026-12-21 - Single bbolt View for GetMeta
 **Learning:** `CASStore.GetMeta` called `lookupHash` (its own `db.View`) and then opened a second `db.View` for object metadata/path/modtime, plus repeated `[]byte(name)` conversions. On the hot metadata-only path this doubled bbolt read-transaction overhead (BenchmarkCASStoreGetMeta: ~2500 ns/op, 1648 B/op, 30 allocs → ~2070 ns/op, 1344 B/op, 27 allocs).
 **Action:** When a metadata lookup is followed by same-key metadata reads, do all bbolt bucket reads inside one View and convert the name bytes once. Keep the blob open outside the transaction.
+
+## 2026-12-21 - Pool LocalBlobStore 64 KiB write buffer
+**Learning:** `LocalBlobStore.PutBlob` allocated a fresh `bufio.NewWriterSize(tmpFile, 64*1024)` on every call, so small objects paid 64 KiB of garbage per Put even when the payload was a few KiB. BenchmarkLocalWriteSmall (4 KiB, fsync off): ~35.3 µs/op, 66.9 KiB/op, 20 allocs → ~27.0 µs/op, 1.29 KiB/op, 17 allocs.
+**Action:** Pool fixed-size write buffers with sync.Pool and Reset them to `io.Discard` before returning; always release on copy/flush error paths. Keep `syncEnabled` fsync semantics untouched.
