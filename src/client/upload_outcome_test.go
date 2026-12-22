@@ -112,7 +112,7 @@ func uploadOnce(t *testing.T, cfg common.Configuration, path string, serverID, f
 	t.Helper()
 	var wg sync.WaitGroup
 	wg.Add(1)
-	err := Connect(&wg, cfg, path, "", serverID, time.Now().UnixNano(), 0, factor)
+	err := Connect(&wg, cfg, path, ConnectOptions{RemotePath: "", ServerID: serverID, Timestamp: time.Now().UnixNano(), RequestedMode: 0, ReplicationFactor: factor})
 	wg.Wait()
 	return err
 }
@@ -202,7 +202,7 @@ func TestConnect_PartialSuccessSucceeds(t *testing.T) {
 func uploadWithPath(cfg common.Configuration, path, remotePath string) error {
 	var wg sync.WaitGroup
 	wg.Add(1)
-	err := Connect(&wg, cfg, path, remotePath, 0, time.Now().UnixNano(), 0, 1)
+	err := Connect(&wg, cfg, path, ConnectOptions{RemotePath: remotePath, ServerID: 0, Timestamp: time.Now().UnixNano(), RequestedMode: 0, ReplicationFactor: 1})
 	wg.Wait()
 	return err
 }

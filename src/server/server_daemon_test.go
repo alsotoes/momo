@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alsotoes/momo/src/client"
 	"github.com/alsotoes/momo/src/common"
 	"github.com/alsotoes/momo/src/transport"
 	"go.uber.org/goleak"
@@ -379,7 +380,7 @@ func TestDaemonReplicationForwardFailure(t *testing.T) {
 	defer cleanup()
 
 	originalForward := connectToPeerStream.Load()
-	failFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, name, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error {
+	failFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, opts client.StreamOptions) error {
 		return net.ErrClosed
 	})
 	connectToPeerStream.Store(&failFn)
@@ -405,7 +406,7 @@ func TestDaemonReplicationForwardTimeout(t *testing.T) {
 
 	blocked := make(chan struct{})
 	originalForward := connectToPeerStream.Load()
-	hangFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, name, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error {
+	hangFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, opts client.StreamOptions) error {
 		<-blocked
 		return nil
 	})
@@ -444,7 +445,7 @@ func TestDaemonReplicationForwardTimeout(t *testing.T) {
 func stubForwarder(t *testing.T, want error) {
 	t.Helper()
 	original := connectToPeerStream.Load()
-	fn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, name, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error {
+	fn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, opts client.StreamOptions) error {
 		_, _ = io.Copy(io.Discard, content)
 		return want
 	})
@@ -544,7 +545,7 @@ func TestDaemonForwarderPanicWithholdsACKAndKeepsServing(t *testing.T) {
 
 	originalForward := connectToPeerStream.Load()
 	t.Cleanup(func() { connectToPeerStream.Store(originalForward) })
-	panicFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, name, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error {
+	panicFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, opts client.StreamOptions) error {
 		panic("forwarder boom")
 	})
 	connectToPeerStream.Store(&panicFn)
@@ -557,7 +558,7 @@ func TestDaemonForwarderPanicWithholdsACKAndKeepsServing(t *testing.T) {
 
 	// The daemon must still be alive: install a working forwarder and upload
 	// over a fresh connection to the same node.
-	okFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, name, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error {
+	okFn := forwardStreamFunc(func(cfg common.Configuration, content io.Reader, opts client.StreamOptions) error {
 		_, _ = io.Copy(io.Discard, content)
 		return nil
 	})

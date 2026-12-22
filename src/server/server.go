@@ -33,7 +33,7 @@ var connectToPeer = client.Connect
 // replication forwarding from a store reader instead of a local file path.
 // It is a named type so tests may swap it atomically without racing concurrent
 // connection-handler goroutines (issue #628).
-type forwardStreamFunc func(cfg common.Configuration, content io.Reader, name, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error
+type forwardStreamFunc func(cfg common.Configuration, content io.Reader, opts client.StreamOptions) error
 
 // connectToPeerStream is an atomic pointer to client.ConnectStream. It is atomic
 // so tests may override the forwarder without a data race against the daemon's

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alsotoes/momo/src/client"
 	"github.com/alsotoes/momo/src/common"
 	momocrypto "github.com/alsotoes/momo/src/crypto"
 	"github.com/alsotoes/momo/src/metrics"
@@ -1198,7 +1199,7 @@ func (pr *peerReplicator) replicate(id int) (err error) {
 	if j.rt.metrics.HistogramsEnabled() {
 		replStart = time.Now()
 	}
-	if fwdErr := forwardStream()(j.rt.cfg, reader, j.storageKey, j.meta.Hash, j.meta.Size, "", getS3Meta(j.rt.store, j.storageKey), id, j.finalTs, j.mode, j.factor); fwdErr != nil {
+	if fwdErr := forwardStream()(j.rt.cfg, reader, client.StreamOptions{Name: j.storageKey, Hash: j.meta.Hash, Size: j.meta.Size, S3Headers: getS3Meta(j.rt.store, j.storageKey), ServerID: id, Timestamp: j.finalTs, RequestedMode: j.mode, ReplicationFactor: j.factor}); fwdErr != nil {
 		return fwdErr
 	}
 	j.rt.metrics.AddBytesReplicated(uint64(j.meta.Size))

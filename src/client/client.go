@@ -18,265 +18,334 @@ import (
 	"github.com/alsotoes/momo/src/transport"
 )
 
+// ConnectOptions carries the upload target and replication options for Connect.
+type ConnectOptions struct {
+	RemotePath        string
+	ServerID          int
+	Timestamp         int64
+	RequestedMode     int
+	ReplicationFactor int
+}
+
+// StreamOptions carries the object metadata and upload options for ConnectStream.
+type StreamOptions struct {
+	Name              string
+	Hash              string
+	Size              int64
+	RemotePath        string
+	S3Headers         map[string]string
+	ServerID          int
+	Timestamp         int64
+	RequestedMode     int
+	ReplicationFactor int
+}
+
+type clientEncryption struct {
+	tenantKey     []byte
+	encCipher     *momocrypto.Cipher
+	envelopeMode  bool
+	e2eeMasterKey []byte
+}
+
 // Connect establishes connections with daemon(s) and sends a file.
 // It first connects to a specified daemon to determine the replication mode.
 // If splay replication is active, it connects to all other daemons.
 // Finally, it sends the file to all established connections concurrently.
-func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remotePath string, serverId int, timestamp int64, requestedMode int, replicationFactor int) (err error) {
+func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, opts ConnectOptions) (err error) {
 	var communicators []transport.Communicator
 	defer wg.Done()
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("CRITICAL: Panic recovered in client.Connect: %v", r)
-			for _, c := range communicators {
-				c.Close()
-			}
+			closeCommunicators(communicators)
 			err = fmt.Errorf("panic in Connect: %v: %w", r, syscall.EIO)
 		}
 	}()
 	daemons := cfg.Daemons
-	if serverId < 0 || serverId >= len(daemons) {
-		log.Printf("Server ID %d is out of range", serverId)
+	if opts.ServerID < 0 || opts.ServerID >= len(daemons) {
+		log.Printf("Server ID %d is out of range", opts.ServerID)
 		return
 	}
 	authToken := cfg.Global.AuthToken
 	factory := transport.NewProtocolFactory(cfg)
-	var wgSendFile sync.WaitGroup
 
-	// Load encryption cipher if E2EE is enabled.
-	var encCipher *momocrypto.Cipher
-	var tenantKey []byte
-	// envelopeMode enables client-held envelope encryption (zero-trust vs the
-	// serving node, issue #780). When set, content is wrapped in a
-	// self-describing momo E2EE envelope under a per-object data key; the
-	// client's E2EE master key never leaves the client.
-	envelopeMode := cfg.Global.E2EEKey != ""
-	var e2eeMasterKey []byte
-	if envelopeMode {
-		if len(cfg.Global.E2EEKey) != momocrypto.MaxKeyHexSize {
-			err = fmt.Errorf("invalid E2EE key: must be 64 hex characters: %w", syscall.EINVAL)
-			log.Printf("%v", err)
-			return
-		}
-		e2eeMasterKey, err = hex.DecodeString(cfg.Global.E2EEKey)
-		if err != nil {
-			err = fmt.Errorf("failed to decode E2EE key: %v: %w", err, syscall.EINVAL)
-			log.Printf("%v", err)
-			return
-		}
-		// The metadata wireName HMAC key is derived from the client-held E2EE
-		// master key (DomainContent), so the server can never derive it.
-		tenantKey, err = momocrypto.DeriveKey(e2eeMasterKey, cfg.Global.EncryptionTenant, momocrypto.DomainContent)
-		if err != nil {
-			log.Printf("Failed to derive tenant key: %v", err)
-			return
-		}
-		if cfg.Global.OPRFEnabled {
-			err = fmt.Errorf("envelope E2EE mode is mutually exclusive with OPRF confidential dedup: %w", syscall.EINVAL)
-			log.Printf("%v", err)
-			return
-		}
-	} else if cfg.Global.EncryptionEnabled {
-		masterKey, decErr := hex.DecodeString(cfg.Global.EncryptionKey)
-		if decErr != nil {
-			err = fmt.Errorf("failed to decode encryption key: %v: %w", decErr, syscall.EINVAL)
-			log.Printf("%v", err)
-			return
-		}
-		// Content cipher is derived from the tenant key (not the raw master
-		// key), scoped to the content domain, so per-tenant isolation actually
-		// applies to payloads (Rule/security finding 3).
-		tenantKey, err = momocrypto.DeriveKey(masterKey, cfg.Global.EncryptionTenant, momocrypto.DomainContent)
-		if err != nil {
-			log.Printf("Failed to derive tenant key: %v", err)
-			return
-		}
-		// With OPRF confidential dedup enabled, the content key is derived from
-		// the plaintext dedup tag via the threshold OPRF, so it is deferred
-		// until after the tag is computed. The tenant key is still used for the
-		// metadata wireName HMAC.
-		if !cfg.Global.OPRFEnabled {
-			encCipher, err = momocrypto.NewCipher(tenantKey)
-			if err != nil {
-				log.Printf("Failed to create encryption cipher: %v", err)
-				return
-			}
-		}
-	}
-
-	// Connect to the initial daemon to check replication mode
-	comm, err := factory.Dial(daemons[serverId].Host)
+	enc, err := prepareClientEncryption(cfg)
 	if err != nil {
-		log.Printf("Failed to connect to initial daemon %s: %v", daemons[serverId].Host, common.SanitizeLog(err.Error()))
-		return fmt.Errorf("connect to primary daemon %s: %w", daemons[serverId].Host, syscall.ENOTCONN)
+		return err
+	}
+	comm, replicationMode, err := dialPrimaryDaemon(factory, daemons[opts.ServerID].Host, opts, authToken)
+	if err != nil {
+		return err
 	}
 	communicators = append(communicators, comm)
 
-	// Perform handshake to get replication mode
-	replicationMode, err := comm.HandshakeClient(authToken, timestamp, requestedMode)
+	fileHash, encryptedTmp, err := prepareUploadPayload(cfg, filePath, opts.ServerID, enc)
 	if err != nil {
-		log.Printf("Handshake failed with %s: %v", daemons[serverId].Host, common.SanitizeLog(err.Error()))
-		comm.Close()
-		return fmt.Errorf("handshake with primary daemon %s: %w", daemons[serverId].Host, syscall.EACCES)
+		return err
 	}
-
-	// Compute file hash and optionally encrypt content.
-	// ⚡ Bolt: Stream encryption into a temp file (chunk-bounded heap) while
-	// hashing the ciphertext via a TeeReader. Peak memory is chunk-sized
-	// rather than file-sized, and the temp file is streamed to each replica.
-	var fileHash string
-	// encryptedTmp, when non-empty, holds the streaming ciphertext for
-	// encrypted uploads. It is removed after send.
-	var encryptedTmp string
-	if cfg.Global.EncryptionEnabled || envelopeMode {
-		// 🛡️ Zero-Crash: Validate file size before encryption to prevent
-		// unbounded growth (Rule 4).
-		fileInfo, rErr := os.Stat(filePath)
-		if rErr != nil {
-			log.Printf("Failed to stat file %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(rErr.Error()))
-			return
-		}
-		maxObject := common.ResolveObjectLimits(cfg.Storage.MaxObjectSize).MaxObject
-		if fileInfo.Size() > maxObject {
-			log.Printf("File %s size %d exceeds maximum %d: %v", common.SanitizeLog(filePath), fileInfo.Size(), maxObject, syscall.EFBIG)
-			return
-		}
-		file, rErr := os.Open(filePath)
-		if rErr != nil {
-			log.Printf("Failed to open file %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(rErr.Error()))
-			return
-		}
-
-		// OPRF confidential dedup: the dedup/CAS key is H(plaintext), and the
-		// content key is derived from that tag via the threshold OPRF so that
-		// identical plaintexts dedup across tenants while no server holds the
-		// key. This requires a separate plaintext-pass to hash the tag before
-		// the streaming encrypt pass.
-		if cfg.Global.OPRFEnabled {
-			tagHash := sha256.New()
-			if _, cErr := io.Copy(tagHash, file); cErr != nil {
-				file.Close()
-				log.Printf("Failed to hash file %s for OPRF tag: %v", common.SanitizeLog(filePath), common.SanitizeLog(cErr.Error()))
-				return fmt.Errorf("hash %s for OPRF tag: %w", filePath, syscall.EIO)
-			}
-			if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
-				file.Close()
-				log.Printf("Failed to rewind file %s for encryption: %v", common.SanitizeLog(filePath), common.SanitizeLog(seekErr.Error()))
-				return fmt.Errorf("rewind %s for encryption: %w", filePath, syscall.EIO)
-			}
-			fileHash = hex.EncodeToString(tagHash.Sum(nil))
-			contentKey, kErr := deriveOPRFContentKey(cfg, fileHash, serverId)
-			if kErr != nil {
-				file.Close()
-				log.Printf("Failed to derive OPRF content key for %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(kErr.Error()))
-				return fmt.Errorf("derive OPRF content key: %w", syscall.EIO)
-			}
-			encCipher, kErr = momocrypto.NewCipher(contentKey)
-			if kErr != nil {
-				file.Close()
-				log.Printf("Failed to create OPRF cipher for %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(kErr.Error()))
-				return fmt.Errorf("create OPRF cipher: %w", syscall.EIO)
-			}
-		}
-
-		tmp, cErr := os.CreateTemp("", "momo-enc-*")
-		if cErr != nil {
-			file.Close()
-			log.Printf("Failed to create encrypted spool: %v", cErr)
-			return fmt.Errorf("create encrypted spool: %w", syscall.EIO)
-		}
-		encryptedTmp = tmp.Name()
-		h := sha256.New()
-		if envelopeMode {
-			// Envelope E2EE (zero-trust): wrap the content under a fresh
-			// per-object data key inside a self-describing envelope keyed by
-			// the client-held E2EE master key. The spool is the envelope bytes
-			// (opaque to the server); the CAS/dedup hash is H(ciphertext).
-			if err = momocrypto.EncryptEnvelope(io.MultiWriter(tmp, h), file, e2eeMasterKey, cfg.Global.E2EEKeyID); err != nil {
-				tmp.Close()
-				os.Remove(encryptedTmp)
-				file.Close()
-				log.Printf("Failed to encrypt envelope for %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(err.Error()))
-				return
-			}
-			fileHash = hex.EncodeToString(h.Sum(nil))
-		} else {
-			if err = encCipher.EncryptStream(file, io.MultiWriter(tmp, h)); err != nil {
-				tmp.Close()
-				os.Remove(encryptedTmp)
-				file.Close()
-				log.Printf("Failed to encrypt file %s: %v", common.SanitizeLog(filePath), err)
-				return
-			}
-			// The CAS/dedup key is H(plaintext) when OPRF is enabled; otherwise
-			// it is H(ciphertext) (Phase A behavior).
-			if !cfg.Global.OPRFEnabled {
-				fileHash = hex.EncodeToString(h.Sum(nil))
-			}
-		}
-		file.Close()
-		if sErr := tmp.Close(); sErr != nil {
-			log.Printf("Failed to close encrypted spool: %v", sErr)
-		}
-	} else {
-		fileHash, err = common.HashFile(filePath)
-		if err != nil {
-			log.Printf("Failed to hash file %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(err.Error()))
-			return
-		}
-	}
+	defer cleanupUploadSpool(encryptedTmp)
 
 	expectedReplicas := 1
 	if replicationMode == common.ReplicationPrimarySplay {
-		// ⚡ Bolt: Use CRUSH to find the specific replicas for PrimarySplay.
-		nodes := make([]*common.Node, len(daemons))
-		for i, d := range daemons {
-			nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
-		}
-		cmap := &common.ClusterMap{Nodes: nodes}
-		placement, err := cmap.Placement(fileHash, replicationFactor)
-		if err != nil {
-			log.Printf("WARNING: CRUSH placement failed for %s, replicating to initial daemon only: %v (errno=%d)", common.SanitizeLog(filePath), common.SanitizeLog(err.Error()), syscall.EHOSTUNREACH)
-		} else if len(placement) > 0 {
-			expectedReplicas = len(placement)
-		}
+		peers, replicas := dialSplayPeers(factory, daemons, fileHash, opts, authToken)
+		expectedReplicas = replicas
+		communicators = append(communicators, peers...)
+	}
+	defer closeCommunicators(communicators)
 
-		for _, node := range placement {
-			if node.ID == serverId {
-				continue // Already connected
-			}
-
-			peerComm, err := factory.Dial(node.Addr)
-			if err != nil {
-				log.Printf("Failed to connect to daemon %s: %v", node.Addr, common.SanitizeLog(err.Error()))
-				continue
-			}
-
-			// Perform handshake with the other daemons
-			if _, err := peerComm.HandshakeClient(authToken, timestamp, replicationMode); err != nil {
-				log.Printf("Handshake failed with peer %s: %v", node.Addr, common.SanitizeLog(err.Error()))
-				peerComm.Close()
-				continue
-			}
-
-			communicators = append(communicators, peerComm)
-		}
+	meta, err := buildUploadMetadata(cfg, filePath, fileHash, encryptedTmp, opts.RemotePath, enc)
+	if err != nil {
+		return err
 	}
 
-	// Close all communicators at the end
-	defer func() {
-		for _, c := range communicators {
-			c.Close()
-		}
-	}()
+	uploadStart := time.Now()
+	uploaded := sendToReplicas(communicators, filePath, meta, encryptedTmp, !isGatewayProtocol(cfg.Global.Protocol))
 
-	// Optimization: Pre-compute file metadata (size, name) before concurrent transmission.
+	// #1474: report cluster-wide PrimarySplay outcome from the trusted native
+	// client; the tracker compares it with server-coordinated mode observations.
+	if shouldReportPrimarySplayFeedback(cfg, replicationMode, expectedReplicas) {
+		sendPrimarySplayFeedback(factory.Dial, daemons[opts.ServerID].Host, authToken, opts.Timestamp, primarySplaySummary{
+			start: uploadStart, size: meta.Size, acked: uploaded, replicas: expectedReplicas,
+		})
+	}
+	if outcomeErr := uploadOutcome(len(communicators), uploaded); outcomeErr != nil {
+		return outcomeErr
+	}
+	if uploaded < len(communicators) {
+		log.Printf("WARNING: %s stored on %d of %d replicas (degraded; the repair loop restores the target count)", common.SanitizeLog(meta.Name), uploaded, len(communicators))
+	}
+	return nil
+}
+
+func prepareClientEncryption(cfg common.Configuration) (clientEncryption, error) {
+	enc := clientEncryption{envelopeMode: cfg.Global.E2EEKey != ""}
+	if enc.envelopeMode {
+		if len(cfg.Global.E2EEKey) != momocrypto.MaxKeyHexSize {
+			err := fmt.Errorf("invalid E2EE key: must be 64 hex characters: %w", syscall.EINVAL)
+			log.Printf("%v", err)
+			return enc, err
+		}
+		masterKey, err := hex.DecodeString(cfg.Global.E2EEKey)
+		if err != nil {
+			err = fmt.Errorf("failed to decode E2EE key: %v: %w", err, syscall.EINVAL)
+			log.Printf("%v", err)
+			return enc, err
+		}
+		enc.e2eeMasterKey = masterKey
+		// The metadata wireName HMAC key is derived from the client-held E2EE
+		// master key (DomainContent), so the server can never derive it.
+		tenantKey, err := momocrypto.DeriveKey(masterKey, cfg.Global.EncryptionTenant, momocrypto.DomainContent)
+		if err != nil {
+			log.Printf("Failed to derive tenant key: %v", err)
+			return enc, err
+		}
+		enc.tenantKey = tenantKey
+		if cfg.Global.OPRFEnabled {
+			err = fmt.Errorf("envelope E2EE mode is mutually exclusive with OPRF confidential dedup: %w", syscall.EINVAL)
+			log.Printf("%v", err)
+			return enc, err
+		}
+		return enc, nil
+	}
+	if !cfg.Global.EncryptionEnabled {
+		return enc, nil
+	}
+	masterKey, decErr := hex.DecodeString(cfg.Global.EncryptionKey)
+	if decErr != nil {
+		err := fmt.Errorf("failed to decode encryption key: %v: %w", decErr, syscall.EINVAL)
+		log.Printf("%v", err)
+		return enc, err
+	}
+	// Content cipher is derived from the tenant key (not the raw master
+	// key), scoped to the content domain, so per-tenant isolation actually
+	// applies to payloads (Rule/security finding 3).
+	tenantKey, err := momocrypto.DeriveKey(masterKey, cfg.Global.EncryptionTenant, momocrypto.DomainContent)
+	if err != nil {
+		log.Printf("Failed to derive tenant key: %v", err)
+		return enc, err
+	}
+	enc.tenantKey = tenantKey
+	// With OPRF confidential dedup enabled, the content key is derived from
+	// the plaintext dedup tag via the threshold OPRF, so it is deferred
+	// until after the tag is computed. The tenant key is still used for the
+	// metadata wireName HMAC.
+	if !cfg.Global.OPRFEnabled {
+		cipher, err := momocrypto.NewCipher(tenantKey)
+		if err != nil {
+			log.Printf("Failed to create encryption cipher: %v", err)
+			return enc, err
+		}
+		enc.encCipher = cipher
+	}
+	return enc, nil
+}
+
+func dialPrimaryDaemon(factory *transport.ProtocolFactory, host string, opts ConnectOptions, authToken string) (transport.Communicator, int, error) {
+	comm, err := factory.Dial(host)
+	if err != nil {
+		log.Printf("Failed to connect to initial daemon %s: %v", host, common.SanitizeLog(err.Error()))
+		return nil, 0, fmt.Errorf("connect to primary daemon %s: %w", host, syscall.ENOTCONN)
+	}
+	// Perform handshake to get replication mode
+	replicationMode, err := comm.HandshakeClient(authToken, opts.Timestamp, opts.RequestedMode)
+	if err != nil {
+		log.Printf("Handshake failed with %s: %v", host, common.SanitizeLog(err.Error()))
+		comm.Close()
+		return nil, 0, fmt.Errorf("handshake with primary daemon %s: %w", host, syscall.EACCES)
+	}
+	return comm, replicationMode, nil
+}
+
+func dialSplayPeers(factory *transport.ProtocolFactory, daemons []*common.Daemon, fileHash string, opts ConnectOptions, authToken string) ([]transport.Communicator, int) {
+	expectedReplicas := 1
+	nodes := make([]*common.Node, len(daemons))
+	for i, d := range daemons {
+		nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
+	}
+	cmap := &common.ClusterMap{Nodes: nodes}
+	placement, err := cmap.Placement(fileHash, opts.ReplicationFactor)
+	if err != nil {
+		log.Printf("WARNING: CRUSH placement failed for hash %s, replicating to initial daemon only: %v (errno=%d)", common.SanitizeLog(fileHash), common.SanitizeLog(err.Error()), syscall.EHOSTUNREACH)
+	} else if len(placement) > 0 {
+		expectedReplicas = len(placement)
+	}
+	var peers []transport.Communicator
+	for _, node := range placement {
+		if node.ID == opts.ServerID {
+			continue // Already connected
+		}
+		peerComm, err := factory.Dial(node.Addr)
+		if err != nil {
+			log.Printf("Failed to connect to daemon %s: %v", node.Addr, common.SanitizeLog(err.Error()))
+			continue
+		}
+		// Perform handshake with the other daemons
+		if _, err := peerComm.HandshakeClient(authToken, opts.Timestamp, opts.RequestedMode); err != nil {
+			log.Printf("Handshake failed with peer %s: %v", node.Addr, common.SanitizeLog(err.Error()))
+			_ = peerComm.Close()
+			continue
+		}
+		peers = append(peers, peerComm)
+	}
+	return peers, expectedReplicas
+}
+
+func prepareUploadPayload(cfg common.Configuration, filePath string, serverID int, enc clientEncryption) (string, string, error) {
+	if cfg.Global.EncryptionEnabled || enc.envelopeMode {
+		return prepareEncryptedPayload(cfg, filePath, serverID, enc)
+	}
+	fileHash, err := common.HashFile(filePath)
+	if err != nil {
+		log.Printf("Failed to hash file %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(err.Error()))
+		return "", "", err
+	}
+	return fileHash, "", nil
+}
+
+func prepareEncryptedPayload(cfg common.Configuration, filePath string, serverID int, enc clientEncryption) (string, string, error) {
+	fileInfo, rErr := os.Stat(filePath)
+	if rErr != nil {
+		log.Printf("Failed to stat file %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(rErr.Error()))
+		return "", "", rErr
+	}
+	maxObject := common.ResolveObjectLimits(cfg.Storage.MaxObjectSize).MaxObject
+	if fileInfo.Size() > maxObject {
+		log.Printf("File %s size %d exceeds maximum %d: %v", common.SanitizeLog(filePath), fileInfo.Size(), maxObject, syscall.EFBIG)
+		return "", "", fmt.Errorf("file exceeds maximum object size: %w", syscall.EFBIG)
+	}
+	file, rErr := os.Open(filePath)
+	if rErr != nil {
+		log.Printf("Failed to open file %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(rErr.Error()))
+		return "", "", rErr
+	}
+	var fileHash string
+	if cfg.Global.OPRFEnabled {
+		oprfHash, cipher, err := deriveOPRFFileHash(cfg, file, filePath, serverID)
+		if err != nil {
+			_ = file.Close()
+			return "", "", err
+		}
+		fileHash = oprfHash
+		enc.encCipher = cipher
+	}
+	tmp, cErr := os.CreateTemp("", "momo-enc-*")
+	if cErr != nil {
+		_ = file.Close()
+		log.Printf("Failed to create encrypted spool: %v", cErr)
+		return "", "", fmt.Errorf("create encrypted spool: %w", syscall.EIO)
+	}
+	encryptedTmp := tmp.Name()
+	encHash, encErr := writeEncryptedSpool(tmp, file, filePath, cfg.Global.OPRFEnabled, cfg.Global.E2EEKeyID, enc)
+	_ = file.Close()
+	if encErr != nil {
+		_ = tmp.Close()
+		_ = os.Remove(encryptedTmp)
+		return "", "", encErr
+	}
+	if sErr := tmp.Close(); sErr != nil {
+		log.Printf("Failed to close encrypted spool: %v", sErr)
+	}
+	if encHash != "" {
+		fileHash = encHash
+	}
+	return fileHash, encryptedTmp, nil
+}
+
+func deriveOPRFFileHash(cfg common.Configuration, file *os.File, filePath string, serverID int) (string, *momocrypto.Cipher, error) {
+	tagHash := sha256.New()
+	if _, cErr := io.Copy(tagHash, file); cErr != nil {
+		log.Printf("Failed to hash file %s for OPRF tag: %v", common.SanitizeLog(filePath), common.SanitizeLog(cErr.Error()))
+		return "", nil, fmt.Errorf("hash %s for OPRF tag: %w", filePath, syscall.EIO)
+	}
+	if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+		log.Printf("Failed to rewind file %s for encryption: %v", common.SanitizeLog(filePath), common.SanitizeLog(seekErr.Error()))
+		return "", nil, fmt.Errorf("rewind %s for encryption: %w", filePath, syscall.EIO)
+	}
+	fileHash := hex.EncodeToString(tagHash.Sum(nil))
+	contentKey, kErr := deriveOPRFContentKey(cfg, fileHash, serverID)
+	if kErr != nil {
+		log.Printf("Failed to derive OPRF content key for %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(kErr.Error()))
+		return "", nil, fmt.Errorf("derive OPRF content key: %w", syscall.EIO)
+	}
+	cipher, kErr := momocrypto.NewCipher(contentKey)
+	if kErr != nil {
+		log.Printf("Failed to create OPRF cipher for %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(kErr.Error()))
+		return "", nil, fmt.Errorf("create OPRF cipher: %w", syscall.EIO)
+	}
+	return fileHash, cipher, nil
+}
+
+func writeEncryptedSpool(tmp, file *os.File, filePath string, oprf bool, e2eeKeyID string, enc clientEncryption) (string, error) {
+	h := sha256.New()
+	if enc.envelopeMode {
+		// Envelope E2EE (zero-trust): wrap the content under a fresh
+		// per-object data key inside a self-describing envelope keyed by
+		// the client-held E2EE master key. The spool is the envelope bytes
+		// (opaque to the server); the CAS/dedup hash is H(ciphertext).
+		if err := momocrypto.EncryptEnvelope(io.MultiWriter(tmp, h), file, enc.e2eeMasterKey, e2eeKeyID); err != nil {
+			log.Printf("Failed to encrypt envelope for %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(err.Error()))
+			return "", err
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	if err := enc.encCipher.EncryptStream(file, io.MultiWriter(tmp, h)); err != nil {
+		log.Printf("Failed to encrypt file %s: %v", common.SanitizeLog(filePath), err)
+		return "", err
+	}
+	// The CAS/dedup key is H(plaintext) when OPRF is enabled; otherwise
+	// it is H(ciphertext) (Phase A behavior).
+	if oprf {
+		return "", nil
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func buildUploadMetadata(cfg common.Configuration, filePath, fileHash, encryptedTmp, remotePath string, enc clientEncryption) (*common.FileMetadata, error) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		log.Printf("Failed to get file info for %s: %v", common.SanitizeLog(filePath), common.SanitizeLog(err.Error()))
-		return
+		return nil, err
 	}
-
 	meta := &common.FileMetadata{
 		Name:       fileInfo.Name(),
 		Hash:       fileHash,
@@ -287,11 +356,10 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 	// Validate RemotePath and length limit before transmission
 	wireName := meta.Name
 	if meta.RemotePath != "" {
-		var normalized string
-		normalized, err = common.NormalizeVirtualPath(meta.RemotePath)
+		normalized, err := common.NormalizeVirtualPath(meta.RemotePath)
 		if err != nil {
 			log.Printf("Failed to upload %s: invalid remote path %q: %v", common.SanitizeLog(filePath), common.SanitizeLog(meta.RemotePath), err)
-			return
+			return nil, err
 		}
 		wireName = normalized + "/" + meta.Name
 	}
@@ -301,8 +369,8 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 	// opaque key (64 hex chars) that fits within FileInfoLength.
 	// In envelope mode the tenant key is derived from the client-held E2EE
 	// master key, so the server can never derive the wireName either.
-	if encCipher != nil || envelopeMode {
-		mac := hmac.New(sha256.New, tenantKey)
+	if enc.encCipher != nil || enc.envelopeMode {
+		mac := hmac.New(sha256.New, enc.tenantKey)
 		mac.Write([]byte(wireName))
 		wireName = hex.EncodeToString(mac.Sum(nil))
 		meta.Name = wireName
@@ -311,22 +379,25 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 			meta.Size = info.Size()
 		} else {
 			log.Printf("Failed to stat encrypted spool: %v", sErr)
-			return fmt.Errorf("stat encrypted spool: %w", syscall.EIO)
+			return nil, fmt.Errorf("stat encrypted spool: %w", syscall.EIO)
 		}
 	}
 
 	if len(wireName) > common.FileInfoLength {
 		log.Printf("Failed to upload %s: remote path and filename exceed limit of %d characters", common.SanitizeLog(filePath), common.FileInfoLength)
-		return fmt.Errorf("remote path and filename exceed %d characters: %w", common.FileInfoLength, syscall.ENAMETOOLONG)
+		return nil, fmt.Errorf("remote path and filename exceed %d characters: %w", common.FileInfoLength, syscall.ENAMETOOLONG)
 	}
 
 	log.Printf("=> Hash:    %s", common.SanitizeLog(meta.Hash))
 	log.Printf("=> Name:    %s", common.SanitizeLog(meta.Name))
 	log.Printf("=> Size:    %d", meta.Size)
+	return meta, nil
+}
 
-	// Send the file to all established connections concurrently
-	requireAck := !isGatewayProtocol(cfg.Global.Protocol)
-	uploadStart := time.Now()
+// sendToReplicas sends the file to all established connections concurrently
+// and returns how many replicas acknowledged the upload.
+func sendToReplicas(communicators []transport.Communicator, filePath string, meta *common.FileMetadata, encryptedTmp string, requireAck bool) int {
+	var wgSendFile sync.WaitGroup
 	var (
 		uploadMu sync.Mutex
 		uploaded int
@@ -344,29 +415,22 @@ func Connect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remo
 		}(c)
 	}
 	wgSendFile.Wait()
+	return uploaded
+}
 
-	// E2EE: the spool is only valid for this upload; clean it up regardless
-	// of whether any replica failed.
-	if encryptedTmp != "" {
-		if rmErr := os.Remove(encryptedTmp); rmErr != nil && !os.IsNotExist(rmErr) {
-			log.Printf("Failed to remove encrypted spool %s: %v", encryptedTmp, rmErr)
-		}
+func cleanupUploadSpool(encryptedTmp string) {
+	if encryptedTmp == "" {
+		return
 	}
+	if rmErr := os.Remove(encryptedTmp); rmErr != nil && !os.IsNotExist(rmErr) {
+		log.Printf("Failed to remove encrypted spool %s: %v", encryptedTmp, rmErr)
+	}
+}
 
-	// #1474: report cluster-wide PrimarySplay outcome from the trusted native
-	// client; the tracker compares it with server-coordinated mode observations.
-	if shouldReportPrimarySplayFeedback(cfg, replicationMode, expectedReplicas) {
-		sendPrimarySplayFeedback(factory.Dial, daemons[serverId].Host, authToken, timestamp, primarySplaySummary{
-			start: uploadStart, size: meta.Size, acked: uploaded, replicas: expectedReplicas,
-		})
+func closeCommunicators(communicators []transport.Communicator) {
+	for _, c := range communicators {
+		_ = c.Close()
 	}
-	if outcomeErr := uploadOutcome(len(communicators), uploaded); outcomeErr != nil {
-		return outcomeErr
-	}
-	if uploaded < len(communicators) {
-		log.Printf("WARNING: %s stored on %d of %d replicas (degraded; the repair loop restores the target count)", common.SanitizeLog(meta.Name), uploaded, len(communicators))
-	}
-	return nil
 }
 
 // isGatewayProtocol reports whether the configured protocol is an S3 gateway.
@@ -460,10 +524,10 @@ func sendFile(comm transport.Communicator, filePath string, meta *common.FileMet
 // (e.g., S3 or raw device backends).
 // s3Headers carries preserved S3 object metadata (Content-Type, x-amz-meta-*)
 // to replicated peers (issue #772); it may be nil.
-func ConnectStream(cfg common.Configuration, content io.Reader, name string, hash string, size int64, remotePath string, s3Headers map[string]string, serverId int, timestamp int64, requestedMode int, replicationFactor int) error {
+func ConnectStream(cfg common.Configuration, content io.Reader, opts StreamOptions) error {
 	daemons := cfg.Daemons
-	if serverId < 0 || serverId >= len(daemons) {
-		err := fmt.Errorf("server ID %d is out of range: %w", serverId, syscall.EINVAL)
+	if opts.ServerID < 0 || opts.ServerID >= len(daemons) {
+		err := fmt.Errorf("server ID %d is out of range: %w", opts.ServerID, syscall.EINVAL)
 		log.Printf("%v", err)
 		return err
 	}
@@ -471,39 +535,39 @@ func ConnectStream(cfg common.Configuration, content io.Reader, name string, has
 	peerToken := common.DerivePeerTokenString(authToken)
 	factory := transport.NewProtocolFactory(cfg)
 
-	comm, err := factory.Dial(daemons[serverId].Host)
+	comm, err := factory.Dial(daemons[opts.ServerID].Host)
 	if err != nil {
-		log.Printf("Failed to connect to daemon %s: %v", daemons[serverId].Host, common.SanitizeLog(err.Error()))
+		log.Printf("Failed to connect to daemon %s: %v", daemons[opts.ServerID].Host, common.SanitizeLog(err.Error()))
 		return err
 	}
 	defer comm.Close()
 
-	_, err = comm.HandshakeClient(peerToken, timestamp, requestedMode)
+	_, err = comm.HandshakeClient(peerToken, opts.Timestamp, opts.RequestedMode)
 	if err != nil {
-		log.Printf("Handshake failed with %s: %v", daemons[serverId].Host, common.SanitizeLog(err.Error()))
+		log.Printf("Handshake failed with %s: %v", daemons[opts.ServerID].Host, common.SanitizeLog(err.Error()))
 		return err
 	}
 
 	meta := &common.FileMetadata{
-		Name:       name,
-		Hash:       hash,
-		Size:       size,
-		RemotePath: remotePath,
-		S3Headers:  s3Headers,
+		Name:       opts.Name,
+		Hash:       opts.Hash,
+		Size:       opts.Size,
+		RemotePath: opts.RemotePath,
+		S3Headers:  opts.S3Headers,
 	}
 
 	wireName := meta.Name
 	if meta.RemotePath != "" {
 		normalized, err := common.NormalizeVirtualPath(meta.RemotePath)
 		if err != nil {
-			log.Printf("Failed to upload %s: invalid remote path %q: %v", common.SanitizeLog(name), common.SanitizeLog(meta.RemotePath), err)
+			log.Printf("Failed to upload %s: invalid remote path %q: %v", common.SanitizeLog(opts.Name), common.SanitizeLog(meta.RemotePath), err)
 			return err
 		}
 		wireName = normalized + "/" + meta.Name
 	}
 	if len(wireName) > common.FileInfoLength {
 		err := fmt.Errorf("remote path and filename exceed limit of %d characters: %w", common.FileInfoLength, syscall.ENAMETOOLONG)
-		log.Printf("Failed to upload %s: %v", common.SanitizeLog(name), err)
+		log.Printf("Failed to upload %s: %v", common.SanitizeLog(opts.Name), err)
 		return err
 	}
 
@@ -551,7 +615,7 @@ func sendFileStream(comm transport.Communicator, content io.Reader, meta *common
 // the plaintext to dst. The encryptedName and contentHash must be the values
 // computed during upload (HMAC of wireName and SHA-256 of ciphertext).
 // If encryption is disabled, the content is written directly to dst.
-func Download(cfg common.Configuration, encryptedName string, contentHash string, serverId int, dst io.Writer) (err error) {
+func Download(cfg common.Configuration, encryptedName, contentHash string, serverId int, dst io.Writer) (err error) {
 	// 🛡️ Zero-Crash: Unified panic recovery for all network-facing methods (Rule 37/43).
 	defer common.RecoverErr("client.Download", &err)
 
@@ -560,26 +624,55 @@ func Download(cfg common.Configuration, encryptedName string, contentHash string
 		return fmt.Errorf("server ID %d out of range: %w", serverId, syscall.EINVAL)
 	}
 
+	if handled, err := cachedDownload(cfg, encryptedName, contentHash, serverId, dst); handled {
+		return err
+	}
+	return downloadFromDaemon(cfg, encryptedName, contentHash, serverId, dst)
+}
+
+func cachedDownload(cfg common.Configuration, encryptedName, contentHash string, serverId int, dst io.Writer) (bool, error) {
 	// Persistent client cache (#1466): a validated hit is decrypted into a
 	// bounded buffer first so a corrupt/old-key entry never emits partial bytes.
-	if data, ok := clientCacheLookup(cfg, encryptedName, contentHash); ok {
-		var out bytes.Buffer
-		if derr := decryptAndStreamPayload(cfg, bytes.NewReader(data), int64(len(data)), contentHash, serverId, &out); derr == nil {
-			if _, werr := dst.Write(out.Bytes()); werr != nil {
-				return fmt.Errorf("write cached content: %w", werr)
-			}
-			return nil
-		}
-		clientCacheRemove(cfg, encryptedName, contentHash)
+	data, ok := clientCacheLookup(cfg, encryptedName, contentHash)
+	if !ok {
+		return false, nil
 	}
+	var out bytes.Buffer
+	if derr := decryptAndStreamPayload(cfg, bytes.NewReader(data), int64(len(data)), contentHash, serverId, &out); derr != nil {
+		clientCacheRemove(cfg, encryptedName, contentHash)
+		return false, nil
+	}
+	if _, werr := dst.Write(out.Bytes()); werr != nil {
+		return true, fmt.Errorf("write cached content: %w", werr)
+	}
+	return true, nil
+}
 
+func downloadFromDaemon(cfg common.Configuration, encryptedName, contentHash string, serverId int, dst io.Writer) error {
 	factory := transport.NewProtocolFactory(cfg)
-	comm, err := factory.Dial(daemons[serverId].Host)
+	comm, err := factory.Dial(cfg.Daemons[serverId].Host)
 	if err != nil {
 		return fmt.Errorf("failed to connect: %w", err)
 	}
 	defer comm.Close()
 
+	size, err := requestDownload(comm, cfg, encryptedName, contentHash)
+	if err != nil {
+		return err
+	}
+	// ⚡ Bolt: Stream content directly from network to decryptor to output.
+	// Cache capture is bounded by max_bytes and only armed when the size fits.
+	reader, cacheBuf := downloadReaderWithCache(cfg, comm, contentHash, size)
+	if err := decryptAndStreamPayload(cfg, reader, size, contentHash, serverId, dst); err != nil {
+		return err
+	}
+	if cacheBuf != nil && int64(cacheBuf.Len()) == size {
+		clientCacheStore(cfg, encryptedName, contentHash, cacheBuf.Bytes())
+	}
+	return nil
+}
+
+func requestDownload(comm transport.Communicator, cfg common.Configuration, encryptedName, contentHash string) (int64, error) {
 	// Write handshake: auth token (64) + timestamp (19) + mode byte 'G'.
 	// The GET mode is sent as the literal byte 'G', not ModeGet + '0'.
 	authToken := common.PadString(cfg.Global.AuthToken, common.AuthTokenLength)
@@ -589,7 +682,7 @@ func Download(cfg common.Configuration, encryptedName string, contentHash string
 	handshakeBuf[common.AuthTokenLength+common.TimestampLength] = 'G'
 
 	if _, err := comm.Write(handshakeBuf[:]); err != nil {
-		return fmt.Errorf("failed to send GET handshake: %w", err)
+		return 0, fmt.Errorf("failed to send GET handshake: %w", err)
 	}
 
 	// Send GET request: 64-byte padded name + 64-byte padded hash.
@@ -598,47 +691,40 @@ func Download(cfg common.Configuration, encryptedName string, contentHash string
 	copy(requestBuf[64:128], common.PadString(contentHash, 64))
 
 	if _, err := comm.Write(requestBuf[:]); err != nil {
-		return fmt.Errorf("failed to send GET request: %w", err)
+		return 0, fmt.Errorf("failed to send GET request: %w", err)
 	}
 
 	// Read response: 1-byte status + 64-byte size.
 	var respBuf [65]byte
 	if _, err := io.ReadFull(comm, respBuf[:]); err != nil {
-		return fmt.Errorf("failed to read GET response: %w", err)
+		return 0, fmt.Errorf("failed to read GET response: %w", err)
 	}
 
 	if respBuf[0] != '0' {
-		return fmt.Errorf("server returned error status %q: %w", respBuf[0], syscall.ENOENT)
+		return 0, fmt.Errorf("server returned error status %q: %w", respBuf[0], syscall.ENOENT)
 	}
 
 	sizeStr := common.TrimNullBytesString(respBuf[1:65])
 	size, err := common.SafeParseInt([]byte(sizeStr))
 	if err != nil {
-		return fmt.Errorf("failed to parse file size: %w", err)
+		return 0, fmt.Errorf("failed to parse file size: %w", err)
 	}
 
 	// 🛡️ Zero-Crash: Validate size against MaxFileSize to prevent unbounded
 	// allocation (Rule 4). An attacker could send a maliciously large size.
 	maxObject := common.ResolveObjectLimits(cfg.Storage.MaxObjectSize).MaxObject
 	if size < 0 || size > maxObject {
-		return fmt.Errorf("file size %d exceeds maximum %d: %w", size, maxObject, syscall.EFBIG)
+		return 0, fmt.Errorf("file size %d exceeds maximum %d: %w", size, maxObject, syscall.EFBIG)
 	}
+	return size, nil
+}
 
-	// ⚡ Bolt: Stream content directly from network to decryptor to output.
-	// Cache capture is bounded by max_bytes and only armed when the size fits.
-	reader := io.Reader(comm)
-	var cacheBuf *bytes.Buffer
+func downloadReaderWithCache(cfg common.Configuration, comm transport.Communicator, contentHash string, size int64) (io.Reader, *bytes.Buffer) {
 	if clientCacheEligible(cfg, contentHash) && size > 0 && size <= cfg.ClientCache.MaxBytes {
-		cacheBuf = &bytes.Buffer{}
-		reader = io.TeeReader(comm, cacheBuf)
+		cacheBuf := &bytes.Buffer{}
+		return io.TeeReader(comm, cacheBuf), cacheBuf
 	}
-	if err := decryptAndStreamPayload(cfg, reader, size, contentHash, serverId, dst); err != nil {
-		return err
-	}
-	if cacheBuf != nil && int64(cacheBuf.Len()) == size {
-		clientCacheStore(cfg, encryptedName, contentHash, cacheBuf.Bytes())
-	}
-	return nil
+	return comm, nil
 }
 
 func createContentCipher(cfg common.Configuration, contentHash string, serverId int) (*momocrypto.Cipher, error) {
