@@ -5,7 +5,7 @@ github_issue_title: "fix(security): validate blob hashes in LocalBlobStore"
 github_issue_state: CLOSED
 github_issue_assignee: alsotoes
 github_issue_labels: [bug, security, automation, severity:high]
-github_pr_id: 1671
+github_pr_id: 1669
 ---
 # Change: Strict Blob Hash Validation in LocalBlobStore
 
