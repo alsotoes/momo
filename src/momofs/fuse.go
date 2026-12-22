@@ -569,6 +569,7 @@ func (h *fuseFileHandle) Flush(ctx context.Context) (errno syscall.Errno) {
 
 // Release closes the open handle.
 func (h *fuseFileHandle) Release(ctx context.Context) (errno syscall.Errno) {
+	defer fuseRecover(&errno)
 	return h.Flush(ctx)
 }
 
