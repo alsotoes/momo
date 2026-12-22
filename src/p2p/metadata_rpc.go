@@ -519,6 +519,11 @@ func (m *MetadataRPCProvider) handleResolveMetadataResponse(rpc *RPC) {
 
 // handleReplicateMetadata processes an incoming ReplicateMetadata request.
 func (m *MetadataRPCProvider) handleReplicateMetadata(rpc *RPC) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in handleReplicateMetadata: %v (errno=%d)", r, syscall.EIO)
+		}
+	}()
 	args, err := DecodeReplicateMetadataArgs(rpc.Payload)
 	if err != nil {
 		log.Printf("MetadataRPC: failed to decode ReplicateMetadata from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
