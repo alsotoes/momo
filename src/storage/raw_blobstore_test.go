@@ -3,10 +3,13 @@ package storage
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 
 	"github.com/alsotoes/momo/src/common"
@@ -552,6 +555,38 @@ func TestRawBlobStore_ReclaimRestartPreservesExtents(t *testing.T) {
 	}
 	if _, free, _, capacity := store.SpaceUsage(); free != 10 || capacity != 20 {
 		t.Fatalf("after restart reuse free=%d capacity=%d", free, capacity)
+	}
+}
+
+func TestRawBlobStore_SetupErrorsAndMalformedAlloc(t *testing.T) {
+	tmp := t.TempDir()
+	blocker := filepath.Join(tmp, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareRawPaths(blocker, filepath.Join(tmp, "dev")); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("data dir failure: got %v, want EIO", err)
+	}
+	if err := prepareRawPaths(filepath.Join(tmp, "data"), filepath.Join(blocker, "dev")); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("device dir failure: got %v, want EIO", err)
+	}
+	cfg := common.ConfigurationStorage{Backend: "raw", RawDevicePath: filepath.Join(tmp, "dev")}
+	if _, err := NewRawBlobStore(cfg, &common.Daemon{Data: blocker}); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("NewRawBlobStore path failure: got %v, want EIO", err)
+	}
+
+	store, err := NewRawBlobStore(common.ConfigurationStorage{Backend: "raw", RawDevicePath: filepath.Join(tmp, "device")}, &common.Daemon{Data: filepath.Join(tmp, "store")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.allocDB.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bucketRawAlloc).Put([]byte("bad"), []byte{1, 2, 3})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadRawAllocState(store.allocDB); err != nil {
+		t.Fatalf("malformed alloc entry should be ignored: %v", err)
 	}
 }
 

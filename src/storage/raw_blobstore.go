@@ -49,22 +49,12 @@ type RawBlobStore struct {
 func NewRawBlobStore(cfg common.ConfigurationStorage, daemon *common.Daemon) (rbs *RawBlobStore, err error) {
 	defer common.RecoverErr("NewRawBlobStore", &err)
 
-	devicePath := cfg.RawDevicePath
-	if devicePath == "" {
-		devicePath = daemon.Drive
+	devicePath, err := resolveRawDevicePath(cfg, daemon)
+	if err != nil {
+		return nil, err
 	}
-	if devicePath == "" {
-		return nil, fmt.Errorf("raw device path is required (set raw_device_path or daemon.drive): %w", syscall.EINVAL)
-	}
-
-	if err := os.MkdirAll(daemon.Data, 0755); err != nil {
-		return nil, fmt.Errorf("raw: failed to create data dir: %w", syscall.EIO)
-	}
-
-	if dir := filepath.Dir(devicePath); dir != "." && dir != "/" {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return nil, fmt.Errorf("raw: failed to create device dir: %w", syscall.EIO)
-		}
+	if err := prepareRawPaths(daemon.Data, devicePath); err != nil {
+		return nil, err
 	}
 
 	device, err := os.OpenFile(devicePath, os.O_RDWR|os.O_CREATE, 0644)
@@ -72,40 +62,13 @@ func NewRawBlobStore(cfg common.ConfigurationStorage, daemon *common.Daemon) (rb
 		return nil, fmt.Errorf("raw: failed to open device %s: %w", devicePath, syscall.EIO)
 	}
 
-	allocPath := filepath.Join(daemon.Data, "raw_alloc.db")
-	allocDB, err := bbolt.Open(allocPath, 0600, nil)
+	allocDB, err := bbolt.Open(filepath.Join(daemon.Data, "raw_alloc.db"), 0600, nil)
 	if err != nil {
 		device.Close()
 		return nil, fmt.Errorf("raw: failed to open allocation DB: %w", syscall.EIO)
 	}
 
-	var nextOffset int64
-	var free []rawExtent
-	err = allocDB.Update(func(tx *bbolt.Tx) error {
-		b, berr := tx.CreateBucketIfNotExists(bucketRawAlloc)
-		if berr != nil {
-			return berr
-		}
-		if _, ferr := tx.CreateBucketIfNotExists(bucketRawFree); ferr != nil {
-			return ferr
-		}
-		c := b.Cursor()
-		for k, v := c.First(); k != nil; k, v = c.Next() {
-			if len(v) == 16 {
-				offset := int64(binary.BigEndian.Uint64(v[0:8]))
-				length := int64(binary.BigEndian.Uint64(v[8:16]))
-				if offset > 0 && length > 0 && offset <= math.MaxInt64-length {
-					end := offset + length
-					if end > nextOffset {
-						nextOffset = end
-					}
-				}
-			}
-		}
-		var ferr error
-		free, ferr = loadFreeExtentsTx(tx)
-		return ferr
-	})
+	nextOffset, free, err := loadRawAllocState(allocDB)
 	if err != nil {
 		allocDB.Close()
 		device.Close()
@@ -120,6 +83,62 @@ func NewRawBlobStore(cfg common.ConfigurationStorage, daemon *common.Daemon) (rb
 		tempDir:       daemon.Data,
 		free:          free,
 	}, nil
+}
+
+func resolveRawDevicePath(cfg common.ConfigurationStorage, daemon *common.Daemon) (string, error) {
+	devicePath := cfg.RawDevicePath
+	if devicePath == "" {
+		devicePath = daemon.Drive
+	}
+	if devicePath == "" {
+		return "", fmt.Errorf("raw device path is required (set raw_device_path or daemon.drive): %w", syscall.EINVAL)
+	}
+	return devicePath, nil
+}
+
+func prepareRawPaths(dataDir, devicePath string) error {
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		return fmt.Errorf("raw: failed to create data dir: %w", syscall.EIO)
+	}
+	if dir := filepath.Dir(devicePath); dir != "." && dir != "/" {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("raw: failed to create device dir: %w", syscall.EIO)
+		}
+	}
+	return nil
+}
+
+func loadRawAllocState(db *bbolt.DB) (nextOffset int64, free []rawExtent, err error) {
+	err = db.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(bucketRawAlloc)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.CreateBucketIfNotExists(bucketRawFree); err != nil {
+			return err
+		}
+		nextOffset = scanRawAllocCursor(b.Cursor())
+		free, err = loadFreeExtentsTx(tx)
+		return err
+	})
+	return nextOffset, free, err
+}
+
+func scanRawAllocCursor(c *bbolt.Cursor) int64 {
+	var nextOffset int64
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		if len(v) != 16 {
+			continue
+		}
+		offset := int64(binary.BigEndian.Uint64(v[0:8]))
+		length := int64(binary.BigEndian.Uint64(v[8:16]))
+		if offset > 0 && length > 0 && offset <= math.MaxInt64-length {
+			if end := offset + length; end > nextOffset {
+				nextOffset = end
+			}
+		}
+	}
+	return nextOffset
 }
 
 func loadFreeExtentsTx(tx *bbolt.Tx) ([]rawExtent, error) {
