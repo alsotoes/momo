@@ -290,7 +290,7 @@ func (c *Cipher) decryptStreamV4(ciphertext io.Reader, dst io.Writer) (err error
 		}
 
 		if sealedLen > uint32(MaxChunkSize) {
-			return wrapStreamErr(ErrStreamFormat, errInvalidChunkSize, sealedLen)
+			return invalidStreamChunkSize(sealedLen)
 		}
 		if sealedLen == 0 {
 			return wrapStreamErr(ErrStreamFormat, "invalid zero-length chunk")
