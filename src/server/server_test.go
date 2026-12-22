@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alsotoes/momo/src/client"
 	"github.com/alsotoes/momo/src/common"
 	"github.com/alsotoes/momo/src/storage"
 	"github.com/alsotoes/momo/src/transport"
@@ -19,7 +20,7 @@ import (
 )
 
 // mockConnect is a mock implementation of Connect for testing.
-func mockConnect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, remotePath string, serverId int, timestamp int64, requestedMode int, replicationFactor int) (err error) {
+func mockConnect(wg *sync.WaitGroup, cfg common.Configuration, filePath string, opts client.ConnectOptions) (err error) {
 	defer wg.Done()
 	// In a real test, you might add more logic here to simulate the client's behavior
 	return nil
@@ -101,19 +102,23 @@ func handleConnection(t *testing.T, connection net.Conn, cfg common.Configuratio
 		if serverId == 1 {
 			wg.Add(1)
 			mockGetFile(comm, store, metadata.Name, metadata.Hash, metadata.Size)
-			connectToPeer(&wg, cfg, daemons[1].Data+"/"+metadata.Name, "", 2, timestamp, 0, cfg.Global.ReplicationFactor)
+			_ = connectToPeer(&wg, cfg, daemons[1].Data+"/"+metadata.Name, client.ConnectOptions{ServerID: 2, Timestamp: timestamp, ReplicationFactor: cfg.Global.ReplicationFactor})
 			wg.Wait()
 		} else {
 			wg.Add(1)
 			mockGetFile(comm, store, metadata.Name, metadata.Hash, metadata.Size)
-			connectToPeer(&wg, cfg, daemons[0].Data+"/"+metadata.Name, "", 1, timestamp, 0, cfg.Global.ReplicationFactor)
+			_ = connectToPeer(&wg, cfg, daemons[0].Data+"/"+metadata.Name, client.ConnectOptions{ServerID: 1, Timestamp: timestamp, ReplicationFactor: cfg.Global.ReplicationFactor})
 			wg.Wait()
 		}
 	case common.ReplicationSplay:
 		wg.Add(2)
 		mockGetFile(comm, store, metadata.Name, metadata.Hash, metadata.Size)
-		go connectToPeer(&wg, cfg, daemons[0].Data+"/"+metadata.Name, "", 1, timestamp, 0, cfg.Global.ReplicationFactor)
-		go connectToPeer(&wg, cfg, daemons[0].Data+"/"+metadata.Name, "", 2, timestamp, 0, cfg.Global.ReplicationFactor)
+		go func() {
+			_ = connectToPeer(&wg, cfg, daemons[0].Data+"/"+metadata.Name, client.ConnectOptions{ServerID: 1, Timestamp: timestamp, ReplicationFactor: cfg.Global.ReplicationFactor})
+		}()
+		go func() {
+			_ = connectToPeer(&wg, cfg, daemons[0].Data+"/"+metadata.Name, client.ConnectOptions{ServerID: 2, Timestamp: timestamp, ReplicationFactor: cfg.Global.ReplicationFactor})
+		}()
 		wg.Wait()
 	}
 	success = true

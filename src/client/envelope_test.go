@@ -117,7 +117,7 @@ func TestConnect_EnvelopeStreamsToSpool(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	err = Connect(&wg, cfg, file.Name(), "", 0, time.Now().UnixNano(), 0, 3)
+	err = Connect(&wg, cfg, file.Name(), ConnectOptions{RemotePath: "", ServerID: 0, Timestamp: time.Now().UnixNano(), RequestedMode: 0, ReplicationFactor: 3})
 	wg.Wait()
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
