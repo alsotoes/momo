@@ -519,85 +519,126 @@ func (m *MetadataRPCProvider) handleResolveMetadataResponse(rpc *RPC) {
 
 // handleReplicateMetadata processes an incoming ReplicateMetadata request.
 func (m *MetadataRPCProvider) handleReplicateMetadata(rpc *RPC) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Panic recovered in handleReplicateMetadata: %v (errno=%d)", r, syscall.EIO)
+		}
+	}()
 	args, err := DecodeReplicateMetadataArgs(rpc.Payload)
 	if err != nil {
 		log.Printf("MetadataRPC: failed to decode ReplicateMetadata from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
 		return
 	}
 
-	// Decode the ObjectMeta from the args.Meta map
-	// For now, we'll use the simpler approach of writing the metadata directly
-	// The args.Meta should contain the fields from PutMetadataArgs
-	var name, hash, shardKey, remotePath string
-	var size int64
-	var vectorClock []uint64
-	var metadataReplicas []int32
-
-	if args.Meta != nil {
-		if v, ok := args.Meta["Name"].(string); ok {
-			name = v
-		}
-		if v, ok := args.Meta["Hash"].(string); ok {
-			hash = v
-		}
-		if v, ok := args.Meta["Size"].(float64); ok {
-			size = int64(v)
-		}
-		if v, ok := args.Meta["RemotePath"].(string); ok {
-			remotePath = v
-		}
-		if v, ok := args.Meta["ShardKey"].(string); ok {
-			shardKey = v
-		}
-		if v, ok := args.Meta["VectorClock"].([]interface{}); ok {
-			vectorClock = make([]uint64, len(v))
-			for i, val := range v {
-				if f, ok := val.(float64); ok {
-					vectorClock[i] = uint64(f)
-				}
-			}
-		}
-		if v, ok := args.Meta["MetadataReplicas"].([]interface{}); ok {
-			metadataReplicas = make([]int32, len(v))
-			for i, val := range v {
-				if f, ok := val.(float64); ok {
-					metadataReplicas[i] = int32(f)
-				}
-			}
-		}
-	}
-
-	if name == "" || hash == "" {
+	fields := decodeReplicaMetadata(args.Meta)
+	if fields.name == "" || fields.hash == "" {
 		// Fail closed: a replica must never store a nameless record, which would
 		// be unreachable and invisible to listing.
-		reply := &ReplicateMetadataReply{RequestID: args.RequestID, Success: false, Error: "replica metadata missing name or hash"}
-		payload, _ := EncodeReplicateMetadataReply(reply)
-		_ = m.transport.Send(rpc.From, &RPC{Type: MsgReplicateMetadataResponse, Payload: payload})
+		m.replyReplicaMetadata(rpc, args.RequestID, false, "replica metadata missing name or hash")
 		log.Printf("MetadataRPC: rejected metadata replica from peer %d: missing name or hash (errno=%d)", rpc.From, syscall.EBADMSG)
 		return
 	}
 
 	err = m.store.PutWithMetadata(
-		name,
-		hash,
-		size,
-		remotePath,
+		fields.name,
+		fields.hash,
+		fields.size,
+		fields.remotePath,
 		nil,
 		storage.MetadataFields{
-			VectorClock:      vectorClock,
-			ShardKey:         shardKey,
-			MetadataReplicas: metadataReplicas,
+			VectorClock:      fields.vectorClock,
+			ShardKey:         fields.shardKey,
+			MetadataReplicas: fields.metadataReplicas,
 		},
 	)
-	reply := &ReplicateMetadataReply{RequestID: args.RequestID, Success: err == nil}
 	if err != nil {
-		reply.Error = err.Error()
+		m.replyReplicaMetadata(rpc, args.RequestID, false, err.Error())
+		return
 	}
+	m.replyReplicaMetadata(rpc, args.RequestID, true, "")
+}
+
+func (m *MetadataRPCProvider) replyReplicaMetadata(rpc *RPC, requestID uint64, success bool, errMsg string) {
+	reply := &ReplicateMetadataReply{RequestID: requestID, Success: success, Error: errMsg}
 	payload, _ := EncodeReplicateMetadataReply(reply)
-	m.transport.Send(rpc.From, &RPC{
-		Type:    MsgReplicateMetadataResponse,
-		Payload: payload,
-	})
+	_ = m.transport.Send(rpc.From, &RPC{Type: MsgReplicateMetadataResponse, Payload: payload})
+}
+
+type replicaMetadataFields struct {
+	name             string
+	hash             string
+	size             int64
+	remotePath       string
+	shardKey         string
+	vectorClock      []uint64
+	metadataReplicas []int32
+}
+
+func decodeReplicaMetadata(meta map[string]interface{}) replicaMetadataFields {
+	if meta == nil {
+		return replicaMetadataFields{}
+	}
+	return replicaMetadataFields{
+		name:             metaStringField(meta, "Name"),
+		hash:             metaStringField(meta, "Hash"),
+		size:             int64(metaFloatField(meta, "Size")),
+		remotePath:       metaStringField(meta, "RemotePath"),
+		shardKey:         metaStringField(meta, "ShardKey"),
+		vectorClock:      metaUint64Slice(meta, "VectorClock"),
+		metadataReplicas: metaInt32Slice(meta, "MetadataReplicas"),
+	}
+}
+
+func metaStringField(meta map[string]interface{}, key string) string {
+	v, ok := meta[key].(string)
+	if !ok {
+		return ""
+	}
+	return v
+}
+
+func metaFloatField(meta map[string]interface{}, key string) float64 {
+	v, ok := meta[key].(float64)
+	if !ok {
+		return 0
+	}
+	return v
+}
+
+func metaRawSliceField(meta map[string]interface{}, key string) []interface{} {
+	v, ok := meta[key].([]interface{})
+	if !ok {
+		return nil
+	}
+	return v
+}
+
+func metaUint64Slice(meta map[string]interface{}, key string) []uint64 {
+	raw := metaRawSliceField(meta, key)
+	if raw == nil {
+		return nil
+	}
+	out := make([]uint64, len(raw))
+	for i, val := range raw {
+		if f, ok := val.(float64); ok {
+			out[i] = uint64(f)
+		}
+	}
+	return out
+}
+
+func metaInt32Slice(meta map[string]interface{}, key string) []int32 {
+	raw := metaRawSliceField(meta, key)
+	if raw == nil {
+		return nil
+	}
+	out := make([]int32, len(raw))
+	for i, val := range raw {
+		if f, ok := val.(float64); ok {
+			out[i] = int32(f)
+		}
+	}
+	return out
 }
 
 // handleReplicateMetadataResponse processes a response to our ReplicateMetadata request.
