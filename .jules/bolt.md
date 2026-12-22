@@ -279,3 +279,7 @@
 ## 2026-12-21 - Pool LocalBlobStore 64 KiB write buffer
 **Learning:** `LocalBlobStore.PutBlob` allocated a fresh `bufio.NewWriterSize(tmpFile, 64*1024)` on every call, so small objects paid 64 KiB of garbage per Put even when the payload was a few KiB. BenchmarkLocalWriteSmall (4 KiB, fsync off): ~35.3 µs/op, 66.9 KiB/op, 20 allocs → ~27.0 µs/op, 1.29 KiB/op, 17 allocs.
 **Action:** Pool fixed-size write buffers with sync.Pool and Reset them to `io.Discard` before returning; always release on copy/flush error paths. Keep `syncEnabled` fsync semantics untouched.
+
+## 2026-12-21 - Single bbolt View for CASStore.Get
+**Learning:** `CASStore.Get` still paid three bbolt read transactions per read: namespace lookup, `quarantined()` inside `openVerifiedBlob`, and the post-open metadata/path/modtime View. Combining all metadata + quarantine flag in one View while keeping the blob open outside the transaction (for slow backends) cut BenchmarkCASStoreGet from ~13.2 µs / 2365 B / 41 allocs to ~11.5 µs / 1745 B / 35 allocs.
+**Action:** For read paths, collect every bbolt lookup needed before/after blob open into one View and pass derived flags (e.g. quarantine) down to avoid helper Views; never hold the View across backend I/O.

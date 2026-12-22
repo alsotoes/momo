@@ -842,21 +842,18 @@ func (s *CASStore) Get(name string) (rc io.ReadCloser, meta common.FileMetadata,
 	// 🛡️ Zero-Crash: Recover from any unexpected panics during metadata parsing.
 	defer common.RecoverErr("CASStore.Get", &err)
 
+	// ⚡ Bolt: resolve namespace + object metadata/path/modtime + quarantine
+	// flag in one View (the blob open still happens outside any transaction so
+	// slow backends never hold the bbolt read lock).
 	var hash string
-	err = func() error {
+	var flagged bool
+	func() {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		return s.db.View(func(tx *bbolt.Tx) error {
-			// Check tombstone first — deleted names should appear as not found.
-			if tx.Bucket(bucketTombstones).Get([]byte(name)) != nil {
-				return syscall.ENOENT
-			}
-			h := tx.Bucket(bucketNamespace).Get([]byte(name))
-			if h == nil {
-				return syscall.ENOENT
-			}
-			hash = string(h)
-			return nil
+		err = s.db.View(func(tx *bbolt.Tx) error {
+			var rerr error
+			hash, meta, flagged, rerr = readLiveMetaTx(tx, name, []byte(name))
+			return rerr
 		})
 	}()
 	if err != nil {
@@ -866,11 +863,6 @@ func (s *CASStore) Get(name string) (rc io.ReadCloser, meta common.FileMetadata,
 	// Striped payloads (#1463) reassemble bounded stripe readers on read.
 	if s.stripeSize > 0 {
 		if r, ok := s.openStripedBlob(hash); ok {
-			meta, merr := s.GetMeta(name)
-			if merr != nil {
-				_ = r.Close()
-				return nil, common.FileMetadata{}, merr
-			}
 			s.RecordAccess(hash)
 			return r, meta, nil
 		}
@@ -887,71 +879,52 @@ func (s *CASStore) Get(name string) (rc io.ReadCloser, meta common.FileMetadata,
 			return nil
 		})
 		if inlineData != nil {
-			meta, merr := s.GetMeta(name)
-			if merr != nil {
-				return nil, common.FileMetadata{}, merr
-			}
 			s.RecordAccess(hash)
 			return io.NopCloser(bytes.NewReader(inlineData)), meta, nil
 		}
 	}
 	// Blob open (possibly a survivor-set degraded fetch, R2) happens with NO
 	// lock held so a slow network repair does not block concurrent writers.
-	f, blobErr := s.openVerifiedBlob(hash)
+	f, blobErr := s.openVerifiedBlobWithFlag(hash, flagged)
 	if blobErr != nil {
 		return nil, common.FileMetadata{}, blobErr
 	}
 	s.RecordAccess(hash)
+	return f, meta, nil
+}
 
-	// 🛡️ Zero-Crash: Ensure file is closed if subsequent metadata lookups fail.
-	defer func() {
-		if err != nil {
-			f.Close()
-		}
-	}()
-
-	// Read metadata from DB in a single View (size, remotePath, modTime) to
-	// minimize bbolt read-lock acquisition (perf: was 3 separate Views).
-	// The blob open above intentionally stays outside any transaction so a
-	// slow S3 download does not hold the bbolt read lock and block writers.
-	var size int64
-	var remotePath string
-	var modTime int64
-	err = func() error {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
-		return s.db.View(func(tx *bbolt.Tx) error {
-			val := tx.Bucket(bucketObjects).Get([]byte(hash))
-			if val == nil {
-				return fmt.Errorf("metadata missing for hash %s: %w", hash, syscall.ENOENT)
-			}
-
-			decoded, err := decodeObjectMeta(val)
-			if err != nil {
-				return err
-			}
-			meta := decoded
-			size = meta.Size
-
-			if size < 0 {
-				return fmt.Errorf("invalid size %d for hash %s: %w", size, hash, syscall.EBADMSG)
-			}
-
-			if p := tx.Bucket(bucketPaths).Get([]byte(name)); p != nil {
-				remotePath = string(p)
-			}
-
-			if mt := tx.Bucket(bucketModTimes).Get([]byte(name)); len(mt) >= 8 {
-				modTime = int64(binary.BigEndian.Uint64(mt[:8]))
-			}
-			return nil
-		})
-	}()
-	if err != nil {
-		return nil, common.FileMetadata{}, err
+// readLiveMetaTx reads a live name's hash and metadata in one bbolt View.
+func readLiveMetaTx(tx *bbolt.Tx, name string, nameBytes []byte) (string, common.FileMetadata, bool, error) {
+	if tx.Bucket(bucketTombstones).Get(nameBytes) != nil {
+		return "", common.FileMetadata{}, false, syscall.ENOENT
 	}
-
-	return f, common.FileMetadata{Name: name, Hash: hash, Size: size, RemotePath: remotePath, ModTime: modTime}, nil
+	h := tx.Bucket(bucketNamespace).Get(nameBytes)
+	if h == nil {
+		return "", common.FileMetadata{}, false, syscall.ENOENT
+	}
+	hash := string(h)
+	val := tx.Bucket(bucketObjects).Get(h)
+	if val == nil {
+		return "", common.FileMetadata{}, false, fmt.Errorf("metadata missing for hash %s: %w", hash, syscall.ENOENT)
+	}
+	decoded, derr := decodeObjectMeta(val)
+	if derr != nil {
+		return "", common.FileMetadata{}, false, derr
+	}
+	size := decoded.Size
+	if size < 0 {
+		return "", common.FileMetadata{}, false, fmt.Errorf("invalid size %d for hash %s: %w", size, hash, syscall.EBADMSG)
+	}
+	var remotePath string
+	if p := tx.Bucket(bucketPaths).Get(nameBytes); p != nil {
+		remotePath = string(p)
+	}
+	var modTime int64
+	if mt := tx.Bucket(bucketModTimes).Get(nameBytes); len(mt) >= 8 {
+		modTime = int64(binary.BigEndian.Uint64(mt[:8]))
+	}
+	flagged := tx.Bucket(bucketQuarantine).Get(h) != nil
+	return hash, common.FileMetadata{Name: name, Hash: hash, Size: size, RemotePath: remotePath, ModTime: modTime}, flagged, nil
 }
 
 // GetMeta returns only the metadata for name without opening the content
@@ -983,45 +956,19 @@ func (s *CASStore) getMetaLocal(name string) (meta common.FileMetadata, err erro
 
 // readMetaLocalTx reads one record from the local database. One bbolt View
 // covers name lookup, object metadata, path, and modtime (hot HEAD/query path).
+// readMetaLocalTx reads one record from the local database. One bbolt View
+// covers name lookup, object metadata, path, and modtime (hot HEAD/query path).
 func (s *CASStore) readMetaLocalTx(name string) (common.FileMetadata, error) {
-	var hash string
-	var size int64
-	var remotePath string
-	var modTime int64
-	nameBytes := []byte(name)
+	var meta common.FileMetadata
 	err := s.db.View(func(tx *bbolt.Tx) error {
-		if tx.Bucket(bucketTombstones).Get(nameBytes) != nil {
-			return syscall.ENOENT
-		}
-		h := tx.Bucket(bucketNamespace).Get(nameBytes)
-		if h == nil {
-			return syscall.ENOENT
-		}
-		hash = string(h)
-		val := tx.Bucket(bucketObjects).Get(h)
-		if val == nil {
-			return fmt.Errorf("metadata missing for hash %s: %w", hash, syscall.ENOENT)
-		}
-		decoded, derr := decodeObjectMeta(val)
-		if derr != nil {
-			return derr
-		}
-		size = decoded.Size
-		if size < 0 {
-			return fmt.Errorf("invalid size %d for hash %s: %w", size, hash, syscall.EBADMSG)
-		}
-		if p := tx.Bucket(bucketPaths).Get(nameBytes); p != nil {
-			remotePath = string(p)
-		}
-		if mt := tx.Bucket(bucketModTimes).Get(nameBytes); len(mt) >= 8 {
-			modTime = int64(binary.BigEndian.Uint64(mt[:8]))
-		}
-		return nil
+		var rerr error
+		_, meta, _, rerr = readLiveMetaTx(tx, name, []byte(name))
+		return rerr
 	})
 	if err != nil {
 		return common.FileMetadata{}, err
 	}
-	return common.FileMetadata{Name: name, Hash: hash, Size: size, RemotePath: remotePath, ModTime: modTime}, nil
+	return meta, nil
 }
 
 // DistributedMeta is the metadata a replica holds for one name, including the
