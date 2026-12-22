@@ -1380,55 +1380,46 @@ func (s *CASStore) List() (list []common.FileMetadata, err error) {
 
 		c := ns.Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
-			name := string(k)
-			hash := string(v)
-
-			// Skip tombstoned entries.
 			if ts != nil && ts.Get(k) != nil {
 				continue
 			}
-
-			var size int64 = 0
-			var remotePath string = ""
-			var modTime int64 = 0
-
-			if obj != nil {
-				sizeBytes := obj.Get(v)
-				if len(sizeBytes) > 0 {
-					decoded, err := decodeObjectMeta(sizeBytes)
-					if err != nil {
-						return fmt.Errorf("failed to decode metadata for %s: %w", name, err)
-					}
-					size = decoded.Size
-				}
+			entry, err := listEntryFromTx(k, v, obj, paths, mtimes)
+			if err != nil {
+				return err
 			}
-
-			if paths != nil {
-				pBytes := paths.Get(k)
-				if pBytes != nil {
-					remotePath = string(pBytes)
-				}
-			}
-
-			if mtimes != nil {
-				mtBytes := mtimes.Get(k)
-				if len(mtBytes) >= 8 {
-					modTime = int64(binary.BigEndian.Uint64(mtBytes[:8]))
-				}
-			}
-
-			list = append(list, common.FileMetadata{
-				Name:       name,
-				Hash:       hash,
-				Size:       size,
-				RemotePath: remotePath,
-				ModTime:    modTime,
-			})
+			list = append(list, entry)
 		}
 		return nil
 	})
 
 	return list, err
+}
+
+func listEntryFromTx(k, v []byte, obj, paths, mtimes *bbolt.Bucket) (common.FileMetadata, error) {
+	name := string(k)
+	hash := string(v)
+	entry := common.FileMetadata{Name: name, Hash: hash}
+	if obj != nil {
+		sizeBytes := obj.Get(v)
+		if len(sizeBytes) > 0 {
+			decoded, err := decodeObjectMeta(sizeBytes)
+			if err != nil {
+				return common.FileMetadata{}, fmt.Errorf("failed to decode metadata for %s: %w", name, err)
+			}
+			entry.Size = decoded.Size
+		}
+	}
+	if paths != nil {
+		if pBytes := paths.Get(k); pBytes != nil {
+			entry.RemotePath = string(pBytes)
+		}
+	}
+	if mtimes != nil {
+		if mtBytes := mtimes.Get(k); len(mtBytes) >= 8 {
+			entry.ModTime = int64(binary.BigEndian.Uint64(mtBytes[:8]))
+		}
+	}
+	return entry, nil
 }
 
 // GetBlobPath resolves the on-disk path of the blob for the given name.

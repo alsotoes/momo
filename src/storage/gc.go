@@ -225,89 +225,113 @@ func (s *CASStore) ApplyTombstone(name string, deletedAt int64) (err error) {
 	var orphanedHash string
 	err = s.db.Update(func(tx *bbolt.Tx) error {
 		ts := tx.Bucket(bucketTombstones)
-		existing := ts.Get([]byte(name))
-		if existing != nil {
-			if len(existing) >= 8 {
-				existingTs := int64(binary.BigEndian.Uint64(existing[:8]))
-				if existingTs >= deletedAt {
-					return nil
-				}
-			}
+		if tombstoneExistsNewer(ts, name, deletedAt) {
+			return nil
 		}
-
-		var buf [8]byte
-		binary.BigEndian.PutUint64(buf[:], uint64(deletedAt))
-		if err := ts.Put([]byte(name), buf[:]); err != nil {
+		if err := writeTombstoneTimestamp(ts, name, deletedAt); err != nil {
 			return err
 		}
-
-		ns := tx.Bucket(bucketNamespace)
-		paths := tx.Bucket(bucketPaths)
-		obj := tx.Bucket(bucketObjects)
-
-		h := ns.Get([]byte(name))
-		if h != nil {
-			hash := string(h)
-			if val := obj.Get([]byte(hash)); val != nil {
-				decoded, err := decodeObjectMeta(val)
-				if err != nil {
-					return fmt.Errorf("failed to decode metadata for hash %s: %w", hash, err)
-				}
-				meta := decoded
-				meta.RefCount--
-				if meta.RefCount <= 0 {
-					meta.RefCount = 0
-					meta.DeletedAt = deletedAt
-					// 🛡️ CVE-006: Mirror Delete's immediate-deletion intent. When
-					// refcount reaches 0 the blob is orphaned; record it so we can
-					// delete its content right after the transaction commits.
-					orphanedHash = hash
-				}
-				if err := obj.Put([]byte(hash), meta.encode()); err != nil {
-					return fmt.Errorf("metadata update error: %w", syscall.EIO)
-				}
-			}
+		var err error
+		orphanedHash, err = orphanOldObjectTx(tx, name, deletedAt)
+		if err != nil {
+			return err
 		}
-		if err := ns.Delete([]byte(name)); err != nil {
-			return fmt.Errorf("namespace delete error: %w", err)
-		}
-		if err := paths.Delete([]byte(name)); err != nil {
-			return fmt.Errorf("paths delete error: %w", err)
-		}
-		if err := tx.Bucket(bucketModTimes).Delete([]byte(name)); err != nil {
-			return fmt.Errorf("modtime delete error: %w", err)
-		}
-		return nil
+		return deleteNamespaceKeys(tx, name)
 	})
 	if err != nil {
 		return err
 	}
 
-	// 🛡️ CVE-006: Immediately delete blob content when refcount reaches 0, same
-	// as CASStore.Delete. Performed outside the bbolt transaction to avoid
-	// blocking all db operations during potential network I/O (S3 backends).
 	if orphanedHash != "" {
-		var pinned bool
-		if perr := s.db.View(func(tx *bbolt.Tx) error {
-			pinned = isPinnedTx(tx, orphanedHash, time.Now().UnixNano())
-			return nil
-		}); perr != nil || pinned {
-			if pinned {
-				log.Printf("AUDIT: GC pin retained orphaned blob %s", orphanedHash)
-			}
-			return nil
-		}
-		s.RecordHeatEviction(orphanedHash)
-		s.ClearAccessHeat(orphanedHash)
-		if delErr := s.blobs.DeleteBlob(orphanedHash); delErr != nil {
-			log.Printf("AUDIT: Failed to delete orphaned blob %s: %v", orphanedHash, delErr)
-		} else if metaErr := s.db.Update(func(tx *bbolt.Tx) error {
-			return tx.Bucket(bucketObjects).Delete([]byte(orphanedHash))
-		}); metaErr != nil {
-			log.Printf("AUDIT: Failed to remove metadata for orphaned blob %s: %v", orphanedHash, metaErr)
-		}
+		s.purgeOrphanedBlob(orphanedHash)
 	}
 	return nil
+}
+
+func tombstoneExistsNewer(ts *bbolt.Bucket, name string, deletedAt int64) bool {
+	existing := ts.Get([]byte(name))
+	if len(existing) < 8 {
+		return false
+	}
+	existingTs := int64(binary.BigEndian.Uint64(existing[:8]))
+	return existingTs >= deletedAt
+}
+
+func writeTombstoneTimestamp(ts *bbolt.Bucket, name string, deletedAt int64) error {
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], uint64(deletedAt))
+	return ts.Put([]byte(name), buf[:])
+}
+
+func orphanOldObjectTx(tx *bbolt.Tx, name string, deletedAt int64) (string, error) {
+	ns := tx.Bucket(bucketNamespace)
+	h := ns.Get([]byte(name))
+	if h == nil {
+		return "", nil
+	}
+	hash := string(h)
+	obj := tx.Bucket(bucketObjects)
+	val := obj.Get([]byte(hash))
+	if val == nil {
+		return "", nil
+	}
+	decoded, err := decodeObjectMeta(val)
+	if err != nil {
+		return "", fmt.Errorf("failed to decode metadata for hash %s: %w", hash, err)
+	}
+	meta := decoded
+	meta.RefCount--
+	orphanedHash := ""
+	if meta.RefCount <= 0 {
+		meta.RefCount = 0
+		meta.DeletedAt = deletedAt
+		// 🛡️ CVE-006: Mirror Delete's immediate-deletion intent. When
+		// refcount reaches 0 the blob is orphaned; record it so we can
+		// delete its content right after the transaction commits.
+		orphanedHash = hash
+	}
+	if err := obj.Put([]byte(hash), meta.encode()); err != nil {
+		return "", fmt.Errorf("metadata update error: %w", syscall.EIO)
+	}
+	return orphanedHash, nil
+}
+
+func deleteNamespaceKeys(tx *bbolt.Tx, name string) error {
+	if err := tx.Bucket(bucketNamespace).Delete([]byte(name)); err != nil {
+		return fmt.Errorf("namespace delete error: %w", err)
+	}
+	if err := tx.Bucket(bucketPaths).Delete([]byte(name)); err != nil {
+		return fmt.Errorf("paths delete error: %w", err)
+	}
+	if err := tx.Bucket(bucketModTimes).Delete([]byte(name)); err != nil {
+		return fmt.Errorf("modtime delete error: %w", err)
+	}
+	return nil
+}
+
+// 🛡️ CVE-006: Immediately delete blob content when refcount reaches 0, same
+// as CASStore.Delete. Performed outside the bbolt transaction to avoid
+// blocking all db operations during potential network I/O (S3 backends).
+func (s *CASStore) purgeOrphanedBlob(orphanedHash string) {
+	var pinned bool
+	if perr := s.db.View(func(tx *bbolt.Tx) error {
+		pinned = isPinnedTx(tx, orphanedHash, time.Now().UnixNano())
+		return nil
+	}); perr != nil || pinned {
+		if pinned {
+			log.Printf("AUDIT: GC pin retained orphaned blob %s", orphanedHash)
+		}
+		return
+	}
+	s.RecordHeatEviction(orphanedHash)
+	s.ClearAccessHeat(orphanedHash)
+	if delErr := s.blobs.DeleteBlob(orphanedHash); delErr != nil {
+		log.Printf("AUDIT: Failed to delete orphaned blob %s: %v", orphanedHash, delErr)
+	} else if metaErr := s.db.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bucketObjects).Delete([]byte(orphanedHash))
+	}); metaErr != nil {
+		log.Printf("AUDIT: Failed to remove metadata for orphaned blob %s: %v", orphanedHash, metaErr)
+	}
 }
 
 // max64 returns the larger of two int64 values. Avoids importing math or

@@ -94,7 +94,7 @@ func (e *EncryptedBlobStore) PutBlob(hash string, content io.Reader) (err error)
 			}
 		}()
 
-		if err := e.cipher.EncryptStream(ctxReader{ctx: ctx, r: content}, pw); err != nil {
+		if err := e.cipher.EncryptStream(newCtxReader(ctx, content), pw); err != nil {
 			pw.CloseWithError(fmt.Errorf("encryption failed: %w", err))
 			return
 		}
@@ -172,16 +172,21 @@ func (e *EncryptedBlobStore) Close() error {
 // goroutine from hanging indefinitely if the underlying content reader blocks
 // (e.g. waiting for network data) after the pipe has been closed.
 type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
+	r    io.Reader
+	done <-chan struct{}
+	err  func() error
+}
+
+func newCtxReader(ctx context.Context, r io.Reader) *ctxReader {
+	return &ctxReader{r: r, done: ctx.Done(), err: ctx.Err}
 }
 
 // Read reads from the wrapped reader, aborting with ctx.Err when the
 // context is cancelled first.
-func (c ctxReader) Read(p []byte) (int, error) {
+func (c *ctxReader) Read(p []byte) (int, error) {
 	select {
-	case <-c.ctx.Done():
-		return 0, c.ctx.Err()
+	case <-c.done:
+		return 0, c.err()
 	default:
 	}
 	n, err := c.r.Read(p)
