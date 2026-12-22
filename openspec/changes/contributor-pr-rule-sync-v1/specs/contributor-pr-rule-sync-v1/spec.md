@@ -56,3 +56,8 @@ ADR / blog scope, and fork review rules.
 
 The change SHALL document why no reviewer script change applies for skipped fork
 reviews; maintainers enforce issue, labels, body, tests and docs manually.
+
+#### Scenario: Fork PR review path
+**Given** a fork PR where the secret-backed Gemini reviewer is skipped
+**When** maintainers apply the fork merge gate
+**Then** they verify issue link, labels/assignee, PR body sections, tests and docs manually before merge
