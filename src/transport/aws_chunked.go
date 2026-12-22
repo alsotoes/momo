@@ -333,28 +333,38 @@ func (r *awsChunkedReader) readHeaderLine() (string, error) {
 		buf = append(buf, frag...)
 		if err == bufio.ErrBufferFull {
 			if len(buf) > maxAWSChunkHeaderLine {
-				return "", fmt.Errorf("aws-chunked header line exceeds %d bytes: %w", maxAWSChunkHeaderLine, syscall.EBADMSG)
+				return "", awsHeaderLineTooLong()
 			}
 			continue
 		}
-		if err != nil && errors.Is(err, io.EOF) && len(frag) == 0 {
-			return "", fmt.Errorf("unexpected EOF in aws-chunked header: %w", syscall.EBADMSG)
-		}
 		if err != nil {
-			if errors.Is(err, io.EOF) && len(frag) > 0 {
-				return "", fmt.Errorf("truncated aws-chunked header line: %w", syscall.EBADMSG)
+			if errors.Is(err, io.EOF) {
+				return "", awsHeaderEOFError(len(frag))
 			}
 			return "", err
 		}
 		if len(buf) > maxAWSChunkHeaderLine {
-			return "", fmt.Errorf("aws-chunked header line exceeds %d bytes: %w", maxAWSChunkHeaderLine, syscall.EBADMSG)
+			return "", awsHeaderLineTooLong()
 		}
-		buf = buf[:len(buf)-1] // strip '\n'
-		if len(buf) > 0 && buf[len(buf)-1] == '\r' {
-			buf = buf[:len(buf)-1]
+		if n := len(buf); n > 0 && buf[n-1] == '\n' {
+			buf = buf[:n-1]
+		}
+		if n := len(buf); n > 0 && buf[n-1] == '\r' {
+			buf = buf[:n-1]
 		}
 		return string(buf), nil
 	}
+}
+
+func awsHeaderLineTooLong() error {
+	return fmt.Errorf("aws-chunked header line exceeds %d bytes: %w", maxAWSChunkHeaderLine, syscall.EBADMSG)
+}
+
+func awsHeaderEOFError(fragLen int) error {
+	if fragLen == 0 {
+		return fmt.Errorf("unexpected EOF in aws-chunked header: %w", syscall.EBADMSG)
+	}
+	return fmt.Errorf("truncated aws-chunked header line: %w", syscall.EBADMSG)
 }
 
 // parseAWSChunkHeader parses "hex-size[;chunk-signature=<sig>][;ext=v]".

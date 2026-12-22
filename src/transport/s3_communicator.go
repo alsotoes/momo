@@ -330,6 +330,12 @@ func (m *S3Communicator) SetOPRFService(s OPRFService) {
 // from pinning the connection.
 const s3OPRFEvalTimeout = 10 * time.Second
 
+const (
+	s3HeaderAmzContentSha256 = "X-Amz-Content-Sha256"
+	s3QueryListType          = "list-type"
+	s3XML200Prefix           = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "
+)
+
 // SendOPRFEval implements the Communicator interface for the S3 gateway over a
 // dedicated HTTP endpoint. It sends the 32-byte blinded dedup tag and reads the
 // evaluation records back in the same wire layout the native protocols use, so
@@ -745,7 +751,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// streaming PUTs from the (already verified) request signature. The
 		// seed signature is the request signature; chunk signatures chain from
 		// it with the same derived signing key/date/scope.
-		if req.Method == "PUT" && isStreamingLiteral(req.Header.Get("X-Amz-Content-Sha256")) {
+		if req.Method == "PUT" && isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) {
 			if comps, err := parseSigV4AuthHeader(authHeader); err == nil {
 				amzDate := req.Header.Get("X-Amz-Date")
 				if amzDate == "" {
@@ -865,7 +871,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		if _, hasUploads := q["uploads"]; hasUploads && key != "" {
 			if !m.validBucket(bucket) {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 			}
 			return m.handleCreateMultipartUpload(bucket, key)
@@ -875,7 +881,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		if _, hasUploadID := q["uploadId"]; hasUploadID && key != "" {
 			if !m.validBucket(bucket) {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 			}
 			if m.store == nil {
@@ -909,12 +915,12 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 
 		// GET / -> ListBuckets (root, no bucket addressed, no list-type).
 		// ?list-type=2 on root keeps the legacy flat-namespace list-all path.
-		if bucket == "" && q.Get("list-type") == "" {
+		if bucket == "" && q.Get(s3QueryListType) == "" {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			var buf [256]byte
 			b := buf[:0]
 			xmlBytes := FormatListBucketsXML(m.configuredBucket)
-			b = append(b, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "...)
+			b = append(b, s3XML200Prefix...)
 			b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
 			b = append(b, "\r\nConnection: close\r\n\r\n"...)
 			if _, err := m.conn.Write(b); err != nil {
@@ -931,14 +937,14 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			if _, hasLocation := q["location"]; hasLocation {
 				if !m.validBucket(bucket) {
 					m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+					_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 					return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 				}
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				var buf [256]byte
 				b := buf[:0]
 				xmlBytes := FormatGetBucketLocationXML("")
-				b = append(b, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "...)
+				b = append(b, s3XML200Prefix...)
 				b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
 				b = append(b, "\r\nConnection: close\r\n\r\n"...)
 				if _, err := m.conn.Write(b); err != nil {
@@ -989,12 +995,12 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		}
 
 		// ListObjectsV2 (is list if key is empty, or if list-type query is 2)
-		isList := (key == "") || (q.Get("list-type") == "2")
+		isList := (key == "") || (q.Get(s3QueryListType) == "2")
 
 		if isList {
 			if !m.validBucket(bucket) {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 			}
 
@@ -1039,7 +1045,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			// ⚡ Bolt: Eliminate http.Response allocation and bytes.Buffer using stack buffer direct write
 			var buf [256]byte
 			b := buf[:0]
-			b = append(b, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "...)
+			b = append(b, s3XML200Prefix...)
 			b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
 			b = append(b, "\r\nConnection: close\r\n\r\n"...)
 
@@ -1063,18 +1069,18 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		if _, hasUploadID := q["uploadId"]; hasUploadID && key != "" {
 			if !m.validBucket(bucket) {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 			}
 			return m.handleListParts(bucket, key, q.Get("uploadId"))
 		}
 
 		// GET /?uploads -> ListMultipartUploads (issue #764).
-		if key == "" && q.Get("list-type") == "" {
+		if key == "" && q.Get(s3QueryListType) == "" {
 			if _, hasUploads := q["uploads"]; hasUploads {
 				if !m.validBucket(bucket) {
 					m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+					_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 					return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 				}
 				return m.handleListMultipartUploads(bucket)
@@ -1084,7 +1090,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// GetObject (file download)
 		if !m.validBucket(bucket) {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 		}
 		// R10 Phase 5 (#938): GET /{bucket}/{key}?retention|?legal-hold.
@@ -1327,7 +1333,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			// so a configured store implies the bucket exists.
 			if bucket != "" && !m.validBucket(bucket) {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 			}
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -1338,7 +1344,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// HeadObject: reuse store.Get metadata so HEAD and GET agree on ETag/Last-Modified.
 		if !m.validBucket(bucket) {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 		}
 		// R10 Phase 1 (#938): HEAD a specific object version.
@@ -1419,7 +1425,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			// store still holds objects). Honest single-bucket semantics.
 			if !m.validBucket(bucket) {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 			}
 			// R10 Phase 2 (#938): DELETE /{bucket}?lifecycle.
@@ -1454,7 +1460,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 
 		if !m.validBucket(bucket) {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 		}
 
@@ -1600,7 +1606,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			if _, hasPartNum := q["partNumber"]; hasPartNum {
 				if !m.validBucket(bucket) {
 					m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+					_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 					return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 				}
 				return m.handleUploadPart(req, bucket, key)
@@ -1669,7 +1675,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		if m.configuredBucket != "" && key == "" {
 			if !m.validBucket(bucket) {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 			}
 			// R10 Phase 4 (#938): object lock is enabled only at bucket creation
@@ -1711,7 +1717,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// Object upload: enforce the single-bucket policy when configured.
 		if !m.validBucket(bucket) {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 		}
 
@@ -1734,7 +1740,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			m.meta.Name = strings.TrimPrefix(cleanPath, "/")
 		}
 		m.meta.Size = req.ContentLength
-		m.meta.Hash = req.Header.Get("X-Amz-Content-Sha256")
+		m.meta.Hash = req.Header.Get(s3HeaderAmzContentSha256)
 		if m.meta.Hash == "" {
 			m.meta.Hash = req.Header.Get("Content-Sha256") // Fallback
 		}
@@ -1776,7 +1782,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// issue #773: aws-chunked streaming payload. Decode the framing at the
 		// gateway boundary so de-framed content and the real content hash flow
 		// through the standard momo PUT/replication pipeline.
-		lit := req.Header.Get("X-Amz-Content-Sha256")
+		lit := req.Header.Get(s3HeaderAmzContentSha256)
 		if isStreamingLiteral(lit) || strings.Contains(req.Header.Get("Content-Encoding"), s3StreamingContentEncoding) {
 			if err := m.decodeStreamingPayload(req); err != nil {
 				return 0, 0, err
@@ -1873,7 +1879,7 @@ func (m *S3Communicator) decodeStreamingPayload(req *http.Request) (err error) {
 func (m *S3Communicator) decodeStreamingPayloadLimited(req *http.Request, bodyLimit, maxTotal int64) (err error) {
 	defer common.RecoverErr("S3 decodeStreamingPayload", &err)
 
-	mode := streamingModeOf(req.Header.Get("X-Amz-Content-Sha256"), req.Header.Get("Content-Encoding"))
+	mode := streamingModeOf(req.Header.Get(s3HeaderAmzContentSha256), req.Header.Get("Content-Encoding"))
 	if mode == streamingNone {
 		return nil
 	}
@@ -2240,7 +2246,7 @@ func (m *S3Communicator) ReceiveMetadata() (meta common.FileMetadata, err error)
 			m.meta.Name = strings.TrimPrefix(cleanPath, "/")
 		}
 		m.meta.Size = req.ContentLength
-		hash := req.Header.Get("X-Amz-Content-Sha256")
+		hash := req.Header.Get(s3HeaderAmzContentSha256)
 		if hash == "" {
 			hash = req.Header.Get("Content-Sha256")
 		}
@@ -2254,7 +2260,7 @@ func (m *S3Communicator) ReceiveMetadata() (meta common.FileMetadata, err error)
 		// issue #773: the OPTIONS/ReceiveMetadata handshake path cannot decode
 		// an aws-chunked body (the streaming frame is only supported on the
 		// full server PUT path). Reject streaming uploads here explicitly.
-		if isStreamingLiteral(req.Header.Get("X-Amz-Content-Sha256")) ||
+		if isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) ||
 			strings.Contains(req.Header.Get("Content-Encoding"), s3StreamingContentEncoding) {
 			writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest", "aws-chunked streaming uploads require the metadata handshake.", "")
 			return common.FileMetadata{}, fmt.Errorf("streaming upload on handshake path is unsupported: %w", syscall.EBADMSG)
@@ -3283,7 +3289,7 @@ func (m *S3Communicator) copySourceTarget(copySource, destKey string) (srcKey st
 
 	if m.configuredBucket != "" && !m.validBucket(srcBucket) {
 		_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", srcBucket)
+		_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, srcBucket)
 		return "", false
 	}
 	if srcKey == "" {
@@ -3473,7 +3479,7 @@ func (m *S3Communicator) handleCopyObject(bucket, key, copySource string) (int, 
 	// Destination bucket and key validation (mirrors the single-DELETE path).
 	if !m.validBucket(bucket) {
 		_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+		_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 		return 0, 0, ErrRequestHandled
 	}
 	if key == "" {
@@ -3502,7 +3508,7 @@ func (m *S3Communicator) handleCopyObject(bucket, key, copySource string) (int, 
 	_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	var hbuf [256]byte
 	hb := hbuf[:0]
-	hb = append(hb, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "...)
+	hb = append(hb, s3XML200Prefix...)
 	hb = strconv.AppendInt(hb, int64(len(xmlBytes)), 10)
 	hb = append(hb, "\r\nConnection: close\r\n\r\n"...)
 	if _, err := m.conn.Write(hb); err != nil {
@@ -3561,7 +3567,7 @@ func parseDeleteObjectsBody(body []byte) ([]string, error) {
 func (m *S3Communicator) handleBatchDelete(bucket string, req *http.Request) (int, int64, error) {
 	if !m.validBucket(bucket) {
 		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket)
+		_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
 		return 0, 0, ErrRequestHandled
 	}
 
@@ -3635,7 +3641,7 @@ func (m *S3Communicator) handleBatchDelete(bucket string, req *http.Request) (in
 	m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	var hbuf [256]byte
 	hb := hbuf[:0]
-	hb = append(hb, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "...)
+	hb = append(hb, s3XML200Prefix...)
 	hb = strconv.AppendInt(hb, int64(len(xmlBytes)), 10)
 	hb = append(hb, "\r\nConnection: close\r\n\r\n"...)
 	if _, err := m.conn.Write(hb); err != nil {
@@ -3893,7 +3899,7 @@ const maxMultipartPartSize = 5 << 30
 // isAWSChunkedRequest reports whether the request body carries aws-chunked
 // framing (STREAMING-* payloads or an aws-chunked content encoding).
 func isAWSChunkedRequest(req *http.Request) bool {
-	return isStreamingLiteral(req.Header.Get("X-Amz-Content-Sha256")) ||
+	return isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) ||
 		strings.Contains(req.Header.Get("Content-Encoding"), s3StreamingContentEncoding)
 }
 
@@ -3963,7 +3969,7 @@ func generateUploadID() string {
 func writeXMLResponse(w io.Writer, xmlBody []byte) (int, error) {
 	var hdrBuf [256]byte
 	b := hdrBuf[:0]
-	b = append(b, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "...)
+	b = append(b, s3XML200Prefix...)
 	b = strconv.AppendInt(b, int64(len(xmlBody)), 10)
 	b = append(b, "\r\nConnection: close\r\n\r\n"...)
 	if _, err := w.Write(b); err != nil {

@@ -163,24 +163,12 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 
 	blobPath := b.blobPath(hash)
 	if err := os.MkdirAll(filepath.Dir(blobPath), 0755); err != nil {
-		if os.IsPermission(err) {
-			return fmt.Errorf("storage error: failed to create tiered dir: %w", syscall.EACCES)
-		}
-		if errors.Is(err, syscall.ENOSPC) {
-			return fmt.Errorf("storage error: failed to create tiered dir: %w", syscall.ENOSPC)
-		}
-		return fmt.Errorf("storage error: failed to create tiered dir: %w", syscall.EIO)
+		return putBlobFSFailure("create tiered dir", err)
 	}
 
 	tmpFile, err = os.CreateTemp(b.base, "blob-*.tmp")
 	if err != nil {
-		if os.IsPermission(err) {
-			return fmt.Errorf("storage error: failed to create temp file: %w", syscall.EACCES)
-		}
-		if errors.Is(err, syscall.ENOSPC) {
-			return fmt.Errorf("storage error: failed to create temp file: %w", syscall.ENOSPC)
-		}
-		return fmt.Errorf("storage error: failed to create temp file: %w", syscall.EIO)
+		return putBlobFSFailure("create temp file", err)
 	}
 	tmpPath = tmpFile.Name()
 
@@ -200,10 +188,7 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		releaseBlobWriter(writer)
 		tmpFile.Close()
 		os.Remove(tmpPath)
-		if errors.Is(err, syscall.ENOSPC) {
-			return fmt.Errorf("storage error: failed to flush blob: %w", syscall.ENOSPC)
-		}
-		return fmt.Errorf("storage error: failed to flush blob: %w", syscall.EIO)
+		return putBlobWriteFailure("flush blob", err)
 	}
 	releaseBlobWriter(writer)
 
@@ -214,10 +199,7 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		if err := tmpFile.Sync(); err != nil {
 			tmpFile.Close()
 			os.Remove(tmpPath)
-			if errors.Is(err, syscall.ENOSPC) {
-				return fmt.Errorf("storage error: failed to fsync blob: %w", syscall.ENOSPC)
-			}
-			return fmt.Errorf("storage error: failed to fsync blob: %w", syscall.EIO)
+			return putBlobWriteFailure("fsync blob", err)
 		}
 	}
 
@@ -234,6 +216,21 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		return fmt.Errorf("storage error: failed to commit blob: %w", syscall.EIO)
 	}
 	return nil
+}
+
+// putBlobFSFailure maps a filesystem error to the storage error contract.
+func putBlobFSFailure(action string, err error) error {
+	if os.IsPermission(err) {
+		return fmt.Errorf("storage error: failed to %s: %w", action, syscall.EACCES)
+	}
+	return putBlobWriteFailure(action, err)
+}
+
+func putBlobWriteFailure(action string, err error) error {
+	if errors.Is(err, syscall.ENOSPC) {
+		return fmt.Errorf("storage error: failed to %s: %w", action, syscall.ENOSPC)
+	}
+	return fmt.Errorf("storage error: failed to %s: %w", action, syscall.EIO)
 }
 
 // GetBlob opens a blob for reading by its content hash.

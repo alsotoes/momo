@@ -98,14 +98,9 @@ func sigV4Escape(s string, encodeSlash bool) (string, error) {
 
 	hexCount := 0
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
-			continue
+		if !sigV4CharAllowed(s[i], encodeSlash) {
+			hexCount++
 		}
-		if !encodeSlash && c == '/' {
-			continue
-		}
-		hexCount++
 	}
 
 	if hexCount == 0 {
@@ -116,7 +111,7 @@ func sigV4Escape(s string, encodeSlash bool) (string, error) {
 	sb.Grow(len(s) + 2*hexCount)
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || (!encodeSlash && c == '/') {
+		if sigV4CharAllowed(c, encodeSlash) {
 			sb.WriteByte(c)
 		} else {
 			sb.WriteByte('%')
@@ -125,6 +120,14 @@ func sigV4Escape(s string, encodeSlash bool) (string, error) {
 		}
 	}
 	return sb.String(), nil
+}
+
+func sigV4CharAllowed(c byte, encodeSlash bool) bool {
+	if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		c == '-' || c == '_' || c == '.' || c == '~' {
+		return true
+	}
+	return !encodeSlash && c == '/'
 }
 
 func buildCanonicalRequest(req *http.Request, signedHeaders, payloadHash string) (result string, err error) {
