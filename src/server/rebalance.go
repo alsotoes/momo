@@ -162,27 +162,37 @@ func rebalanceCycle(ctx context.Context, cs *storage.CASStore, pusher rebalanceP
 	// (bucket sketch, #1442), tying on oldest write; otherwise keep the
 	// historical oldest-write proxy.
 	sortBlobsForShedding(blobs, cs, rc)
-	return shedBlobsForCycle(ctx, cs, pusher, cmap, self, rf, rc, blobs, usedPct), nil
+	return shedBlobsForCycle(rebalanceShedState{ctx: ctx, cs: cs, pusher: pusher, cmap: cmap, self: self, rf: rf, rc: rc}, blobs, usedPct), nil
 }
 
-func shedBlobsForCycle(ctx context.Context, cs *storage.CASStore, pusher rebalancePusher, cmap *common.ClusterMap, self, rf int, rc common.ConfigurationRebalance, blobs []storage.BlobInfo, usedPct float64) int {
+type rebalanceShedState struct {
+	ctx    context.Context
+	cs     *storage.CASStore
+	pusher rebalancePusher
+	cmap   *common.ClusterMap
+	self   int
+	rf     int
+	rc     common.ConfigurationRebalance
+}
+
+func shedBlobsForCycle(state rebalanceShedState, blobs []storage.BlobInfo, usedPct float64) int {
 	moved := 0
 	for _, blob := range blobs {
-		if moved >= rc.MaxShedPerCycle || usedPct <= rc.DiskLowWater {
+		if moved >= state.rc.MaxShedPerCycle || usedPct <= state.rc.DiskLowWater {
 			break
 		}
-		target, ok := pickShedTarget(cmap, blob.Hash, self, rf, rc)
+		target, ok := pickShedTarget(state.cmap, blob.Hash, state.self, state.rf, state.rc)
 		if !ok {
 			continue
 		}
-		if !shedTargetDoesNotHaveBlob(ctx, target, blob.Hash) {
+		if !shedTargetDoesNotHaveBlob(state.ctx, target, blob.Hash) {
 			continue
 		}
-		if !shedOneBlob(ctx, cs, pusher, blob.Hash, target) {
+		if !shedOneBlob(state.ctx, state.cs, state.pusher, blob.Hash, target) {
 			continue
 		}
 		moved++
-		if pct, perr := diskUsedPercent(cs); perr == nil {
+		if pct, perr := diskUsedPercent(state.cs); perr == nil {
 			usedPct = pct
 		}
 	}
