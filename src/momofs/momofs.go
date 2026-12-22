@@ -1033,57 +1033,72 @@ func (f *FS) storePathIsAncestorOfObject(p string) bool {
 // store: direct file objects whose parent path is p, plus synthetic
 // subdirectories implied by the path tree.
 func (f *FS) storeChildren(p string) map[string]*Entry {
-	canon := remoteForm(p)
-	prefix := ""
-	if canon != "" {
-		prefix = canon + "/"
-	}
+	prefix := childPrefix(p)
 	children := map[string]*Entry{}
 	objs, err := f.storeObjects()
 	if err != nil {
 		return children
 	}
 	for _, m := range objs {
-		rp := m.RemotePath
-		if rp == "" {
+		seg, isSub, ok := childSegment(m.RemotePath, prefix)
+		if !ok {
 			continue
 		}
-		rest := rp
-		if prefix != "" && !strings.HasPrefix(rp, prefix) {
-			continue
-		}
-		if prefix != "" {
-			rest = strings.TrimPrefix(rp, prefix)
-		}
-		if rest == "" {
-			continue
-		}
-		seg := rest
-		isSub := false
-		if i := strings.IndexByte(rest, '/'); i >= 0 {
-			seg = rest[:i]
-			isSub = true
-		}
-		if seg == "" {
-			continue
-		}
-		if existing, ok := children[seg]; ok {
-			// A direct file wins over a synthetic directory marker.
-			if existing.Type == EntryFile {
-				continue
-			}
-			if !isSub {
-				children[seg] = metaToEntry(seg, m)
-			}
-			continue
-		}
-		if isSub {
-			children[seg] = &Entry{Name: seg, Type: EntryDir, Mode: DefaultDirMode}
-		} else {
-			children[seg] = metaToEntry(seg, m)
-		}
+		addChildEntry(children, seg, m, isSub)
 	}
 	return children
+}
+
+func childPrefix(p string) string {
+	canon := remoteForm(p)
+	if canon == "" {
+		return ""
+	}
+	return canon + "/"
+}
+
+func childSegment(rp, prefix string) (string, bool, bool) {
+	if rp == "" {
+		return "", false, false
+	}
+	if prefix != "" && !strings.HasPrefix(rp, prefix) {
+		return "", false, false
+	}
+	rest := rp
+	if prefix != "" {
+		rest = strings.TrimPrefix(rp, prefix)
+	}
+	if rest == "" {
+		return "", false, false
+	}
+	seg := rest
+	isSub := false
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		seg = rest[:i]
+		isSub = true
+	}
+	if seg == "" {
+		return "", false, false
+	}
+	return seg, isSub, true
+}
+
+func addChildEntry(children map[string]*Entry, seg string, m common.FileMetadata, isSub bool) {
+	if existing, ok := children[seg]; ok {
+		// A direct file wins over a synthetic directory marker.
+		if existing.Type == EntryFile {
+			return
+		}
+		if !isSub {
+			children[seg] = metaToEntry(seg, m)
+		}
+		return
+	}
+	if isSub {
+		children[seg] = &Entry{Name: seg, Type: EntryDir, Mode: DefaultDirMode}
+		return
+	}
+	children[seg] = metaToEntry(seg, m)
 }
 
 // metaToEntry maps a backing-store object to a mount file entry.
