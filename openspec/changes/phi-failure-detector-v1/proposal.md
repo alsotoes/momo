@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Bounded Phi-Accrual Failure Detection
 
+**PR:** https://github.com/alsotoes/momo/pull/1501
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1459 (tracking)
 - https://github.com/alsotoes/momo/issues/1403 (adaptive systems umbrella)

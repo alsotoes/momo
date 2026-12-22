@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Scheduled Metadata Snapshots, PITR, and Restore Verification
 
+**PR:** https://github.com/alsotoes/momo/pull/1529
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1457 (business brief)
 - https://github.com/alsotoes/momo/issues/1440 (metadata anti-entropy)

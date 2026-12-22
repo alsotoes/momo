@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Connection-Capacity Model and Basis Telemetry
 
+**PR:** https://github.com/alsotoes/momo/pull/1499
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1448 (tracking)
 - https://github.com/alsotoes/momo/issues/1403 (adaptive systems umbrella)

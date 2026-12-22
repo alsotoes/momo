@@ -34,7 +34,7 @@ None documented.
 
 ## References
 - Issue: #1451
-- PR: 
+- PR: #1505
 - Spec: `openspec/changes/load-redirect-v1/`
 - Blog: docs/blog/posts/105-load-redirect-one-verified-hop.md
 

@@ -1,10 +1,10 @@
 # 0174-getmeta-single-view-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 `CASStore.GetMeta` opened two bbolt read transactions (`lookupHash` then
@@ -20,14 +20,14 @@ object metadata/path/modtime), adding overhead to the HEAD/query metadata path.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1556
-- PR: 
+- PR: #1557
 - Spec: `openspec/changes/getmeta-single-view-v1/`
 - Blog: 
 

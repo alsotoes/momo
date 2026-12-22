@@ -1,10 +1,10 @@
 # 0137-metadata-search-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Clients could only list every metadata entry; filtered name/size/time/hash
@@ -20,14 +20,14 @@ queries needed a bounded API.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1465
-- PR: 
+- PR: #1525
 - Spec: `openspec/changes/metadata-search-v1/`
 - Blog: 
 

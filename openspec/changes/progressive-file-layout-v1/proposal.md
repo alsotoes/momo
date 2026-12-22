@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Progressive File Layout and Large-Object Striping
 
+**PR:** https://github.com/alsotoes/momo/pull/1530
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1463 (business brief)
 - https://github.com/alsotoes/momo/issues/1462 (inline small files)

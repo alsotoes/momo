@@ -38,7 +38,7 @@ None documented.
 
 ## References
 - Issue: #1497
-- PR: 
+- PR: #1498
 - Spec: `openspec/changes/issue-research-triage-clearance-v1/`
 - Blog: 
 

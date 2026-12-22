@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Recovery QoS Follow-Up (Shutdown Cancel + Rebalance Integration)
 
+**PR:** https://github.com/alsotoes/momo/pull/1515
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1512 (shutdown cancellation fix, merged)
 - https://github.com/alsotoes/momo/issues/1513 (rebalance/EC follow-up)

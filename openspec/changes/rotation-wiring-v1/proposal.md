@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Tenant Key Rotation in the Encrypted Blob Path
 
+**PR:** https://github.com/alsotoes/momo/pull/1522
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1445, https://github.com/alsotoes/momo/issues/1444
 
 ## Why

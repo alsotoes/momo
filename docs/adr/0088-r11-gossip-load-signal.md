@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+High
 
 ## Context
 R11 can move cold bytes off a full node, but it cannot avoid *sending work* to a
@@ -25,9 +25,9 @@ would have to guess or fan out a query per request.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Partial
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: docs/blog/posts/063-gossip-load-without-a-coordinator.md
 
 ## References

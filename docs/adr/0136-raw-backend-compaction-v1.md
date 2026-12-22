@@ -1,10 +1,10 @@
 # 0136-raw-backend-compaction-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 RawBlobStore used a bump allocator that never reclaimed deleted extents, so
@@ -23,14 +23,14 @@ losing live blobs or breaking restart recovery.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: docs/blog/posts/111-raw-backend-reuses-deleted-extents.md
 
 ## References
 - Issue: #1460
-- PR: 
+- PR: #1516
 - Spec: `openspec/changes/raw-backend-compaction-v1/`
 - Blog: docs/blog/posts/111-raw-backend-reuses-deleted-extents.md
 

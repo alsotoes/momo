@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+Medium
 
 ## Context
 Tiering needs explicit node capability tags and a safe placement policy before
@@ -21,14 +21,14 @@ physical migration.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Partial
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1453
-- PR: 
+- PR: #1533
 - Spec: `openspec/changes/adaptive-tiering-v1/`
 - Blog: 
 

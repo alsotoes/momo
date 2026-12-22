@@ -36,7 +36,7 @@ None documented.
 
 ## References
 - Issue: #1423
-- PR: 
+- PR: #1424
 - Spec: `openspec/changes/housekeeping-cadence-v1/`
 - Blog: docs/blog/posts/087-cleanup-should-follow-its-own-policy.md
 

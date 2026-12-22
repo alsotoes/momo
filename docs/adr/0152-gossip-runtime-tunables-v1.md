@@ -37,7 +37,7 @@ None documented.
 
 ## References
 - Issue: #1449
-- PR: 
+- PR: #1500
 - Spec: `openspec/changes/gossip-runtime-tunables-v1/`
 - Blog: docs/blog/posts/102-gossip-tunables-without-restart.md
 

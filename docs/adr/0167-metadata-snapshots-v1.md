@@ -1,10 +1,10 @@
 # 0167-metadata-snapshots-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Whole-store metadata PITR needs scheduled metadata-only snapshots and
@@ -21,14 +21,14 @@ verification before restore.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1457
-- PR: 
+- PR: #1529
 - Spec: `openspec/changes/metadata-snapshots-v1/`
 - Blog: 
 

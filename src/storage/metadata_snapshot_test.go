@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"go.uber.org/goleak"
 )
 
 func TestMetadataSnapshotCreateVerifyRestore(t *testing.T) {
@@ -54,6 +56,7 @@ func TestMetadataSnapshotValidation(t *testing.T) {
 }
 
 func TestMetadataSnapshotSchedulerRetention(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	s, _ := NewCASStore(t.TempDir())
 	defer func() { _ = s.Close() }()
 	for i := 0; i < 4; i++ {

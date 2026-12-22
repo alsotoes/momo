@@ -33,7 +33,7 @@ None documented.
 
 ## References
 - Issue: #1473
-- PR: 
+- PR: #1477
 - Spec: `openspec/changes/finalts-overwrite-ordering-v1/`
 - Blog: docs/blog/posts/092-an-older-write-should-not-win.md
 

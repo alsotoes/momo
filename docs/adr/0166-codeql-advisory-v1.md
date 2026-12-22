@@ -1,10 +1,10 @@
 # 0166-codeql-advisory-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 SonarCloud, golangci-lint, and Pentest were the only static signals; CodeQL
@@ -20,14 +20,14 @@ adds an independent Go dataflow/taint SAST signal.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1548
-- PR: 
+- PR: #1549
 - Spec: `openspec/changes/codeql-advisory-v1/`
 - Blog: 
 

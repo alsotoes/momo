@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Authoritative finalTs Ordering on Overwrites
 
+**PR:** https://github.com/alsotoes/momo/pull/1477
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1473 (business brief)
 - https://github.com/alsotoes/momo/issues/1425 (replication-order correctness; scoped out follow-up)

@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Replication-Order Correctness and Observation
 
+**PR:** https://github.com/alsotoes/momo/pull/1476
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1425 (business brief)
 - https://github.com/alsotoes/momo/issues/1146 (original dynamic replication order)

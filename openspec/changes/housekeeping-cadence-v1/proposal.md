@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Housekeeping Cadence Follows Retention and TTL
 
+**PR:** https://github.com/alsotoes/momo/pull/1424
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1423 (business brief)
 - https://github.com/alsotoes/momo/issues/1403 (umbrella: adaptive systems maturity)

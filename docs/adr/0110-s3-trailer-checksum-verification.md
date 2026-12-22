@@ -1,10 +1,10 @@
 # 0110-s3-trailer-checksum-verification
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 A client streaming an upload with aws-chunked can assert integrity in a header or
@@ -27,8 +27,8 @@ what the client meant to send.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

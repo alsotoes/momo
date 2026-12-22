@@ -36,7 +36,7 @@ None documented.
 
 ## References
 - Issue: #1459
-- PR: 
+- PR: #1501
 - Spec: `openspec/changes/phi-failure-detector-v1/`
 - Blog: docs/blog/posts/103-phi-accrual-without-guessing.md
 

@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.uber.org/goleak"
 )
 
 // fastRetries removes the backoff sleep so retry tests run instantly.
@@ -356,6 +358,7 @@ func TestBuildS3EventPayload(t *testing.T) {
 }
 
 func TestWebhookSSRFValidation(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	cases := []struct {
 		url  string
 		priv bool
@@ -406,6 +409,7 @@ func TestWebhookSSRFValidation(t *testing.T) {
 }
 
 func TestWebhookClientDialControlBlocksPrivate(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	tr := webhookClient(false).Transport.(*http.Transport)

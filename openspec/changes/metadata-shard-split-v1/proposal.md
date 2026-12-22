@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Dynamic Metadata Shard Splitting
 
+**PR:** https://github.com/alsotoes/momo/pull/1517
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1452 (tracking)
 - https://github.com/alsotoes/momo/issues/1403 (adaptive umbrella)

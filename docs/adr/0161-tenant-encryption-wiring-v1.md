@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+Medium
 
 ## Context
 The daemon derived one node-wide at-rest key; tenant master keys were not
@@ -22,14 +22,14 @@ selected per object. Wrong-tenant or missing-key access must fail closed.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Partial
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1444
-- PR: 
+- PR: #1521
 - Spec: `openspec/changes/tenant-encryption-wiring-v1/`
 - Blog: 
 

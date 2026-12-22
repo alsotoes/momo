@@ -29,7 +29,7 @@ None documented.
 
 ## References
 - Issue: #1463
-- PR: 
+- PR: #1530
 - Spec: `openspec/changes/progressive-file-layout-v1/`
 - Blog: 
 

@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Configurable S3 Request-Header and QUIC Accept Timeouts
 
+**PR:** https://github.com/alsotoes/momo/pull/1437
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1436 (business brief)
 - https://github.com/alsotoes/momo/issues/1403 (adaptive systems maturity umbrella)

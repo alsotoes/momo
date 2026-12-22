@@ -33,7 +33,7 @@ None documented.
 
 ## References
 - Issue: #1413
-- PR: 
+- PR: #1415
 - Spec: `openspec/changes/max-object-size-v1/`
 - Blog: docs/blog/posts/083-one-limit-everywhere.md
 

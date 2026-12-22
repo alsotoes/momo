@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Contextual Size-Bucket Routing Gate
 
+**PR:** https://github.com/alsotoes/momo/pull/1493
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1482 (tracking)
 - https://github.com/alsotoes/momo/issues/1480 (runtime fixes)

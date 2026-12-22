@@ -1,10 +1,10 @@
 # 0100-multipart-upload-metrics
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Since #1358 multipart parts live on disk under `<data>/multipart-spill`, bounded
@@ -24,8 +24,8 @@ disk with abandoned uploads looked exactly like normal object growth.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

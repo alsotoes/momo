@@ -36,7 +36,7 @@ None documented.
 
 ## References
 - Issue: #1486
-- PR: 
+- PR: #1487
 - Spec: `openspec/changes/contributor-pr-rule-sync-v1/`
 - Blog: 
 

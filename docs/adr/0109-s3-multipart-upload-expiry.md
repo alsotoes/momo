@@ -1,10 +1,10 @@
 # 0109-s3-multipart-upload-expiry
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 An incomplete multipart upload held two kinds of state with no expiry: an
@@ -30,8 +30,8 @@ gateway has no lifecycle support for it and no other bound.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

@@ -1,10 +1,10 @@
 # 0113-s3-multipart-restart-recovery
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Multipart sessions lived only in the process map. The parts were on disk
@@ -30,8 +30,8 @@ silently discarding the work is expensive and surprising.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

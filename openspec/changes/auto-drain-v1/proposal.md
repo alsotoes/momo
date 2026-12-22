@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Hysteresis-Based Automatic Self-Drain (Apoptosis)
 
+**PR:** https://github.com/alsotoes/momo/pull/1508
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1450 (tracking)
 - https://github.com/alsotoes/momo/issues/1403 (adaptive systems umbrella)

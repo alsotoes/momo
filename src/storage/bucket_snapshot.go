@@ -403,18 +403,25 @@ func (s *CASStore) StartMetadataSnapshots(interval time.Duration, keep int) {
 		s.snapshotWG.Add(1)
 		go func() {
 			defer s.snapshotWG.Done()
-			t := time.NewTicker(interval)
-			defer t.Stop()
-			for {
-				select {
-				case <-s.snapshotDone:
-					return
-				case <-t.C:
-					s.snapshotTick(keep)
-				}
-			}
+			_ = s.runMetadataSnapshotScheduler(interval, keep)
 		}()
 	})
+}
+
+// runMetadataSnapshotScheduler is the snapshot ticker loop. It carries the
+// goroutine panic boundary (Rule 37) so a panic cannot crash the process.
+func (s *CASStore) runMetadataSnapshotScheduler(interval time.Duration, keep int) (err error) {
+	defer common.RecoverErr("CASStore.metadataSnapshotScheduler", &err)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.snapshotDone:
+			return nil
+		case <-t.C:
+			s.snapshotTick(keep)
+		}
+	}
 }
 
 func (s *CASStore) snapshotTick(keep int) {

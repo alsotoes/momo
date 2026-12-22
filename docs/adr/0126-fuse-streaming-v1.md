@@ -32,7 +32,7 @@ None documented.
 
 ## References
 - Issue: #1414
-- PR: 
+- PR: #1431
 - Spec: `openspec/changes/fuse-streaming-v1/`
 - Blog: docs/blog/posts/088-fuse-writes-should-not-fit-in-ram.md
 

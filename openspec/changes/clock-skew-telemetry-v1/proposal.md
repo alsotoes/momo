@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Replication Clock-Skew Telemetry
 
+**PR:** https://github.com/alsotoes/momo/pull/1494
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1447 (tracking)
 - https://github.com/alsotoes/momo/issues/1451 (load telemetry follow-up)

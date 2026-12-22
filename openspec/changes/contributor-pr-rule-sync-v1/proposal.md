@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Contributor and Fork PR Rule Synchronization
 
+**PR:** https://github.com/alsotoes/momo/pull/1487
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1486 (business brief)
 - https://github.com/alsotoes/momo/issues/1399 (precedent: superpowers skill policy)

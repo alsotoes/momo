@@ -1,10 +1,10 @@
 # 0077-bolt-canonical-checksum-headers
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 The S3 gateway probes four checksum headers on every request to discover whether a
@@ -26,8 +26,8 @@ GC pressure on the hottest ingest path for no benefit.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: docs/blog/posts/067-bolt-checksum-header-lookups.md
 

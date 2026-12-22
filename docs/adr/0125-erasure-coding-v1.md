@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+Medium
 
 ## Context
 Mode 4 needs k+m shard math and reconstruction before mode-4 storage wiring.
@@ -19,14 +19,14 @@ Mode 4 needs k+m shard math and reconstruction before mode-4 storage wiring.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Partial
+- **Tests**: Partial
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1427
-- PR: 
+- PR: #1535
 - Spec: `openspec/changes/erasure-coding-v1/`
 - Blog: 
 

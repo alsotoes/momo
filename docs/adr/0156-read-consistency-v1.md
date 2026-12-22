@@ -1,10 +1,10 @@
 # 0156-read-consistency-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Writes support `write_quorum` and metadata writes use W-of-M, but reads were
@@ -24,14 +24,14 @@ there was no explicit policy or error mapping when too few replicas answered.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: docs/blog/posts/109-read-quorum-when-any-is-not-enough.md
 
 ## References
 - Issue: #1443
-- PR: 
+- PR: #1509
 - Spec: `openspec/changes/read-consistency-v1/`
 - Blog: docs/blog/posts/109-read-quorum-when-any-is-not-enough.md
 

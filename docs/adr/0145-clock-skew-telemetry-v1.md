@@ -40,7 +40,7 @@ None documented.
 
 ## References
 - Issue: #1447
-- PR: 
+- PR: #1494
 - Spec: `openspec/changes/clock-skew-telemetry-v1/`
 - Blog: docs/blog/posts/099-when-the-clock-says-tomorrow.md
 

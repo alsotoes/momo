@@ -43,7 +43,7 @@ None documented.
 
 ## References
 - Issue: #1425
-- PR: 
+- PR: #1476
 - Spec: `openspec/changes/replication-order-correctness-v1/`
 - Blog: docs/blog/posts/091-measuring-replication-order-in-the-right-units.md
 

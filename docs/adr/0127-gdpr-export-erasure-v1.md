@@ -29,7 +29,7 @@ None documented.
 
 ## References
 - Issue: #1461
-- PR: 
+- PR: #1532
 - Spec: `openspec/changes/gdpr-export-erasure-v1/`
 - Blog: 
 

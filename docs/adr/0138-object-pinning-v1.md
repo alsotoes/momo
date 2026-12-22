@@ -30,7 +30,7 @@ None documented.
 
 ## References
 - Issue: #1464
-- PR: 
+- PR: #1511
 - Spec: `openspec/changes/object-pinning-v1/`
 - Blog: 
 

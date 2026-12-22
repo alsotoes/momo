@@ -36,7 +36,7 @@ None documented.
 
 ## References
 - Issue: #1436
-- PR: 
+- PR: #1437
 - Spec: `openspec/changes/s3-quic-timeouts-v1/`
 - Blog: docs/blog/posts/090-http-headers-and-quic-accepts-need-bounds.md
 

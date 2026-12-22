@@ -1,10 +1,10 @@
 # 0090-zero-alloc-s3-listing
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Formatting S3 list responses dynamically with `xml.MarshalIndent` and `time.Format` inside large array serialization loops creates significant garbage collection pressure due to heavy heap allocation overhead per element. This degrades performance on the S3 metadata retrieval hot path.
@@ -19,7 +19,7 @@ Formatting S3 list responses dynamically with `xml.MarshalIndent` and `time.Form
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
+- **Code**: Done
 - **Tests**: Planned
 - **Docs**: Planned
 - **Blog post**: 

@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Placement Epoch Guard and Payload
 
+**PR:** https://github.com/alsotoes/momo/pull/1524
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1520, https://github.com/alsotoes/momo/issues/1438
 
 ## Why

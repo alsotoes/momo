@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Geo Stretch and Multi-Region Replication Design
 
+**PR:** https://github.com/alsotoes/momo/pull/1534
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1455, DD-5, #1438, #1443, #1452
 
 ## Why

@@ -34,7 +34,7 @@ None documented.
 
 ## References
 - Issue: #1442
-- PR: 
+- PR: #1502
 - Spec: `openspec/changes/access-heat-v1/`
 - Blog: docs/blog/posts/104-cold-data-from-access-heat.md
 

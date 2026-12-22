@@ -1,10 +1,10 @@
 # 0169-scrub-depth-split-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Full hash scrub is expensive; operators need a fast shallow existence pass and
@@ -20,14 +20,14 @@ preserve deep hash verification.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1440
-- PR: 
+- PR: #1531
 - Spec: `openspec/changes/scrub-depth-split-v1/`
 - Blog: 
 

@@ -34,7 +34,7 @@ None documented.
 
 ## References
 - Issue: #1480
-- PR: 
+- PR: #1481
 - Spec: `openspec/changes/replication-order-runtime-fixes-v1/`
 - Blog: docs/blog/posts/095-when-the-order-changes-change-the-mode.md
 

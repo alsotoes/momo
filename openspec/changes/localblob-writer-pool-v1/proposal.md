@@ -9,6 +9,8 @@ github_pr_id: 1559
 ---
 # Change: Pool LocalBlobStore 64 KiB Write Buffer
 
+**PR:** https://github.com/alsotoes/momo/pull/1559
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1558
 
 ## Why

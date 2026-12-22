@@ -1,10 +1,10 @@
 # 0170-tenant-export-erasure-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 GDPR tenant export/erasure needs a portable verifiable archive and explicit
@@ -21,14 +21,14 @@ erasure verification.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1461
-- PR: 
+- PR: #1532
 - Spec: `openspec/changes/tenant-export-erasure-v1/`
 - Blog: 
 

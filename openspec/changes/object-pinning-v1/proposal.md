@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: GC Pinning Reconciled with Object Lock
 
+**PR:** https://github.com/alsotoes/momo/pull/1511
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1464 (business brief)
 - https://github.com/alsotoes/momo/issues/1441 (bucket snapshots)

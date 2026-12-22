@@ -30,7 +30,7 @@ None documented.
 
 ## References
 - Issue: #1457
-- PR: 
+- PR: #1529
 - Spec: `openspec/changes/metadata-backup-pitr-v1/`
 - Blog: 
 

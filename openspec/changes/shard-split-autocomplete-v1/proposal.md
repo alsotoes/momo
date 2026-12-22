@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Verified Auto-Complete for Metadata Shard Splits
 
+**PR:** https://github.com/alsotoes/momo/pull/1523
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1519, https://github.com/alsotoes/momo/issues/1452
 
 ## Why
