@@ -31,7 +31,7 @@ None documented.
 
 ## References
 - Issue: #1411
-- PR: 
+- PR: #1412
 - Spec: `openspec/changes/configurable-outbound-timeouts/`
 - Blog: docs/blog/posts/082-timeouts-are-not-universal.md
 

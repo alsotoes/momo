@@ -31,7 +31,7 @@ None documented.
 
 ## References
 - Issue: #1409
-- PR: 
+- PR: #1410
 - Spec: `openspec/changes/capacity-aware-placement/`
 - Blog: docs/blog/posts/081-capacity-is-not-a-constant.md
 
