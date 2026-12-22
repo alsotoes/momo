@@ -157,57 +157,75 @@ func (f *ProtocolFactory) Listen(address string) (MomoListener, error) {
 	}
 	switch f.cfg.Global.Protocol {
 	case protocolMomoTCP:
-		l, err := net.Listen("tcp", address)
-		if err != nil {
-			return nil, err
-		}
-		if f.tlsConfig != nil {
-			l = tls.NewListener(l, f.tlsConfig)
-		}
-		return &TCPListener{Listener: l, factory: f}, nil
+		return f.listenMomoTCP(address)
 	case protocolS3TCP:
-		if f.tlsConfig == nil && !f.cfg.Global.TLSInsecure {
-			return nil, fmt.Errorf("s3-tcp requires TLS (configure tls_cert/tls_key) or set tls_insecure=true to allow cleartext S3 serving: %w", syscall.EINVAL)
-		}
-		l, err := net.Listen("tcp", address)
-		if err != nil {
-			return nil, err
-		}
-		if f.tlsConfig != nil {
-			l = tls.NewListener(l, f.tlsConfig)
-		} else {
-			log.Printf("WARNING: s3-tcp without TLS (tls_insecure=true); S3 credentials and blob content travel in cleartext")
-		}
-		return &TCPListener{Listener: l, factory: f}, nil
+		return f.listenS3TCP(address)
 	case protocolMomoQUIC, protocolS3QUIC:
-		// Use the configured TLS certificate when available (issue #624);
-		// fall back to a self-signed certificate only when not configured.
-		tlsConf := &tls.Config{NextProtos: []string{protocolMomoQUIC}}
-		if f.tlsConfig != nil {
-			tlsConf = f.tlsConfig.Clone()
-			tlsConf.NextProtos = []string{protocolMomoQUIC}
-			if f.certPool != nil {
-				// Mutual TLS: require and verify client certificates against
-				// the configured CA pool, mirroring buildP2PTLSConfig.
-				tlsConf.ClientCAs = f.certPool
-				tlsConf.ClientAuth = tls.RequireAndVerifyClientCert
-			}
-		} else {
-			cert, err := GenerateSelfSignedCert()
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate cert: %w", err)
-			}
-			tlsConf.Certificates = []tls.Certificate{cert}
-			log.Printf("WARNING: %s using self-signed TLS certificate (encrypted but unauthenticated); configure tls_cert/tls_key for verified identity", f.cfg.Global.Protocol)
-		}
-		l, err := quic.ListenAddr(address, tlsConf, nil)
-		if err != nil {
-			return nil, err
-		}
-		return &QUICListener{Listener: l, factory: f, acceptTimeout: f.cfg.QUICAcceptTimeout()}, nil
+		return f.listenQUICListener(address)
 	default:
 		return nil, fmt.Errorf("unsupported protocol for listening: %q", f.cfg.Global.Protocol)
 	}
+}
+
+func (f *ProtocolFactory) listenMomoTCP(address string) (MomoListener, error) {
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	if f.tlsConfig != nil {
+		l = tls.NewListener(l, f.tlsConfig)
+	}
+	return &TCPListener{Listener: l, factory: f}, nil
+}
+
+func (f *ProtocolFactory) listenS3TCP(address string) (MomoListener, error) {
+	if f.tlsConfig == nil && !f.cfg.Global.TLSInsecure {
+		return nil, fmt.Errorf("s3-tcp requires TLS (configure tls_cert/tls_key) or set tls_insecure=true to allow cleartext S3 serving: %w", syscall.EINVAL)
+	}
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	if f.tlsConfig != nil {
+		l = tls.NewListener(l, f.tlsConfig)
+	} else {
+		log.Printf("WARNING: s3-tcp without TLS (tls_insecure=true); S3 credentials and blob content travel in cleartext")
+	}
+	return &TCPListener{Listener: l, factory: f}, nil
+}
+
+func (f *ProtocolFactory) listenQUICListener(address string) (MomoListener, error) {
+	tlsConf, err := f.quicTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	l, err := quic.ListenAddr(address, tlsConf, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &QUICListener{Listener: l, factory: f, acceptTimeout: f.cfg.QUICAcceptTimeout()}, nil
+}
+
+func (f *ProtocolFactory) quicTLSConfig() (*tls.Config, error) {
+	// Use the configured TLS certificate when available (issue #624);
+	// fall back to a self-signed certificate only when not configured.
+	if f.tlsConfig == nil {
+		cert, err := GenerateSelfSignedCert()
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate cert: %w", err)
+		}
+		log.Printf("WARNING: %s using self-signed TLS certificate (encrypted but unauthenticated); configure tls_cert/tls_key for verified identity", f.cfg.Global.Protocol)
+		return &tls.Config{NextProtos: []string{protocolMomoQUIC}, Certificates: []tls.Certificate{cert}}, nil
+	}
+	tlsConf := f.tlsConfig.Clone()
+	tlsConf.NextProtos = []string{protocolMomoQUIC}
+	if f.certPool != nil {
+		// Mutual TLS: require and verify client certificates against
+		// the configured CA pool, mirroring buildP2PTLSConfig.
+		tlsConf.ClientCAs = f.certPool
+		tlsConf.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	return tlsConf, nil
 }
 
 func (f *ProtocolFactory) newS3Communicator(conn net.Conn) *S3Communicator {

@@ -343,6 +343,8 @@ const (
 	s3HeaderContentEncoding  = "Content-Encoding"
 	s3HeaderContentType      = "content-type"
 	s3ConnectionClose        = "Connection: close\r\n\r\n"
+	s3MsgStoreNotReady       = "The storage store is not initialized."
+	s3MsgInternalError       = "The request failed due to an internal error."
 )
 
 // SendOPRFEval implements the Communicator interface for the S3 gateway over a
@@ -652,7 +654,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 	defer m.connReader.ClearLimit()                                        // 🛡️ Always clear, even if ReadRequest panics (issue #653)
 	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault())) // 🛡️ Slowloris mitigation (issue #592)
 	req, err := http.ReadRequest(m.reader)
-	m.conn.SetReadDeadline(time.Time{})
+	_ = m.conn.SetReadDeadline(time.Time{})
 	m.connReader.ClearLimit() // clear immediately so body streaming is never limited (issue #653 regression)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to read handshake request: %v: %w", err, syscall.EBADMSG)
@@ -895,7 +897,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			}
 			if m.store == nil {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+				_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 				return 0, 0, fmt.Errorf("storage store not initialized")
 			}
 			return m.handleCompleteMultipartUpload(req, bucket, key)
@@ -905,7 +907,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		if _, hasDelete := q["delete"]; hasDelete {
 			if m.store == nil {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+				_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 				return 0, 0, fmt.Errorf("storage store not initialized")
 			}
 			return m.handleBatchDelete(bucket, req)
@@ -916,7 +918,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 	if req.Method == "GET" {
 		if m.store == nil {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 			return 0, 0, fmt.Errorf("storage store not initialized")
 		}
 
@@ -1103,7 +1105,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 				writeS3Error(m.conn, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", key)
 				return 0, 0, ErrRequestHandled
 			}
-			writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", key)
+			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
 			return 0, 0, fmt.Errorf("failed to get file %q: %w", key, err)
 		}
 		defer rc.Close()
@@ -1306,7 +1308,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 
 		if m.store == nil {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 			return 0, 0, fmt.Errorf("storage store not initialized")
 		}
 
@@ -1344,7 +1346,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 				writeS3Error(m.conn, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", key)
 				return 0, 0, ErrRequestHandled
 			}
-			writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", key)
+			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
 			return 0, 0, fmt.Errorf("failed to head file %q: %w", key, err)
 		}
 		rc.Close()
@@ -1392,7 +1394,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 
 		if m.store == nil {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 			return 0, 0, fmt.Errorf("storage store not initialized")
 		}
 
@@ -1485,7 +1487,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		err := m.store.Delete(key)
 		if err != nil {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", key)
+			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
 			return 0, 0, fmt.Errorf("failed to delete file %q: %w", key, err)
 		}
 		if freedQuota {
@@ -1602,7 +1604,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		if copySource := req.Header.Get("X-Amz-Copy-Source"); copySource != "" {
 			if m.store == nil {
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+				_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 				return 0, 0, fmt.Errorf("storage store not initialized")
 			}
 			return m.handleCopyObject(bucket, key, copySource)
@@ -2203,63 +2205,86 @@ func (m *S3Communicator) ReceiveMetadata() (meta common.FileMetadata, err error)
 	// is the NEXT HTTP request on the same connection!
 	// Let's read the next request if we haven't got metadata yet.
 	if !m.metaParsed {
-		m.connReader.SetLimit(65536)                                           // 🛡️ Bounded Network Loop/Read (Rule 24)
-		defer m.connReader.ClearLimit()                                        // 🛡️ Always clear, even if ReadRequest panics (issue #653)
-		_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault())) // 🛡️ Slowloris mitigation (issue #592)
-		req, err := http.ReadRequest(m.reader)
-		m.conn.SetReadDeadline(time.Time{})
-		m.connReader.ClearLimit() // clear immediately so body streaming is never limited (issue #653 regression)
+		req, err := m.readMetadataHTTPRequest()
 		if err != nil {
-			return common.FileMetadata{}, fmt.Errorf("ReceiveMetadata ReadRequest failed: %v: %w", err, syscall.EBADMSG)
+			return common.FileMetadata{}, err
 		}
 		if req.Method != "PUT" {
 			req.Body.Close()
 		}
-
-		// 🛡️ Sentinel: Sanitize S3 path to prevent traversal attacks.
-		rawPath := req.URL.Path
-		cleanPath := path.Clean(rawPath)
-		if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || cleanPath == "/" {
-			return common.FileMetadata{}, fmt.Errorf("invalid S3 path: %s: %w", rawPath, syscall.EBADMSG)
-		}
-
-		_, key := extractS3BucketAndKey(req)
-		m.meta.Name = key
-		if m.meta.Name == "" {
-			m.meta.Name = strings.TrimPrefix(cleanPath, "/")
-		}
-		m.meta.Size = req.ContentLength
-		hash := req.Header.Get(s3HeaderAmzContentSha256)
-		if hash == "" {
-			hash = req.Header.Get("Content-Sha256")
-		}
-
-		// 🛡️ Sentinel: Sanitize S3 hash to prevent directory traversal via malicious metadata.
-		if hash != "" && common.HasPathTraversalChars(hash) {
-			return common.FileMetadata{}, fmt.Errorf("invalid hash: %s: %w", hash, syscall.EBADMSG)
-		}
-		m.meta.Hash = hash
-
-		// issue #773: the OPTIONS/ReceiveMetadata handshake path cannot decode
-		// an aws-chunked body (the streaming frame is only supported on the
-		// full server PUT path). Reject streaming uploads here explicitly.
-		if isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) ||
-			strings.Contains(req.Header.Get(s3HeaderContentEncoding), s3StreamingContentEncoding) {
-			writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest", "aws-chunked streaming uploads require the metadata handshake.", "")
-			return common.FileMetadata{}, fmt.Errorf("streaming upload on handshake path is unsupported: %w", syscall.EBADMSG)
-		}
-
-		// OPTIONS-handshake flow: capture S3 metadata from the PUT as well.
-		m.meta.S3Headers = collectS3Headers(req)
-		if s3metaStr := req.Header.Get("X-Momo-S3-Meta"); s3metaStr != "" {
-			if data, decErr := base64.StdEncoding.DecodeString(s3metaStr); decErr == nil {
-				if headers, jsonErr := common.UnmarshalS3MetaJSON(data); jsonErr == nil && len(headers) > 0 {
-					m.meta.S3Headers = headers
-				}
-			}
+		if err := m.populateMetadataFromRequest(req); err != nil {
+			return common.FileMetadata{}, err
 		}
 	}
 	return m.meta, nil
+}
+
+func (m *S3Communicator) readMetadataHTTPRequest() (*http.Request, error) {
+	m.connReader.SetLimit(65536)                                           // 🛡️ Bounded Network Loop/Read (Rule 24)
+	defer m.connReader.ClearLimit()                                        // 🛡️ Always clear, even if ReadRequest panics (issue #653)
+	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault())) // 🛡️ Slowloris mitigation (issue #592)
+	req, err := http.ReadRequest(m.reader)
+	_ = m.conn.SetReadDeadline(time.Time{})
+	m.connReader.ClearLimit() // clear immediately so body streaming is never limited (issue #653 regression)
+	if err != nil {
+		return nil, fmt.Errorf("ReceiveMetadata ReadRequest failed: %v: %w", err, syscall.EBADMSG)
+	}
+	return req, nil
+}
+
+func (m *S3Communicator) populateMetadataFromRequest(req *http.Request) error {
+	// 🛡️ Sentinel: Sanitize S3 path to prevent traversal attacks.
+	rawPath := req.URL.Path
+	cleanPath := path.Clean(rawPath)
+	if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || cleanPath == "/" {
+		return fmt.Errorf("invalid S3 path: %s: %w", rawPath, syscall.EBADMSG)
+	}
+
+	_, key := extractS3BucketAndKey(req)
+	m.meta.Name = key
+	if m.meta.Name == "" {
+		m.meta.Name = strings.TrimPrefix(cleanPath, "/")
+	}
+	m.meta.Size = req.ContentLength
+	hash := req.Header.Get(s3HeaderAmzContentSha256)
+	if hash == "" {
+		hash = req.Header.Get("Content-Sha256")
+	}
+
+	// 🛡️ Sentinel: Sanitize S3 hash to prevent directory traversal via malicious metadata.
+	if hash != "" && common.HasPathTraversalChars(hash) {
+		return fmt.Errorf("invalid hash: %s: %w", hash, syscall.EBADMSG)
+	}
+	m.meta.Hash = hash
+
+	// issue #773: the OPTIONS/ReceiveMetadata handshake path cannot decode
+	// an aws-chunked body (the streaming frame is only supported on the
+	// full server PUT path). Reject streaming uploads here explicitly.
+	if isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) ||
+		strings.Contains(req.Header.Get(s3HeaderContentEncoding), s3StreamingContentEncoding) {
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest", "aws-chunked streaming uploads require the metadata handshake.", "")
+		return fmt.Errorf("streaming upload on handshake path is unsupported: %w", syscall.EBADMSG)
+	}
+
+	// OPTIONS-handshake flow: capture S3 metadata from the PUT as well.
+	m.meta.S3Headers = collectS3Headers(req)
+	applyEncodedS3Meta(req, &m.meta)
+	return nil
+}
+
+func applyEncodedS3Meta(req *http.Request, meta *common.FileMetadata) {
+	s3metaStr := req.Header.Get("X-Momo-S3-Meta")
+	if s3metaStr == "" {
+		return
+	}
+	data, decErr := base64.StdEncoding.DecodeString(s3metaStr)
+	if decErr != nil {
+		return
+	}
+	headers, jsonErr := common.UnmarshalS3MetaJSON(data)
+	if jsonErr == nil && len(headers) > 0 {
+		meta.S3Headers = headers
+	}
 }
 
 // SendMetadataStatus writes an HTTP 200 response carrying the dedup status in
@@ -2638,23 +2663,10 @@ func FormatListObjectsV2XML(bucketName, prefix, delimiter string, maxKeys int, s
 		}
 	}()
 
-	// 🛡️ Rule 35: Validate input strings for length limits (64 bytes) before writing to the bytes.Buffer.
-	if len(bucketName) > 64 || len(prefix) > 64 || len(delimiter) > 64 || len(startAfter) > 1024 {
-		return nil, "", fmt.Errorf("FormatListObjectsV2XML input length exceeds limit: %w", syscall.EINVAL)
+	if err := validateListV2Args(bucketName, prefix, delimiter, startAfter); err != nil {
+		return nil, "", err
 	}
-
-	// Determine the resume position from a continuation token (kind-aware) or a
-	// plain start-after key (S3 treats start-after as an informational hint).
-	var resumeKey string
-	var resumePrefixMode bool
-	if startAfter != "" {
-		if kind, key, ok := decodeContinuationToken(startAfter); ok {
-			resumeKey = key
-			resumePrefixMode = kind == continuationKindPrefix
-		} else {
-			resumeKey = startAfter
-		}
-	}
+	resumeKey, resumePrefixMode := resolveListV2Resume(startAfter)
 
 	// Sort by key so pagination is deterministic regardless of the list source
 	// (store.List is sorted, but scatter-gather merges may not be).
@@ -2662,96 +2674,28 @@ func FormatListObjectsV2XML(bucketName, prefix, delimiter string, maxKeys int, s
 
 	var buf bytes.Buffer
 	var intBuf [32]byte
-	buf.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
-	buf.WriteString(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
-
-	buf.WriteString(`<Name>`)
-	xmlEscape(&buf, bucketName)
-	buf.WriteString(`</Name>`)
-
-	buf.WriteString(`<Prefix>`)
-	xmlEscape(&buf, prefix)
-	buf.WriteString(`</Prefix>`)
-
-	if delimiter != "" {
-		buf.WriteString(`<Delimiter>`)
-		xmlEscape(&buf, delimiter)
-		buf.WriteString(`</Delimiter>`)
-	}
-
-	buf.WriteString(`<MaxKeys>`)
-	buf.Write(strconv.AppendInt(intBuf[:0], int64(maxKeys), 10))
-	buf.WriteString(`</MaxKeys>`)
+	writeListV2Header(&buf, bucketName, prefix, delimiter, maxKeys, intBuf[:0])
 
 	// ⚡ Bolt: Use map[string]struct{} instead of map[string]bool to eliminate 1-byte per-entry overhead for deduplication set
 	commonPrefixes := make(map[string]struct{})
 	keyCount := 0
 	truncated := false
-	// last emitted element (used to build the continuation token on truncation).
 	lastKind := byte(continuationKindKey)
 	lastToken := ""
-
 	var timeBuf [32]byte
-	emitContents := func(file common.FileMetadata, key string) {
-		buf.WriteString(`<Contents>`)
-		buf.WriteString(`<Key>`)
-		xmlEscape(&buf, key)
-		buf.WriteString(`</Key>`)
-		buf.WriteString(`<LastModified>`)
-		// ⚡ Bolt: Eliminate string allocation in formatLastModified by using AppendFormat with a stack-allocated buffer to write directly into the XML builder.
-		t := time.Unix(0, file.ModTime).UTC()
-		buf.Write(t.AppendFormat(timeBuf[:0], "2006-01-02T15:04:05.000Z"))
-		buf.WriteString(`</LastModified>`)
-		buf.WriteString(`<ETag>"`)
-		xmlEscape(&buf, file.Hash)
-		buf.WriteString(`"</ETag>`)
-		if fetchOwner {
-			buf.WriteString(`<Owner>`)
-			buf.WriteString(`<ID>momo</ID>`)
-			buf.WriteString(`<DisplayName>momo</DisplayName>`)
-			buf.WriteString(`</Owner>`)
-		}
-		buf.WriteString(`<Size>`)
-		buf.Write(strconv.AppendInt(intBuf[:0], file.Size, 10))
-		buf.WriteString(`</Size>`)
-		buf.WriteString(`<StorageClass>STANDARD</StorageClass>`)
-		buf.WriteString(`</Contents>`)
-	}
 
 	for _, file := range files {
-		// 🛡️ Sentinel: Validate that the metadata fields conform to the project's strict size limits (64 bytes)
-		// to protect the XML buffer against oversized payloads or corrupted database inputs (Rule 32).
-		if len(file.Name) > 64 || len(file.Hash) > 64 {
+		if invalidListV2File(file) {
 			log.Printf("WARNING: Skipping malformed metadata entry in FormatListObjectsV2XML (Name length: %d, Hash length: %d)", len(file.Name), len(file.Hash))
 			continue
 		}
-
 		key := file.Name
-
-		// Resume-after: skip everything at or before the resume position.
-		if resumeKey != "" {
-			if resumePrefixMode {
-				// Skip the whole already-emitted CommonPrefix group.
-				if strings.HasPrefix(key, resumeKey) || key < resumeKey {
-					continue
-				}
-			} else {
-				if key <= resumeKey {
-					continue
-				}
-			}
-		}
-
-		if prefix != "" && !strings.HasPrefix(key, prefix) {
+		if skipListV2Key(key, prefix, resumeKey, resumePrefixMode) {
 			continue
 		}
-
 		if delimiter != "" {
-			relativeKey := key[len(prefix):]
-			delimIdx := strings.Index(relativeKey, delimiter)
-			if delimIdx != -1 {
-				subPrefix := prefix + relativeKey[:delimIdx+1]
-				if _, ok := commonPrefixes[subPrefix]; ok {
+			if subPrefix, ok := listV2SubPrefix(key, prefix, delimiter); ok {
+				if _, seen := commonPrefixes[subPrefix]; seen {
 					continue
 				}
 				if maxKeys > 0 && keyCount >= maxKeys {
@@ -2765,18 +2709,113 @@ func FormatListObjectsV2XML(bucketName, prefix, delimiter string, maxKeys int, s
 				continue
 			}
 		}
-
 		if maxKeys > 0 && keyCount >= maxKeys {
 			truncated = true
 			break
 		}
-
-		emitContents(file, key)
+		writeListV2Contents(&buf, file, key, fetchOwner, intBuf[:0], timeBuf[:0])
 		lastKind = continuationKindKey
 		lastToken = key
 		keyCount++
 	}
 
+	writeListV2CommonPrefixes(&buf, commonPrefixes)
+	nextToken = writeListV2Footer(&buf, intBuf[:0], truncated, keyCount, lastKind, lastToken)
+	return buf.Bytes(), nextToken, nil
+}
+
+func validateListV2Args(bucketName, prefix, delimiter, startAfter string) error {
+	// 🛡️ Rule 35: Validate input strings for length limits (64 bytes) before writing to the bytes.Buffer.
+	if len(bucketName) > 64 || len(prefix) > 64 || len(delimiter) > 64 || len(startAfter) > 1024 {
+		return fmt.Errorf("FormatListObjectsV2XML input length exceeds limit: %w", syscall.EINVAL)
+	}
+	return nil
+}
+
+func resolveListV2Resume(startAfter string) (string, bool) {
+	if startAfter == "" {
+		return "", false
+	}
+	if kind, key, ok := decodeContinuationToken(startAfter); ok {
+		return key, kind == continuationKindPrefix
+	}
+	return startAfter, false
+}
+
+func writeListV2Header(buf *bytes.Buffer, bucketName, prefix, delimiter string, maxKeys int, intBuf []byte) {
+	buf.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
+	buf.WriteString(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+	buf.WriteString(`<Name>`)
+	xmlEscape(buf, bucketName)
+	buf.WriteString(`</Name>`)
+	buf.WriteString(`<Prefix>`)
+	xmlEscape(buf, prefix)
+	buf.WriteString(`</Prefix>`)
+	if delimiter != "" {
+		buf.WriteString(`<Delimiter>`)
+		xmlEscape(buf, delimiter)
+		buf.WriteString(`</Delimiter>`)
+	}
+	buf.WriteString(`<MaxKeys>`)
+	buf.Write(strconv.AppendInt(intBuf, int64(maxKeys), 10))
+	buf.WriteString(`</MaxKeys>`)
+}
+
+func invalidListV2File(file common.FileMetadata) bool {
+	// 🛡️ Sentinel: Validate that the metadata fields conform to the project's strict size limits (64 bytes)
+	// to protect the XML buffer against oversized payloads or corrupted database inputs (Rule 32).
+	return len(file.Name) > 64 || len(file.Hash) > 64
+}
+
+func skipListV2Key(key, prefix, resumeKey string, resumePrefixMode bool) bool {
+	if prefix != "" && !strings.HasPrefix(key, prefix) {
+		return true
+	}
+	if resumeKey == "" {
+		return false
+	}
+	if resumePrefixMode {
+		return strings.HasPrefix(key, resumeKey) || key < resumeKey
+	}
+	return key <= resumeKey
+}
+
+func listV2SubPrefix(key, prefix, delimiter string) (string, bool) {
+	relativeKey := key[len(prefix):]
+	delimIdx := strings.Index(relativeKey, delimiter)
+	if delimIdx == -1 {
+		return "", false
+	}
+	return prefix + relativeKey[:delimIdx+1], true
+}
+
+func writeListV2Contents(buf *bytes.Buffer, file common.FileMetadata, key string, fetchOwner bool, intBuf, timeBuf []byte) {
+	buf.WriteString(`<Contents>`)
+	buf.WriteString(`<Key>`)
+	xmlEscape(buf, key)
+	buf.WriteString(`</Key>`)
+	buf.WriteString(`<LastModified>`)
+	// ⚡ Bolt: Eliminate string allocation in formatLastModified by using AppendFormat with a stack-allocated buffer to write directly into the XML builder.
+	t := time.Unix(0, file.ModTime).UTC()
+	buf.Write(t.AppendFormat(timeBuf, "2006-01-02T15:04:05.000Z"))
+	buf.WriteString(`</LastModified>`)
+	buf.WriteString(`<ETag>"`)
+	xmlEscape(buf, file.Hash)
+	buf.WriteString(`"</ETag>`)
+	if fetchOwner {
+		buf.WriteString(`<Owner>`)
+		buf.WriteString(`<ID>momo</ID>`)
+		buf.WriteString(`<DisplayName>momo</DisplayName>`)
+		buf.WriteString(`</Owner>`)
+	}
+	buf.WriteString(`<Size>`)
+	buf.Write(strconv.AppendInt(intBuf, file.Size, 10))
+	buf.WriteString(`</Size>`)
+	buf.WriteString(`<StorageClass>STANDARD</StorageClass>`)
+	buf.WriteString(`</Contents>`)
+}
+
+func writeListV2CommonPrefixes(buf *bytes.Buffer, commonPrefixes map[string]struct{}) {
 	// Emit CommonPrefixes in stable (sorted) order for reproducible output.
 	sortedPrefixes := make([]string, 0, len(commonPrefixes))
 	for cp := range commonPrefixes {
@@ -2786,11 +2825,13 @@ func FormatListObjectsV2XML(bucketName, prefix, delimiter string, maxKeys int, s
 	for _, cp := range sortedPrefixes {
 		buf.WriteString(`<CommonPrefixes>`)
 		buf.WriteString(`<Prefix>`)
-		xmlEscape(&buf, cp)
+		xmlEscape(buf, cp)
 		buf.WriteString(`</Prefix>`)
 		buf.WriteString(`</CommonPrefixes>`)
 	}
+}
 
+func writeListV2Footer(buf *bytes.Buffer, intBuf []byte, truncated bool, keyCount int, lastKind byte, lastToken string) string {
 	buf.WriteString(`<IsTruncated>`)
 	if truncated {
 		buf.WriteString(`true`)
@@ -2798,20 +2839,19 @@ func FormatListObjectsV2XML(bucketName, prefix, delimiter string, maxKeys int, s
 		buf.WriteString(`false`)
 	}
 	buf.WriteString(`</IsTruncated>`)
-
 	buf.WriteString(`<KeyCount>`)
-	buf.Write(strconv.AppendInt(intBuf[:0], int64(keyCount), 10))
+	buf.Write(strconv.AppendInt(intBuf, int64(keyCount), 10))
 	buf.WriteString(`</KeyCount>`)
-
-	if truncated && lastToken != "" {
-		nextToken = encodeContinuationToken(lastKind, lastToken)
-		buf.WriteString(`<NextContinuationToken>`)
-		xmlEscape(&buf, nextToken)
-		buf.WriteString(`</NextContinuationToken>`)
+	if !truncated || lastToken == "" {
+		buf.WriteString(`</ListBucketResult>`)
+		return ""
 	}
-
+	nextToken := encodeContinuationToken(lastKind, lastToken)
+	buf.WriteString(`<NextContinuationToken>`)
+	xmlEscape(buf, nextToken)
+	buf.WriteString(`</NextContinuationToken>`)
 	buf.WriteString(`</ListBucketResult>`)
-	return buf.Bytes(), nextToken, nil
+	return nextToken
 }
 
 // ⚡ Bolt: Optimize XML escaping by replacing strings.IndexAny with a direct boolean
@@ -2997,31 +3037,38 @@ func sanitizeS3HeaderValue(v string) string {
 // (lowercase); appendS3MetaHeaders emits them back on GET/HEAD.
 func collectS3Headers(req *http.Request) map[string]string {
 	var headers map[string]string
-	addHeader := func(key, value string) {
-		value = sanitizeS3HeaderValue(value)
-		if value == "" {
-			return
-		}
-		if headers == nil {
-			headers = make(map[string]string)
-		}
-		headers[key] = value
-	}
 	for _, h := range s3standardHeaders {
 		if v := req.Header.Get(h); v != "" {
-			addHeader(strings.ToLower(h), v)
+			setS3Header(&headers, strings.ToLower(h), v)
 		}
 	}
-	// Issue #820 (Tier P2) / #903: capture integrity checksum headers so a
-	// supplied checksum is persisted at rest and echoed on GET/HEAD, and the
-	// algorithm marker is recorded so the centralized verifier
-	// (ChecksumExpectations) can derive value+algorithm. The marker is set from
-	// an explicit X-Amz-Checksum-Algorithm if present, else inferred from which
-	// x-amz-checksum-<algo> value header was supplied.
+	collectChecksumS3Headers(req, &headers)
+	collectMetaS3Headers(req, &headers)
+	return headers
+}
+
+func setS3Header(headers *map[string]string, key, value string) {
+	value = sanitizeS3HeaderValue(value)
+	if value == "" {
+		return
+	}
+	if *headers == nil {
+		*headers = make(map[string]string)
+	}
+	(*headers)[key] = value
+}
+
+// Issue #820 (Tier P2) / #903: capture integrity checksum headers so a
+// supplied checksum is persisted at rest and echoed on GET/HEAD, and the
+// algorithm marker is recorded so the centralized verifier
+// (ChecksumExpectations) can derive value+algorithm. The marker is set from
+// an explicit X-Amz-Checksum-Algorithm if present, else inferred from which
+// x-amz-checksum-<algo> value header was supplied.
+func collectChecksumS3Headers(req *http.Request, headers *map[string]string) {
 	seenAlgo := ""
 	for _, h := range checksumRequestHeaders {
 		if v := req.Header.Get(h.header); v != "" {
-			addHeader(checksumHeaderFor(h.algo), v)
+			setS3Header(headers, checksumHeaderFor(h.algo), v)
 			if seenAlgo == "" {
 				seenAlgo = h.algo
 			}
@@ -3033,18 +3080,20 @@ func collectS3Headers(req *http.Request) map[string]string {
 		}
 	}
 	if seenAlgo != "" {
-		addHeader(s3HeaderChecksumAlgo, seenAlgo)
+		setS3Header(headers, s3HeaderChecksumAlgo, seenAlgo)
 	}
+}
+
+func collectMetaS3Headers(req *http.Request, headers *map[string]string) {
 	for name, values := range req.Header {
 		if !strings.HasPrefix(name, "X-Amz-Meta-") {
 			continue
 		}
 		key := "x-amz-meta-" + strings.ToLower(strings.TrimPrefix(name, "X-Amz-Meta-"))
 		for _, v := range values {
-			addHeader(key, v)
+			setS3Header(headers, key, v)
 		}
 	}
-	return headers
 }
 
 // sseHonestBoundary guides clients on momo's real security model so the emit
@@ -3217,7 +3266,7 @@ func (m *S3Communicator) aliasCopy(key, srcKey string, rc io.Reader) (common.Fil
 	srcMeta, gerr := m.store.GetMeta(srcKey)
 	if gerr != nil {
 		_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", srcKey)
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, srcKey)
 		return common.FileMetadata{}, fmt.Errorf("failed to read source metadata %q: %w", srcKey, gerr)
 	}
 
@@ -3229,7 +3278,7 @@ func (m *S3Communicator) aliasCopy(key, srcKey string, rc io.Reader) (common.Fil
 			_, _ = writeS3Error(m.conn, http.StatusInsufficientStorage, "InsufficientStorage", s3MsgInsufficientStorage, key)
 			return srcMeta, fmt.Errorf("failed to copy file %q: %w", key, err)
 		}
-		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", key)
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
 		return srcMeta, fmt.Errorf("failed to copy file %q: %w", key, err)
 	}
 
@@ -3289,7 +3338,7 @@ func (m *S3Communicator) copySourceTarget(copySource, destKey string) (srcKey st
 func (m *S3Communicator) fetchCopySource(srcKey string) (rc io.ReadCloser, size int64, ok bool) {
 	if m.store == nil {
 		_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 		return nil, 0, false
 	}
 	rc, meta, err := m.store.Get(srcKey)
@@ -3301,7 +3350,7 @@ func (m *S3Communicator) fetchCopySource(srcKey string) (rc io.ReadCloser, size 
 			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchKey", "The specified source key does not exist.", srcKey)
 			return nil, 0, false
 		}
-		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", srcKey)
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, srcKey)
 		return nil, 0, false
 	}
 	return rc, meta.Size, true
@@ -3353,7 +3402,7 @@ func (m *S3Communicator) handleUploadPartCopy(req *http.Request, bucket, key, co
 	if start > 0 || length != srcSize {
 		if _, serr := io.CopyN(io.Discard, rc, start); serr != nil && start > 0 {
 			_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", srcKey)
+			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, srcKey)
 			return 0, 0, fmt.Errorf("upload part copy skip: %w", serr)
 		}
 		body = io.LimitReader(rc, length)
@@ -3540,72 +3589,32 @@ func parseDeleteObjectsBody(body []byte) ([]string, error) {
 // and the per-key results are aggregated into DeleteResult XML (AWS returns 200
 // even when keys are missing). No momo framing is emitted for the batch itself.
 func (m *S3Communicator) handleBatchDelete(bucket string, req *http.Request) (int, int64, error) {
-	if !m.validBucket(bucket) {
-		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-		return 0, 0, ErrRequestHandled
-	}
-
-	body, err := io.ReadAll(io.LimitReader(req.Body, maxDeleteBodyBytes+1))
+	keys, err := m.readBatchDeleteKeys(bucket, req)
 	if err != nil {
-		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest", "Error parsing request body:", "")
-		return 0, 0, ErrRequestHandled
-	}
-	req.Body.Close()
-	if len(body) > maxDeleteBodyBytes {
-		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		writeS3Error(m.conn, http.StatusBadRequest, "MalformedXML", "The request body is too large.", "")
-		return 0, 0, ErrRequestHandled
-	}
-
-	keys, err := parseDeleteObjectsBody(body)
-	if err != nil {
-		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		writeS3Error(m.conn, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", "")
 		return 0, 0, ErrRequestHandled
 	}
 
 	deleted := make([]string, 0, len(keys))
 	var errs []s3DeleteError
+	var release []func()
+	defer func() {
+		for _, rel := range release {
+			if rel != nil {
+				rel()
+			}
+		}
+	}()
 	for _, k := range keys {
-		if strings.Contains(k, "..") || strings.Contains(k, "\\") {
-			errs = append(errs, s3DeleteError{Key: k, Code: "InvalidArgument", Message: "Invalid key."})
+		ok, delErr, rel := m.deleteBatchKey(bucket, k)
+		if rel != nil {
+			release = append(release, rel)
+		}
+		if delErr != nil {
+			errs = append(errs, *delErr)
 			continue
 		}
-		// R5 phase 4: time per-key delete only when histograms are armed.
-		var delStart time.Time
-		if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
-			delStart = time.Now()
-		}
-		var leaseErr error
-		if m.leaseAcquirer != nil {
-			leaseErr = m.leaseAcquirer.AcquireLease(k, 10*time.Second)
-			if leaseErr == nil {
-				defer m.leaseAcquirer.ReleaseLease(k)
-			}
-		}
-		if leaseErr != nil {
-			errs = append(errs, s3DeleteError{Key: k, Code: "ServiceUnavailable", Message: "The request could not be completed because the resource is locked by another request."})
-			continue
-		}
-		if delErr := m.store.Delete(k); delErr != nil {
-			errs = append(errs, s3DeleteError{Key: k, Code: "InternalError", Message: "The request failed due to an internal error."})
-			continue
-		}
-		// Propagate delete to all peers via scatter-gather (best-effort).
-		if m.deletePropagator != nil {
-			if pErr := m.deletePropagator.PropagateDelete(k, 5*time.Second); pErr != nil {
-				log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(k), pErr)
-			}
-		}
-		deleted = append(deleted, k)
-		// R10 Phase 3 (#938): fire ObjectRemoved notifications per deleted key.
-		m.dispatchNotification(bucket, k, "", storage.EventObjectRemovedDelete)
-		if !delStart.IsZero() {
-			if lr, ok := m.metricsHook.(LatencyRecorder); ok {
-				lr.RecordRequestLatency("delete", time.Since(delStart))
-			}
+		if ok {
+			deleted = append(deleted, k)
 		}
 	}
 	if m.metricsHook != nil {
@@ -3613,11 +3622,79 @@ func (m *S3Communicator) handleBatchDelete(bucket string, req *http.Request) (in
 	}
 
 	xmlBytes := FormatDeleteObjectsResultXML(deleted, errs)
-	m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
 		return 0, 0, werr
 	}
 	return 0, 0, ErrRequestHandled
+}
+
+func (m *S3Communicator) readBatchDeleteKeys(bucket string, req *http.Request) ([]string, error) {
+	if !m.validBucket(bucket) {
+		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
+		return nil, ErrRequestHandled
+	}
+	body, err := io.ReadAll(io.LimitReader(req.Body, maxDeleteBodyBytes+1))
+	if err != nil {
+		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest", "Error parsing request body:", "")
+		return nil, ErrRequestHandled
+	}
+	req.Body.Close()
+	if len(body) > maxDeleteBodyBytes {
+		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		writeS3Error(m.conn, http.StatusBadRequest, "MalformedXML", "The request body is too large.", "")
+		return nil, ErrRequestHandled
+	}
+	keys, err := parseDeleteObjectsBody(body)
+	if err != nil {
+		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		writeS3Error(m.conn, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.", "")
+		return nil, ErrRequestHandled
+	}
+	return keys, nil
+}
+
+func (m *S3Communicator) deleteBatchKey(bucket, k string) (bool, *s3DeleteError, func()) {
+	if strings.Contains(k, "..") || strings.Contains(k, "\\") {
+		return false, &s3DeleteError{Key: k, Code: "InvalidArgument", Message: "Invalid key."}, nil
+	}
+	// R5 phase 4: time per-key delete only when histograms are armed.
+	var delStart time.Time
+	if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
+		delStart = time.Now()
+	}
+	releaseLease, err := m.acquireDeleteLease(k)
+	if err != nil {
+		return false, &s3DeleteError{Key: k, Code: "ServiceUnavailable", Message: "The request could not be completed because the resource is locked by another request."}, nil
+	}
+	if delErr := m.store.Delete(k); delErr != nil {
+		return false, &s3DeleteError{Key: k, Code: "InternalError", Message: s3MsgInternalError}, releaseLease
+	}
+	if m.deletePropagator != nil {
+		if pErr := m.deletePropagator.PropagateDelete(k, 5*time.Second); pErr != nil {
+			log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(k), pErr)
+		}
+	}
+	// R10 Phase 3 (#938): fire ObjectRemoved notifications per deleted key.
+	m.dispatchNotification(bucket, k, "", storage.EventObjectRemovedDelete)
+	if !delStart.IsZero() {
+		if lr, ok := m.metricsHook.(LatencyRecorder); ok {
+			lr.RecordRequestLatency("delete", time.Since(delStart))
+		}
+	}
+	return true, nil, releaseLease
+}
+
+func (m *S3Communicator) acquireDeleteLease(k string) (func(), error) {
+	if m.leaseAcquirer == nil {
+		return nil, nil
+	}
+	if err := m.leaseAcquirer.AcquireLease(k, 10*time.Second); err != nil {
+		return nil, err
+	}
+	return func() { _ = m.leaseAcquirer.ReleaseLease(k) }, nil
 }
 
 // FormatCopyObjectResultXML constructs the S3 CopyObject Success result body.
@@ -3674,57 +3751,68 @@ func parseS3Range(rangeHeader string, size int64) (start, end int64, serveRange,
 	if strings.Contains(spec, ",") {
 		return 0, 0, false, false
 	}
-
 	// ⚡ Bolt: scan with strings.IndexByte instead of strings.SplitN so parsing Range header allocates zero heap.
 	idx := strings.IndexByte(spec, '-')
 	if idx < 0 {
 		return 0, 0, false, false // malformed: ignore the header
 	}
 	startStr, endStr := strings.TrimSpace(spec[:idx]), strings.TrimSpace(spec[idx+1:])
+	return resolveS3Range(startStr, endStr, size)
+}
 
-	parseInt := func(s string) (int64, bool) {
-		if s == "" {
-			return 0, false
-		}
-		v, err := strconv.ParseInt(s, 10, 63)
-		if err != nil || v < 0 {
-			return 0, false
-		}
-		return v, true
+func parseS3RangeInt(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
 	}
+	v, err := strconv.ParseInt(s, 10, 63)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
+}
 
+func resolveS3Range(startStr, endStr string, size int64) (start, end int64, serveRange, unsatisfiable bool) {
 	switch {
 	case startStr == "" && endStr == "":
-		// "bytes=-" carries no span and is unsatisfiable.
 		return 0, 0, false, true
 	case startStr == "":
-		// Suffix range: the last endStr bytes of the object.
-		n, ok := parseInt(endStr)
-		if !ok || n == 0 || size == 0 {
-			return 0, 0, false, true
-		}
-		if n > size {
-			n = size
-		}
-		return size - n, size - 1, true, false
+		return resolveS3SuffixRange(endStr, size)
 	case endStr == "":
-		// Open range: from startStr to the end of the object.
-		s, ok := parseInt(startStr)
-		if !ok || size == 0 || s >= size {
-			return 0, 0, false, true
-		}
-		return s, size - 1, true, false
+		return resolveS3OpenRange(startStr, size)
 	default:
-		s, ok1 := parseInt(startStr)
-		e, ok2 := parseInt(endStr)
-		if !ok1 || !ok2 || s >= size || s > e {
-			return 0, 0, false, true
-		}
-		if e >= size {
-			e = size - 1
-		}
-		return s, e, true, false
+		return resolveS3ClosedRange(startStr, endStr, size)
 	}
+}
+
+func resolveS3SuffixRange(endStr string, size int64) (int64, int64, bool, bool) {
+	n, ok := parseS3RangeInt(endStr)
+	if !ok || n == 0 || size == 0 {
+		return 0, 0, false, true
+	}
+	if n > size {
+		n = size
+	}
+	return size - n, size - 1, true, false
+}
+
+func resolveS3OpenRange(startStr string, size int64) (int64, int64, bool, bool) {
+	s, ok := parseS3RangeInt(startStr)
+	if !ok || size == 0 || s >= size {
+		return 0, 0, false, true
+	}
+	return s, size - 1, true, false
+}
+
+func resolveS3ClosedRange(startStr, endStr string, size int64) (int64, int64, bool, bool) {
+	s, ok1 := parseS3RangeInt(startStr)
+	e, ok2 := parseS3RangeInt(endStr)
+	if !ok1 || !ok2 || s >= size || s > e {
+		return 0, 0, false, true
+	}
+	if e >= size {
+		e = size - 1
+	}
+	return s, e, true, false
 }
 
 // etagMatches reports whether the comma-separated entity-tag list in header
@@ -4345,7 +4433,7 @@ func (m *S3Communicator) handleCompleteMultipartUpload(req *http.Request, bucket
 
 	if m.store == nil {
 		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The storage store is not initialized.", "")
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
 		return 0, 0, fmt.Errorf("storage store not initialized")
 	}
 

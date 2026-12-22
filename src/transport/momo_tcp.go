@@ -2,7 +2,6 @@ package transport
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -308,96 +307,17 @@ func (m *MomoTCPCommunicator) HandshakeClient(authToken string, timestamp int64,
 
 // HandshakeServer performs the server-side handshake: receives and validates
 // the client credentials, returning the requested mode and timestamp.
-func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (requestedMode int, timestamp int64, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("CRITICAL: Recovered from panic in HandshakeServer: %v", r)
-			if m != nil {
-				m.Close()
-			}
-			err = fmt.Errorf("panic in HandshakeServer: %v: %w", r, syscall.EIO)
-		}
-	}()
-
-	if m.useChallengeResp {
-		var handshakeBuf [common.TimestampLength + 1]byte
-		if _, err := io.ReadFull(io.LimitReader(m, common.TimestampLength+1), handshakeBuf[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to read handshake: %v: %w", err, syscall.EBADMSG)
-		}
-
-		bufferTimestamp := handshakeBuf[:common.TimestampLength]
-		requestedModeByte := handshakeBuf[common.TimestampLength]
-
-		isPeer, authErr := common.ChallengeResponseServerPeer(m, expectedAuthToken)
-		if authErr != nil {
-			return 0, 0, authErr
-		}
-		m.isPeer = isPeer
-
-		timestamp, err = common.SafeParseInt(bufferTimestamp)
-		if err != nil {
-			return 0, 0, fmt.Errorf("failed to parse timestamp: %v: %w", err, syscall.EBADMSG)
-		}
-
-		if requestedModeByte == 'L' || requestedModeByte == 'D' || requestedModeByte == 'G' || requestedModeByte == 'O' || requestedModeByte == 'F' {
-			requestedMode = int(requestedModeByte)
-		} else {
-			requestedMode = int(requestedModeByte - '0')
-			if requestedMode < 0 || requestedMode > 9 {
-				return 0, 0, fmt.Errorf("invalid requested mode: %d: %w", requestedMode, syscall.EBADMSG)
-			}
-		}
-	} else {
-		var handshakeBuf [common.AuthTokenLength + common.TimestampLength + 1]byte
-		if _, err := io.ReadFull(io.LimitReader(m, common.AuthTokenLength+common.TimestampLength+1), handshakeBuf[:]); err != nil {
-			return 0, 0, fmt.Errorf("failed to read handshake: %v: %w", err, syscall.EBADMSG)
-		}
-
-		if len(handshakeBuf) < common.AuthTokenLength+common.TimestampLength+1 {
-			return 0, 0, fmt.Errorf("handshake buffer too small: %w", syscall.EBADMSG)
-		}
-
-		bufferAuthToken := handshakeBuf[:common.AuthTokenLength]
-		bufferTimestamp := handshakeBuf[common.AuthTokenLength : common.AuthTokenLength+common.TimestampLength]
-		requestedModeByte := handshakeBuf[common.AuthTokenLength+common.TimestampLength]
-
-		if subtle.ConstantTimeCompare(bufferAuthToken, expectedAuthToken) == 1 {
-			m.isPeer = false
-		} else if peerToken := common.DerivePeerToken(expectedAuthToken); subtle.ConstantTimeCompare(bufferAuthToken, peerToken) == 1 {
-			m.isPeer = true
-		} else {
-			return 0, 0, syscall.EACCES
-		}
-
-		timestamp, err = common.SafeParseInt(bufferTimestamp)
-		if err != nil {
-			return 0, 0, fmt.Errorf("failed to parse timestamp: %v: %w", err, syscall.EBADMSG)
-		}
-		// 🛡️ issue #657: reject replayed handshakes carrying a stale
-		// timestamp. The plaintext token+timestamp frame has no other
-		// anti-replay mechanism (the challenge-response path already uses a
-		// random per-connection challenge).
-		if !checkHandshakeTimestampFresh(timestamp) {
-			log.Printf("AUDIT: Handshake rejected stale timestamp from %s (freshness)", m.RemoteAddr())
-			return 0, 0, fmt.Errorf("handshake timestamp is not fresh: %w", syscall.EACCES)
-		}
-
-		if requestedModeByte == 'L' || requestedModeByte == 'D' || requestedModeByte == 'G' || requestedModeByte == 'O' || requestedModeByte == 'F' {
-			requestedMode = int(requestedModeByte)
-		} else {
-			requestedMode = int(requestedModeByte - '0')
-			if requestedMode < 0 || requestedMode > 9 {
-				return 0, 0, fmt.Errorf("invalid requested mode: %d: %w", requestedMode, syscall.EBADMSG)
-			}
-		}
+func (m *MomoTCPCommunicator) HandshakeServer(expectedAuthToken []byte) (int, int64, error) {
+	if m == nil {
+		return serverHandshake(nil, expectedAuthToken, false, nil, nil, nil, nil)
 	}
+	return serverHandshake(m, expectedAuthToken, m.useChallengeResp, m.RemoteAddr, func() { _ = m.Close() }, m.setHandshakePeer, m.serveHandshakeControl)
+}
 
-	// 🛡️ Sentinel: Handle non-replication API queries (LIST, DELETE, GET) natively on Momo-TCP.
-	if requestedMode == common.ModeList || requestedMode == common.ModeDelete || requestedMode == common.ModeGet || requestedMode == common.ModeOPRFEval || requestedMode == common.ModeReplicationFeedback {
-		return 0, 0, serveNativeControl(m, &m.nativeControlDeps, requestedMode)
-	}
+func (m *MomoTCPCommunicator) setHandshakePeer(peer bool) { m.isPeer = peer }
 
-	return requestedMode, timestamp, nil
+func (m *MomoTCPCommunicator) serveHandshakeControl(mode int) error {
+	return serveNativeControl(m, &m.nativeControlDeps, mode)
 }
 
 // SendReplicationMode is a helper for HandshakeServer to send the selected mode back.

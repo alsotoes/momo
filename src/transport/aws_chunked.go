@@ -346,14 +346,18 @@ func (r *awsChunkedReader) readHeaderLine() (string, error) {
 		if len(buf) > maxAWSChunkHeaderLine {
 			return "", awsHeaderLineTooLong()
 		}
-		if n := len(buf); n > 0 && buf[n-1] == '\n' {
-			buf = buf[:n-1]
-		}
-		if n := len(buf); n > 0 && buf[n-1] == '\r' {
-			buf = buf[:n-1]
-		}
-		return string(buf), nil
+		return trimAWSHeaderLine(buf), nil
 	}
+}
+
+func trimAWSHeaderLine(buf []byte) string {
+	if n := len(buf); n > 0 && buf[n-1] == '\n' {
+		buf = buf[:n-1]
+	}
+	if n := len(buf); n > 0 && buf[n-1] == '\r' {
+		buf = buf[:n-1]
+	}
+	return string(buf)
 }
 
 func awsHeaderLineTooLong() error {
