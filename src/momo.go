@@ -65,167 +65,236 @@ func main() {
 //	-config: Path to the configuration file (default: "conf/momo.conf").
 //	-mode: Replication mode code for "repl" impersonation.
 func Run() {
-	impersonationPtr := flag.String("imp", "client", "Server, client, metric server, replication changer (repl), backup, or restore impersonation")
-	serverIdPtr := flag.Int("id", -1, "Server daemon id")
-	filePathPtr := flag.String("file", "/tmp/momo", "File path to upload")
-	configPathPtr := flag.String("config", "conf/momo.conf", "Path to the configuration file")
-	config2PathPtr := flag.String("config2", "", "Second configuration file for placement-diff")
-	modePtr := flag.Int("mode", -1, "Replication mode to set (used with -imp repl)")
-	remotePathPtr := flag.String("remote-path", "", "Remote virtual directory path to upload the file to")
-	e2eeKeyPtr := flag.String("e2ee-key", "", "64-hex 256-bit E2EE master key for envelope encrypt/decrypt (client-held, never shared with the server); applies to native client mode and the S3 s3enc/s3dec impersonations")
-	e2eeKeyIDPtr := flag.String("e2ee-key-id", "", "Key identifier stored in the envelope (default: \"default\")")
-	outPathPtr := flag.String("out", "", "Output path for -imp s3enc / s3dec")
-	mountPointPtr := flag.String("fs-mount", "", "Mount point for -imp fs (momofs FUSE)")
-	fsDataPtr := flag.String("fs-data", "", "Optional data directory override for -imp fs (default: daemon data dir from config)")
-	backupOutputPtr := flag.String("backup-output", "", "Output file path for -imp backup")
-	backupCompressPtr := flag.Bool("backup-compress", false, "Compress backup with gzip")
-	restoreInputPtr := flag.String("restore-input", "", "Input backup file path for -imp restore")
-	restoreForcePtr := flag.Bool("restore-force", false, "Overwrite existing database when restoring")
-	flag.Parse()
-
-	cfg, err := common.GetConfig(*configPathPtr)
+	flags := parseMomoFlags()
+	cfg, err := common.GetConfig(flags.configPath)
 	if err != nil {
 		fatalExit(ExitConfigError, "Failed to get config: %v", common.SanitizeLog(err.Error()))
 	}
-
 	common.LogStdOut(cfg.Global.Debug)
+	validateMomoFlags(cfg, flags)
+	dispatchMomoCommand(cfg, flags)
+}
 
-	if (*impersonationPtr == "server") && (*serverIdPtr >= len(cfg.Daemons) || *serverIdPtr < 0) {
+type momoFlags struct {
+	impersonation  string
+	serverID       int
+	filePath       string
+	configPath     string
+	config2Path    string
+	mode           int
+	remotePath     string
+	e2eeKey        string
+	e2eeKeyID      string
+	outPath        string
+	mountPoint     string
+	fsData         string
+	backupOutput   string
+	backupCompress bool
+	restoreInput   string
+	restoreForce   bool
+}
+
+func parseMomoFlags() momoFlags {
+	impersonation := flag.String("imp", "client", "Server, client, metric server, replication changer (repl), backup, or restore impersonation")
+	serverID := flag.Int("id", -1, "Server daemon id")
+	filePath := flag.String("file", "/tmp/momo", "File path to upload")
+	configPath := flag.String("config", "conf/momo.conf", "Path to the configuration file")
+	config2Path := flag.String("config2", "", "Second configuration file for placement-diff")
+	mode := flag.Int("mode", -1, "Replication mode to set (used with -imp repl)")
+	remotePath := flag.String("remote-path", "", "Remote virtual directory path to upload the file to")
+	e2eeKey := flag.String("e2ee-key", "", "64-hex 256-bit E2EE master key for envelope encrypt/decrypt (client-held, never shared with the server); applies to native client mode and the S3 s3enc/s3dec impersonations")
+	e2eeKeyID := flag.String("e2ee-key-id", "", "Key identifier stored in the envelope (default: \"default\")")
+	outPath := flag.String("out", "", "Output path for -imp s3enc / s3dec")
+	mountPoint := flag.String("fs-mount", "", "Mount point for -imp fs (momofs FUSE)")
+	fsData := flag.String("fs-data", "", "Optional data directory override for -imp fs (default: daemon data dir from config)")
+	backupOutput := flag.String("backup-output", "", "Output file path for -imp backup")
+	backupCompress := flag.Bool("backup-compress", false, "Compress backup with gzip")
+	restoreInput := flag.String("restore-input", "", "Input backup file path for -imp restore")
+	restoreForce := flag.Bool("restore-force", false, "Overwrite existing database when restoring")
+	flag.Parse()
+	return momoFlags{
+		impersonation: *impersonation, serverID: *serverID, filePath: *filePath,
+		configPath: *configPath, config2Path: *config2Path, mode: *mode,
+		remotePath: *remotePath, e2eeKey: *e2eeKey, e2eeKeyID: *e2eeKeyID,
+		outPath: *outPath, mountPoint: *mountPoint, fsData: *fsData,
+		backupOutput: *backupOutput, backupCompress: *backupCompress,
+		restoreInput: *restoreInput, restoreForce: *restoreForce,
+	}
+}
+
+func validateMomoFlags(cfg common.Configuration, flags momoFlags) {
+	if flags.impersonation == "server" && (flags.serverID >= len(cfg.Daemons) || flags.serverID < 0) {
 		fatalExit(ExitConfigError, msgIndexOutOfRange)
 	}
-
-	if *impersonationPtr == "repl" && *serverIdPtr != -1 && (*serverIdPtr >= len(cfg.Daemons) || *serverIdPtr < 0) {
+	if flags.impersonation == "repl" && flags.serverID != -1 && (flags.serverID >= len(cfg.Daemons) || flags.serverID < 0) {
 		fatalExit(ExitConfigError, msgIndexOutOfRange)
 	}
+}
 
-	switch *impersonationPtr {
+func dispatchMomoCommand(cfg common.Configuration, flags momoFlags) {
+	switch flags.impersonation {
 	case "client":
-		serverId := *serverIdPtr
-
-		// ⚡ Bolt: Implement dynamic load balancing if no serverId is specified.
-		if serverId == -1 {
-			fileHash, err := common.HashFile(*filePathPtr)
-			if err != nil {
-				fatalExit(ExitCryptoError, "Failed to hash file: %v", err)
-			}
-
-			// Build ClusterMap
-			nodes := make([]*common.Node, len(cfg.Daemons))
-			for i, d := range cfg.Daemons {
-				nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
-			}
-			cmap := &common.ClusterMap{Nodes: nodes}
-
-			// Calculate Primary using CRUSH
-			placement, err := cmap.Placement(fileHash, 1)
-			if err != nil {
-				fatalExit(ExitNetworkError, "Placement failed: %v", err)
-			}
-			serverId = placement[0].ID
-			log.Printf("Selected primary node %d for file %s", serverId, common.SanitizeLog(*filePathPtr))
-		}
-
-		if serverId >= len(cfg.Daemons) || serverId < 0 {
-			fatalExit(ExitConfigError, msgIndexOutOfRange)
-		}
-		// Envelope E2EE (zero-trust): client-held key for the native protocol.
-		// This overrides config values so the CLI flag is the source of truth;
-		// the key never leaves the client and is never persisted to the server.
-		if *e2eeKeyPtr != "" {
-			cfg.Global.E2EEKey = *e2eeKeyPtr
-		}
-		if *e2eeKeyIDPtr != "" {
-			cfg.Global.E2EEKeyID = *e2eeKeyIDPtr
-		}
-		var wg sync.WaitGroup
-		wg.Add(1)
-		uploadErr := client.Connect(&wg, cfg, *filePathPtr, client.ConnectOptions{RemotePath: *remotePathPtr, ServerID: serverId, Timestamp: time.Now().UnixNano(), ReplicationFactor: cfg.Global.ReplicationFactor})
-		wg.Wait()
-		if uploadErr != nil {
-			// Rule 9: never report a stored object that was not stored. The exit
-			// code is what a script sees, so the failure must reach it.
-			fatalExit(ExitNetworkError, "Upload of %s failed: %v", common.SanitizeLog(*filePathPtr), common.SanitizeLog(uploadErr.Error()))
-		}
+		runClientCommand(cfg, flags)
 	case "server":
-		if err := runServer(context.Background(), cfg, *serverIdPtr); err != nil {
-			fatalExit(ExitP2PError, "Server error: %v", common.SanitizeLog(err.Error()))
-		}
+		runServerCommand(cfg, flags)
 	case "placement-diff":
-		if *config2PathPtr == "" {
-			fatalExit(ExitConfigError, "placement-diff requires -config and -config2")
-		}
-		cfgB, bErr := common.GetConfig(*config2PathPtr)
-		if bErr != nil {
-			fatalExit(ExitConfigError, "Failed to get second config: %v", common.SanitizeLog(bErr.Error()))
-		}
-		rep, dErr := common.DiffPlacements(common.NewClusterMap(cfg.Daemons), common.NewClusterMap(cfgB.Daemons), 1000, cfg.Global.ReplicationFactor)
-		if dErr != nil {
-			fatalExit(ExitConfigError, "placement-diff failed: %v", common.SanitizeLog(dErr.Error()))
-		}
-		out, _ := json.MarshalIndent(rep, "", "  ")
-		fmt.Println(string(out))
+		runPlacementDiffCommand(cfg, flags)
 	case "repl":
-		if *modePtr == -1 {
-			fatalExit(ExitConfigError, "Replication mode (-mode) must be specified for 'repl' impersonation")
-		}
-		data := common.ReplicationData{
-			New:       *modePtr,
-			TimeStamp: time.Now().UnixNano(),
-		}
-		jsonBytes, err := json.Marshal(data)
-		if err != nil {
-			fatalExit(ExitCryptoError, "Failed to marshal replication data: %v", err)
-		}
-		factory := transport.NewProtocolFactory(cfg)
-
-		// ⚡ Bolt: Broadcast replication change to all nodes to ensure cluster-wide consistency.
-		// In a balanced primary model, every node needs to know the latest intended mode.
-		if *serverIdPtr == -1 {
-			var wg sync.WaitGroup
-			for i := range cfg.Daemons {
-				wg.Add(1)
-				go func(id int) {
-					defer wg.Done()
-					defer func() {
-						if r := recover(); r != nil {
-							log.Printf("CRITICAL: Panic recovered in Replication Broadcast to node %d: %v", id, r)
-						}
-					}()
-					server.ChangeReplicationModeClient(factory, jsonBytes, id)
-				}(i)
-			}
-			wg.Wait()
-		} else {
-			server.ChangeReplicationModeClient(factory, jsonBytes, *serverIdPtr)
-		}
+		runReplCommand(cfg, flags)
 	case "s3enc", "s3dec":
-		if err := runS3Envelope(*impersonationPtr, *filePathPtr, *outPathPtr, *e2eeKeyPtr, *e2eeKeyIDPtr); err != nil {
-			fatalExit(ExitCryptoError, "S3 envelope error: %v", common.SanitizeLog(err.Error()))
-		}
+		runS3EnvelopeCommand(flags)
 	case "fs":
-		if err := runFuseMount(cfg, *serverIdPtr, *mountPointPtr, *fsDataPtr); err != nil {
-			fatalExit(ExitStorageError, "momofs mount error: %v", common.SanitizeLog(err.Error()))
-		}
+		runFuseCommand(cfg, flags)
 	case "backup":
-		if *backupOutputPtr == "" {
-			fatalExit(ExitConfigError, "-backup-output is required for -imp backup: %v", syscall.EINVAL)
-		}
-		if err := runBackup(cfg, *backupOutputPtr, *backupCompressPtr); err != nil {
-			fatalExit(ExitStorageError, "Backup failed: %v", common.SanitizeLog(err.Error()))
-		}
+		runBackupCommand(cfg, flags)
 	case "restore":
-		if *restoreInputPtr == "" {
-			fatalExit(ExitConfigError, "-restore-input is required for -imp restore: %v", syscall.EINVAL)
-		}
-		if err := runRestore(*restoreInputPtr, *restoreForcePtr); err != nil {
-			fatalExit(ExitStorageError, "Restore failed: %v", common.SanitizeLog(err.Error()))
-		}
+		runRestoreCommand(flags)
 	case "rotate-secrets":
-		if err := runRotateSecrets(cfg, *serverIdPtr); err != nil {
-			fatalExit(ExitCryptoError, "Rotate secrets failed: %v", common.SanitizeLog(err.Error()))
-		}
+		runRotateSecretsCommand(cfg, flags)
 	default:
-		fatalExit(ExitConfigError, "*** ERROR: Option unknown: %s", common.SanitizeLog(*impersonationPtr))
+		fatalExit(ExitConfigError, "*** ERROR: Option unknown: %s", common.SanitizeLog(flags.impersonation))
+	}
+}
+
+func runClientCommand(cfg common.Configuration, flags momoFlags) {
+	serverID := flags.serverID
+	if serverID == -1 {
+		serverID = selectPrimaryServer(cfg, flags.filePath)
+	}
+	if serverID >= len(cfg.Daemons) || serverID < 0 {
+		fatalExit(ExitConfigError, msgIndexOutOfRange)
+	}
+	// Envelope E2EE (zero-trust): client-held key for the native protocol.
+	// This overrides config values so the CLI flag is the source of truth;
+	// the key never leaves the client and is never persisted to the server.
+	if flags.e2eeKey != "" {
+		cfg.Global.E2EEKey = flags.e2eeKey
+	}
+	if flags.e2eeKeyID != "" {
+		cfg.Global.E2EEKeyID = flags.e2eeKeyID
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	uploadErr := client.Connect(&wg, cfg, flags.filePath, client.ConnectOptions{RemotePath: flags.remotePath, ServerID: serverID, Timestamp: time.Now().UnixNano(), ReplicationFactor: cfg.Global.ReplicationFactor})
+	wg.Wait()
+	if uploadErr != nil {
+		// Rule 9: never report a stored object that was not stored. The exit
+		// code is what a script sees, so the failure must reach it.
+		fatalExit(ExitNetworkError, "Upload of %s failed: %v", common.SanitizeLog(flags.filePath), common.SanitizeLog(uploadErr.Error()))
+	}
+}
+
+func selectPrimaryServer(cfg common.Configuration, filePath string) int {
+	// ⚡ Bolt: Implement dynamic load balancing if no serverId is specified.
+	fileHash, err := common.HashFile(filePath)
+	if err != nil {
+		fatalExit(ExitCryptoError, "Failed to hash file: %v", err)
+	}
+	nodes := make([]*common.Node, len(cfg.Daemons))
+	for i, d := range cfg.Daemons {
+		nodes[i] = &common.Node{ID: i, Weight: 1, Addr: d.Host, Domain: d.FailureDomain}
+	}
+	cmap := &common.ClusterMap{Nodes: nodes}
+	placement, err := cmap.Placement(fileHash, 1)
+	if err != nil {
+		fatalExit(ExitNetworkError, "Placement failed: %v", err)
+	}
+	serverID := placement[0].ID
+	log.Printf("Selected primary node %d for file %s", serverID, common.SanitizeLog(filePath))
+	return serverID
+}
+
+func runServerCommand(cfg common.Configuration, flags momoFlags) {
+	if err := runServer(context.Background(), cfg, flags.serverID); err != nil {
+		fatalExit(ExitP2PError, "Server error: %v", common.SanitizeLog(err.Error()))
+	}
+}
+
+func runPlacementDiffCommand(cfg common.Configuration, flags momoFlags) {
+	if flags.config2Path == "" {
+		fatalExit(ExitConfigError, "placement-diff requires -config and -config2")
+	}
+	cfgB, bErr := common.GetConfig(flags.config2Path)
+	if bErr != nil {
+		fatalExit(ExitConfigError, "Failed to get second config: %v", common.SanitizeLog(bErr.Error()))
+	}
+	rep, dErr := common.DiffPlacements(common.NewClusterMap(cfg.Daemons), common.NewClusterMap(cfgB.Daemons), 1000, cfg.Global.ReplicationFactor)
+	if dErr != nil {
+		fatalExit(ExitConfigError, "placement-diff failed: %v", common.SanitizeLog(dErr.Error()))
+	}
+	out, _ := json.MarshalIndent(rep, "", "  ")
+	fmt.Println(string(out))
+}
+
+func runReplCommand(cfg common.Configuration, flags momoFlags) {
+	if flags.mode == -1 {
+		fatalExit(ExitConfigError, "Replication mode (-mode) must be specified for 'repl' impersonation")
+	}
+	data := common.ReplicationData{New: flags.mode, TimeStamp: time.Now().UnixNano()}
+	jsonBytes, err := json.Marshal(data)
+	if err != nil {
+		fatalExit(ExitCryptoError, "Failed to marshal replication data: %v", err)
+	}
+	factory := transport.NewProtocolFactory(cfg)
+	// ⚡ Bolt: Broadcast replication change to all nodes to ensure cluster-wide consistency.
+	// In a balanced primary model, every node needs to know the latest intended mode.
+	if flags.serverID == -1 {
+		broadcastReplicationChange(cfg, factory, jsonBytes)
+		return
+	}
+	server.ChangeReplicationModeClient(factory, jsonBytes, flags.serverID)
+}
+
+func broadcastReplicationChange(cfg common.Configuration, factory *transport.ProtocolFactory, jsonBytes []byte) {
+	var wg sync.WaitGroup
+	for i := range cfg.Daemons {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("CRITICAL: Panic recovered in Replication Broadcast to node %d: %v", id, r)
+				}
+			}()
+			server.ChangeReplicationModeClient(factory, jsonBytes, id)
+		}(i)
+	}
+	wg.Wait()
+}
+
+func runS3EnvelopeCommand(flags momoFlags) {
+	if err := runS3Envelope(flags.impersonation, flags.filePath, flags.outPath, flags.e2eeKey, flags.e2eeKeyID); err != nil {
+		fatalExit(ExitCryptoError, "S3 envelope error: %v", common.SanitizeLog(err.Error()))
+	}
+}
+
+func runFuseCommand(cfg common.Configuration, flags momoFlags) {
+	if err := runFuseMount(cfg, flags.serverID, flags.mountPoint, flags.fsData); err != nil {
+		fatalExit(ExitStorageError, "momofs mount error: %v", common.SanitizeLog(err.Error()))
+	}
+}
+
+func runBackupCommand(cfg common.Configuration, flags momoFlags) {
+	if flags.backupOutput == "" {
+		fatalExit(ExitConfigError, "-backup-output is required for -imp backup: %v", syscall.EINVAL)
+	}
+	if err := runBackup(cfg, flags.backupOutput, flags.backupCompress); err != nil {
+		fatalExit(ExitStorageError, "Backup failed: %v", common.SanitizeLog(err.Error()))
+	}
+}
+
+func runRestoreCommand(flags momoFlags) {
+	if flags.restoreInput == "" {
+		fatalExit(ExitConfigError, "-restore-input is required for -imp restore: %v", syscall.EINVAL)
+	}
+	if err := runRestore(flags.restoreInput, flags.restoreForce); err != nil {
+		fatalExit(ExitStorageError, "Restore failed: %v", common.SanitizeLog(err.Error()))
+	}
+}
+
+func runRotateSecretsCommand(cfg common.Configuration, flags momoFlags) {
+	if err := runRotateSecrets(cfg, flags.serverID); err != nil {
+		fatalExit(ExitCryptoError, "Rotate secrets failed: %v", common.SanitizeLog(err.Error()))
 	}
 }
 
