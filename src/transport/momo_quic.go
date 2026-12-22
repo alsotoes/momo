@@ -322,39 +322,17 @@ func (m *MomoQUICCommunicator) HandshakeClient(authToken string, timestamp int64
 
 // HandshakeServer performs the server-side handshake: receives and validates
 // the client credentials, returning the requested mode and timestamp.
-func (m *MomoQUICCommunicator) HandshakeServer(expectedAuthToken []byte) (requestedMode int, timestamp int64, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("CRITICAL: Recovered from panic in HandshakeServer: %v", r)
-			if m != nil {
-				m.Close()
-			}
-			err = fmt.Errorf("panic in HandshakeServer: %v: %w", r, syscall.EIO)
-		}
-	}()
+func (m *MomoQUICCommunicator) HandshakeServer(expectedAuthToken []byte) (int, int64, error) {
+	if m == nil {
+		return serverHandshake(nil, expectedAuthToken, false, nil, nil, nil, nil)
+	}
+	return serverHandshake(m, expectedAuthToken, m.useChallengeResp, m.RemoteAddr, func() { _ = m.Close() }, m.setHandshakePeer, m.serveHandshakeControl)
+}
 
-	var modeByte byte
-	var isPeer bool
-	if m.useChallengeResp {
-		timestamp, modeByte, isPeer, err = readChallengeHandshake(m, expectedAuthToken)
-	} else {
-		timestamp, modeByte, isPeer, err = readTokenHandshake(m, expectedAuthToken, m.RemoteAddr())
-	}
-	if err != nil {
-		return 0, 0, err
-	}
-	m.isPeer = isPeer
-	requestedMode, err = parseHandshakeRequestedMode(modeByte)
-	if err != nil {
-		return 0, 0, err
-	}
+func (m *MomoQUICCommunicator) setHandshakePeer(peer bool) { m.isPeer = peer }
 
-	// 🛡️ Sentinel: Handle non-replication API queries (LIST, DELETE, GET) natively on Momo-QUIC.
-	if requestedMode == common.ModeList || requestedMode == common.ModeDelete || requestedMode == common.ModeGet || requestedMode == common.ModeOPRFEval || requestedMode == common.ModeReplicationFeedback {
-		return 0, 0, serveNativeControl(m, &m.nativeControlDeps, requestedMode)
-	}
-
-	return requestedMode, timestamp, nil
+func (m *MomoQUICCommunicator) serveHandshakeControl(mode int) error {
+	return serveNativeControl(m, &m.nativeControlDeps, mode)
 }
 
 // SendReplicationMode sends the chosen replication mode back to the client.

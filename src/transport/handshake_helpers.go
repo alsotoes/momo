@@ -75,3 +75,45 @@ func readTokenHandshake(rw io.ReadWriter, expectedAuthToken []byte, remoteAddr n
 	}
 	return timestamp, requestedModeByte, isPeer, nil
 }
+
+func serverHandshake(rw io.ReadWriter, expectedAuthToken []byte, useChallenge bool, remoteAddr func() net.Addr, onPanic func(), setPeer func(bool), serveNative func(int) error) (requestedMode int, timestamp int64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: Recovered from panic in HandshakeServer: %v", r)
+			if onPanic != nil {
+				onPanic()
+			}
+			err = fmt.Errorf("panic in HandshakeServer: %v: %w", r, syscall.EIO)
+		}
+	}()
+
+	var modeByte byte
+	var isPeer bool
+	if useChallenge {
+		timestamp, modeByte, isPeer, err = readChallengeHandshake(rw, expectedAuthToken)
+	} else {
+		timestamp, modeByte, isPeer, err = readTokenHandshake(rw, expectedAuthToken, remoteAddr())
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if setPeer != nil {
+		setPeer(isPeer)
+	}
+	requestedMode, err = parseHandshakeRequestedMode(modeByte)
+	if err != nil {
+		return 0, 0, err
+	}
+	if isNativeControlMode(requestedMode) {
+		if err := serveNative(requestedMode); err != nil {
+			return 0, 0, err
+		}
+		return 0, 0, nil
+	}
+	return requestedMode, timestamp, nil
+}
+
+func isNativeControlMode(mode int) bool {
+	return mode == common.ModeList || mode == common.ModeDelete || mode == common.ModeGet ||
+		mode == common.ModeOPRFEval || mode == common.ModeReplicationFeedback
+}
