@@ -68,6 +68,21 @@ func readAllBuffered(t *testing.T, r *awsChunkedReader) ([]byte, error) {
 	}
 }
 
+func TestAWSHeaderLineErrors(t *testing.T) {
+	oversized := newAWSChunkedReader(bytes.NewReader(bytes.Repeat([]byte("a"), maxAWSChunkHeaderLine+2)), nil, false, 1<<30)
+	if _, err := oversized.readHeaderLine(); !errors.Is(err, syscall.EBADMSG) || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized header: got %v", err)
+	}
+	empty := newAWSChunkedReader(bytes.NewReader(nil), nil, false, 1<<30)
+	if _, err := empty.readHeaderLine(); !errors.Is(err, syscall.EBADMSG) || !strings.Contains(err.Error(), "unexpected EOF") {
+		t.Fatalf("empty header: got %v", err)
+	}
+	truncated := newAWSChunkedReader(bufio.NewReader(strings.NewReader("partial")), nil, false, 1<<30)
+	if _, err := truncated.readHeaderLine(); !errors.Is(err, syscall.EBADMSG) || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("truncated header: got %v", err)
+	}
+}
+
 func TestAWSChunkedReaderSignedDocVector(t *testing.T) {
 	r := newAWSChunkedReader(bufio.NewReader(bytes.NewReader(docWireBody())), docSigningCtx(), false, 1<<30)
 

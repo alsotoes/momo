@@ -917,17 +917,9 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// ?list-type=2 on root keeps the legacy flat-namespace list-all path.
 		if bucket == "" && q.Get(s3QueryListType) == "" {
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			var buf [256]byte
-			b := buf[:0]
 			xmlBytes := FormatListBucketsXML(m.configuredBucket)
-			b = append(b, s3XML200Prefix...)
-			b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
-			b = append(b, "\r\nConnection: close\r\n\r\n"...)
-			if _, err := m.conn.Write(b); err != nil {
-				return 0, 0, fmt.Errorf("failed to write ListBuckets headers: %v: %w", err, syscall.EPIPE)
-			}
-			if _, err := m.conn.Write(xmlBytes); err != nil {
-				return 0, 0, fmt.Errorf("failed to write ListBuckets body: %v: %w", err, syscall.EPIPE)
+			if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
+				return 0, 0, werr
 			}
 			return 0, 0, ErrRequestHandled
 		}
@@ -941,17 +933,9 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 					return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
 				}
 				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				var buf [256]byte
-				b := buf[:0]
 				xmlBytes := FormatGetBucketLocationXML("")
-				b = append(b, s3XML200Prefix...)
-				b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
-				b = append(b, "\r\nConnection: close\r\n\r\n"...)
-				if _, err := m.conn.Write(b); err != nil {
-					return 0, 0, fmt.Errorf("failed to write GetBucketLocation headers: %v: %w", err, syscall.EPIPE)
-				}
-				if _, err := m.conn.Write(xmlBytes); err != nil {
-					return 0, 0, fmt.Errorf("failed to write GetBucketLocation body: %v: %w", err, syscall.EPIPE)
+				if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
+					return 0, 0, werr
 				}
 				return 0, 0, ErrRequestHandled
 			}
@@ -1042,18 +1026,8 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			}
 
 			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			// ⚡ Bolt: Eliminate http.Response allocation and bytes.Buffer using stack buffer direct write
-			var buf [256]byte
-			b := buf[:0]
-			b = append(b, s3XML200Prefix...)
-			b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
-			b = append(b, "\r\nConnection: close\r\n\r\n"...)
-
-			if _, err := m.conn.Write(b); err != nil {
-				return 0, 0, fmt.Errorf("failed to write XML list response headers: %v: %w", err, syscall.EPIPE)
-			}
-			if _, err := m.conn.Write(xmlBytes); err != nil {
-				return 0, 0, fmt.Errorf("failed to write XML list response: %v: %w", err, syscall.EPIPE)
+			if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
+				return 0, 0, werr
 			}
 			if !listStart.IsZero() {
 				if lr, ok := m.metricsHook.(LatencyRecorder); ok {
@@ -3506,16 +3480,8 @@ func (m *S3Communicator) handleCopyObject(bucket, key, copySource string) (int, 
 
 	xmlBytes := FormatCopyObjectResultXML(srcMeta.Hash, srcMeta.ModTime)
 	_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	var hbuf [256]byte
-	hb := hbuf[:0]
-	hb = append(hb, s3XML200Prefix...)
-	hb = strconv.AppendInt(hb, int64(len(xmlBytes)), 10)
-	hb = append(hb, "\r\nConnection: close\r\n\r\n"...)
-	if _, err := m.conn.Write(hb); err != nil {
-		return 0, 0, fmt.Errorf("failed to write CopyObject headers: %v: %w", err, syscall.EPIPE)
-	}
-	if _, err := m.conn.Write(xmlBytes); err != nil {
-		return 0, 0, fmt.Errorf("failed to write CopyObject body: %v: %w", err, syscall.EPIPE)
+	if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
+		return 0, 0, werr
 	}
 	return 0, 0, ErrRequestHandled
 }
@@ -3639,16 +3605,8 @@ func (m *S3Communicator) handleBatchDelete(bucket string, req *http.Request) (in
 
 	xmlBytes := FormatDeleteObjectsResultXML(deleted, errs)
 	m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	var hbuf [256]byte
-	hb := hbuf[:0]
-	hb = append(hb, s3XML200Prefix...)
-	hb = strconv.AppendInt(hb, int64(len(xmlBytes)), 10)
-	hb = append(hb, "\r\nConnection: close\r\n\r\n"...)
-	if _, err := m.conn.Write(hb); err != nil {
-		return 0, 0, fmt.Errorf("failed to write DeleteObjects headers: %v: %w", err, syscall.EPIPE)
-	}
-	if _, err := m.conn.Write(xmlBytes); err != nil {
-		return 0, 0, fmt.Errorf("failed to write DeleteObjects body: %v: %w", err, syscall.EPIPE)
+	if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
+		return 0, 0, werr
 	}
 	return 0, 0, ErrRequestHandled
 }

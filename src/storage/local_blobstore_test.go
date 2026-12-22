@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -279,5 +280,53 @@ func TestLocalBlobStore_PutBlobSurfacesSourceReadError(t *testing.T) {
 		if bytes.HasPrefix([]byte(e.Name()), []byte("blob-")) && bytes.HasSuffix([]byte(e.Name()), []byte(".tmp")) {
 			t.Errorf("Temp file leaked after PutBlob error: %s", e.Name())
 		}
+	}
+}
+
+func TestPutBlobFailureMapping(t *testing.T) {
+	permErr := &os.PathError{Op: "open", Path: "x", Err: syscall.EACCES}
+	cases := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"fs permission", putBlobFSFailure("create tiered dir", permErr), syscall.EACCES},
+		{"fs enospc", putBlobFSFailure("create temp file", syscall.ENOSPC), syscall.ENOSPC},
+		{"fs default", putBlobFSFailure("flush blob", syscall.EIO), syscall.EIO},
+		{"write enospc", putBlobWriteFailure("fsync blob", syscall.ENOSPC), syscall.ENOSPC},
+		{"write default", putBlobWriteFailure("fsync blob", syscall.EIO), syscall.EIO},
+	}
+	for _, tc := range cases {
+		if !errors.Is(tc.err, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, tc.err, tc.want)
+		}
+	}
+}
+
+func TestLocalBlobStore_PutBlobSetupErrors(t *testing.T) {
+	tmp := t.TempDir()
+	blocker := filepath.Join(tmp, "blocker")
+	if err := os.WriteFile(blocker, []byte("file"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	store := &LocalBlobStore{base: blocker}
+	if err := store.PutBlob("abcdef", bytes.NewReader([]byte("x"))); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("MkdirAll failure: got %v, want EIO", err)
+	}
+
+	if os.Geteuid() == 0 {
+		return
+	}
+	base := filepath.Join(tmp, "readonly")
+	if err := os.MkdirAll(filepath.Join(base, "blobs", "ab", "cd", "ef"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(base, 0755) }()
+	store = &LocalBlobStore{base: base}
+	if err := store.PutBlob("abcdef", bytes.NewReader([]byte("x"))); !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("CreateTemp failure: got %v, want EACCES", err)
 	}
 }
