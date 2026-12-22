@@ -981,17 +981,24 @@ func (s *CASStore) getMetaLocal(name string) (meta common.FileMetadata, err erro
 	return s.readMetaLocalTx(name)
 }
 
-// readMetaLocalTx reads one record from the local database.
+// readMetaLocalTx reads one record from the local database. One bbolt View
+// covers name lookup, object metadata, path, and modtime (hot HEAD/query path).
 func (s *CASStore) readMetaLocalTx(name string) (common.FileMetadata, error) {
-	hash, err := s.lookupHash(name)
-	if err != nil {
-		return common.FileMetadata{}, err
-	}
+	var hash string
 	var size int64
 	var remotePath string
 	var modTime int64
-	err = s.db.View(func(tx *bbolt.Tx) error {
-		val := tx.Bucket(bucketObjects).Get([]byte(hash))
+	nameBytes := []byte(name)
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		if tx.Bucket(bucketTombstones).Get(nameBytes) != nil {
+			return syscall.ENOENT
+		}
+		h := tx.Bucket(bucketNamespace).Get(nameBytes)
+		if h == nil {
+			return syscall.ENOENT
+		}
+		hash = string(h)
+		val := tx.Bucket(bucketObjects).Get(h)
 		if val == nil {
 			return fmt.Errorf("metadata missing for hash %s: %w", hash, syscall.ENOENT)
 		}
@@ -1003,10 +1010,10 @@ func (s *CASStore) readMetaLocalTx(name string) (common.FileMetadata, error) {
 		if size < 0 {
 			return fmt.Errorf("invalid size %d for hash %s: %w", size, hash, syscall.EBADMSG)
 		}
-		if p := tx.Bucket(bucketPaths).Get([]byte(name)); p != nil {
+		if p := tx.Bucket(bucketPaths).Get(nameBytes); p != nil {
 			remotePath = string(p)
 		}
-		if mt := tx.Bucket(bucketModTimes).Get([]byte(name)); len(mt) >= 8 {
+		if mt := tx.Bucket(bucketModTimes).Get(nameBytes); len(mt) >= 8 {
 			modTime = int64(binary.BigEndian.Uint64(mt[:8]))
 		}
 		return nil
@@ -1015,27 +1022,6 @@ func (s *CASStore) readMetaLocalTx(name string) (common.FileMetadata, error) {
 		return common.FileMetadata{}, err
 	}
 	return common.FileMetadata{Name: name, Hash: hash, Size: size, RemotePath: remotePath, ModTime: modTime}, nil
-}
-
-// lookupHash resolves a live name to its content hash, honouring tombstones.
-func (s *CASStore) lookupHash(name string) (string, error) {
-	var hash string
-	err := s.db.View(func(tx *bbolt.Tx) error {
-		// Check tombstone first — deleted names should appear as not found.
-		if tx.Bucket(bucketTombstones).Get([]byte(name)) != nil {
-			return syscall.ENOENT
-		}
-		h := tx.Bucket(bucketNamespace).Get([]byte(name))
-		if h == nil {
-			return syscall.ENOENT
-		}
-		hash = string(h)
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return hash, nil
 }
 
 // DistributedMeta is the metadata a replica holds for one name, including the
