@@ -330,3 +330,42 @@ func TestLocalBlobStore_PutBlobSetupErrors(t *testing.T) {
 		t.Fatalf("CreateTemp failure: got %v, want EACCES", err)
 	}
 }
+
+func TestLocalBlobStore_HashValidation(t *testing.T) {
+	store, err := NewLocalBlobStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalBlobStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	if err := store.PutBlob("abc", bytes.NewReader([]byte("ok"))); err != nil {
+		t.Fatalf("short valid hash: %v", err)
+	}
+	if ok, err := store.BlobExists("abc"); err != nil || !ok {
+		t.Fatalf("short valid hash exists: ok=%v err=%v", ok, err)
+	}
+	for _, bad := range []string{"", ".", "..", "......", "aa..bb", "../evil", "a/b", "a\\b", "a\x00b", "hash.dot"} {
+		assertBadBlobHashRejected(t, store, bad)
+	}
+}
+
+func assertBadBlobHashRejected(t *testing.T, store *LocalBlobStore, hash string) {
+	t.Helper()
+	checks := []struct {
+		name string
+		call func() error
+	}{
+		{"PutBlob", func() error { return store.PutBlob(hash, bytes.NewReader([]byte("x"))) }},
+		{"DeleteBlob", func() error { return store.DeleteBlob(hash) }},
+		{"SyncBlob", func() error { return store.SyncBlob(hash) }},
+		{"SyncDir", func() error { return store.SyncDir(hash) }},
+		{"GetBlob", func() error { _, err := store.GetBlob(hash); return err }},
+		{"BlobExists", func() error { _, err := store.BlobExists(hash); return err }},
+		{"BlobSize", func() error { _, err := store.BlobSize(hash); return err }},
+	}
+	for _, tc := range checks {
+		if err := tc.call(); !errors.Is(err, syscall.EINVAL) {
+			t.Errorf("%s(%q): got %v, want EINVAL", tc.name, hash, err)
+		}
+	}
+}
