@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 
 	"github.com/alsotoes/momo/src/common"
@@ -25,6 +26,24 @@ type LocalBlobStore struct {
 	// barrier owns durability at the ack boundary (fsync / group-commit /
 	// none) instead of double-fsyncing.
 	syncEnabled bool
+}
+
+// ⚡ Bolt: pool the 64 KiB write buffer so small PutBlob calls do not allocate
+// a fresh buffer per object (small-object writes previously allocated 64 KiB
+// for every blob regardless of payload size).
+var blobWriterPool = sync.Pool{
+	New: func() any { return bufio.NewWriterSize(io.Discard, 64*1024) },
+}
+
+func borrowBlobWriter(dst io.Writer) *bufio.Writer {
+	w := blobWriterPool.Get().(*bufio.Writer)
+	w.Reset(dst)
+	return w
+}
+
+func releaseBlobWriter(w *bufio.Writer) {
+	w.Reset(io.Discard)
+	blobWriterPool.Put(w)
 }
 
 // NewLocalBlobStore creates a new LocalBlobStore rooted at dataDir.
@@ -165,9 +184,10 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 	}
 	tmpPath = tmpFile.Name()
 
-	// ⚡ Bolt: Use a buffered writer to optimize disk I/O and minimize syscalls.
-	writer := bufio.NewWriterSize(tmpFile, 64*1024) // 64KB buffer
+	// ⚡ Bolt: pooled 64 KiB buffered writer (see blobWriterPool).
+	writer := borrowBlobWriter(tmpFile)
 	if _, err := io.Copy(writer, content); err != nil {
+		releaseBlobWriter(writer)
 		tmpFile.Close()
 		os.Remove(tmpPath)
 		// Preserve the real error (e.g. a read error from content, or the
@@ -177,6 +197,7 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 	}
 
 	if err := writer.Flush(); err != nil {
+		releaseBlobWriter(writer)
 		tmpFile.Close()
 		os.Remove(tmpPath)
 		if errors.Is(err, syscall.ENOSPC) {
@@ -184,6 +205,7 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		}
 		return fmt.Errorf("storage error: failed to flush blob: %w", syscall.EIO)
 	}
+	releaseBlobWriter(writer)
 
 	// Per-blob fsync is the durable default (R3 fsync mode). The factory
 	// disables it when an R3 durability barrier owns durability at the ack

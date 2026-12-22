@@ -145,3 +145,24 @@ func BenchmarkS3PutSpool(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkLocalWriteSmall measures the per-Put buffered-writer allocation cost
+// for small objects (4 KiB), where the fixed 64 KiB buffer dominates.
+func BenchmarkLocalWriteSmall(b *testing.B) {
+	dir := b.TempDir()
+	bs, err := NewLocalBlobStore(dir)
+	if err != nil {
+		b.Fatalf("NewLocalBlobStore: %v", err)
+	}
+	defer func() { _ = bs.Close() }()
+	bs.SetSyncEnabled(false) // isolate buffered-write allocation from fsync latency
+	data := make([]byte, 4096)
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := bs.PutBlob(fmt.Sprintf("tiny-%d", i), bytes.NewReader(data)); err != nil {
+			b.Fatalf("PutBlob: %v", err)
+		}
+	}
+}
