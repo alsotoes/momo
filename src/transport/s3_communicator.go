@@ -645,11 +645,43 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			log.Printf("CRITICAL: Panic recovered in S3 HandshakeServer: %v", r)
 			err = syscall.EIO
 			if m != nil && m.conn != nil {
-				m.conn.Close()
+				_ = m.conn.Close()
 			}
 		}
 	}()
 
+	req, err := m.readS3HandshakeRequest()
+	if err != nil {
+		return 0, 0, err
+	}
+	closeUnneededRequestBody(req)
+	if err := m.authenticateS3Request(req, expectedAuthToken); err != nil {
+		return 0, 0, err
+	}
+	if err := m.rejectTraversalPath(req); err != nil {
+		return 0, 0, err
+	}
+	if handled, mode, ts, herr := m.routeS3OPRFEval(req); handled {
+		return mode, ts, herr
+	}
+	bucket, key := extractS3BucketAndKey(req)
+	if err := m.rejectUnsupportedSubresources(req, bucket, key); err != nil {
+		return 0, 0, err
+	}
+	if err := m.authorizeS3Request(req, bucket, key); err != nil {
+		return 0, 0, err
+	}
+	if req.Method != "PUT" {
+		return m.dispatchS3NonPut(req, bucket, key)
+	}
+	return m.completeS3PutHandshake(req, bucket, key)
+}
+
+func (m *S3Communicator) setWriteDeadline5() {
+	_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+}
+
+func (m *S3Communicator) readS3HandshakeRequest() (*http.Request, error) {
 	m.connReader.SetLimit(65536)                                           // 🛡️ Bounded Network Loop/Read (Rule 24)
 	defer m.connReader.ClearLimit()                                        // 🛡️ Always clear, even if ReadRequest panics (issue #653)
 	_ = m.conn.SetReadDeadline(time.Now().Add(m.headerTimeoutOrDefault())) // 🛡️ Slowloris mitigation (issue #592)
@@ -657,1134 +689,1397 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 	_ = m.conn.SetReadDeadline(time.Time{})
 	m.connReader.ClearLimit() // clear immediately so body streaming is never limited (issue #653 regression)
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to read handshake request: %v: %w", err, syscall.EBADMSG)
+		return nil, fmt.Errorf("failed to read handshake request: %v: %w", err, syscall.EBADMSG)
 	}
+	return req, nil
+}
+
+func closeUnneededRequestBody(req *http.Request) {
 	// Keep the body open for PUT (upload), for POST ?delete (batch DeleteObjects),
 	// and for the POST /?momo-oprf-eval endpoint (issue #817), whose bodies must
 	// be read inside their handlers.
-	if req.Method != "PUT" {
-		_, hasDelete := req.URL.Query()["delete"]
-		_, isOPRFEval := req.URL.Query()["momo-oprf-eval"]
-		if req.Method != "POST" || (!hasDelete && !isOPRFEval) {
-			req.Body.Close()
-		}
+	if req.Method == "PUT" {
+		return
 	}
+	q := req.URL.Query()
+	_, hasDelete := q["delete"]
+	_, isOPRFEval := q["momo-oprf-eval"]
+	if req.Method != "POST" || (!hasDelete && !isOPRFEval) {
+		_ = req.Body.Close()
+	}
+}
 
+func (m *S3Communicator) authenticateS3Request(req *http.Request, expectedAuthToken []byte) error {
 	authHeader := req.Header.Get("Authorization")
-	var token string
-	isSigV4 := false
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		token = strings.TrimPrefix(authHeader, "Bearer ")
-	} else if strings.HasPrefix(authHeader, "AWS4-HMAC-SHA256 ") {
-		isSigV4 = true
-		components, err := parseSigV4AuthHeader(authHeader)
-		if err != nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusForbidden, "AuthorizationHeaderMalformed", "The authorization header is malformed.", "")
-			return 0, 0, syscall.EACCES
-		}
-		token = components.AccessKey
-	} else if p, ok := parseSigV4QueryAuth(req); ok {
-		isSigV4 = true
-		token = p.AccessKey
-	} else if isPresignedSigV4(req) {
-		// X-Amz-Algorithm present but required presigned params incomplete → 400.
-		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		writeS3Error(m.conn, http.StatusBadRequest, "AuthorizationQueryParametersError", "Query-string authentication parameters are missing or malformed.", "")
-		return 0, 0, fmt.Errorf("incomplete presigned auth query parameters: %w", syscall.EBADMSG)
+	token, isSigV4, err := m.extractAuthToken(req, authHeader)
+	if err != nil {
+		return err
 	}
+	gatewayCreds, err := m.authenticateToken(token, expectedAuthToken, isSigV4)
+	if err != nil {
+		return err
+	}
+	if !isSigV4 {
+		return nil
+	}
+	return m.verifyAndSetupSigV4(req, authHeader, token, expectedAuthToken, gatewayCreds)
+}
 
+func (m *S3Communicator) extractAuthToken(req *http.Request, authHeader string) (token string, isSigV4 bool, err error) {
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		return strings.TrimPrefix(authHeader, "Bearer "), false, nil
+	}
+	if strings.HasPrefix(authHeader, "AWS4-HMAC-SHA256 ") {
+		components, perr := parseSigV4AuthHeader(authHeader)
+		if perr != nil {
+			m.setWriteDeadline5()
+			_, _ = writeS3Error(m.conn, http.StatusForbidden, "AuthorizationHeaderMalformed", "The authorization header is malformed.", "")
+			return "", true, syscall.EACCES
+		}
+		return components.AccessKey, true, nil
+	}
+	if p, ok := parseSigV4QueryAuth(req); ok {
+		return p.AccessKey, true, nil
+	}
+	if isPresignedSigV4(req) {
+		// X-Amz-Algorithm present but required presigned params incomplete → 400.
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "AuthorizationQueryParametersError", "Query-string authentication parameters are missing or malformed.", "")
+		return "", false, fmt.Errorf("incomplete presigned auth query parameters: %w", syscall.EBADMSG)
+	}
+	return "", false, nil
+}
+
+func (m *S3Communicator) authenticateToken(token string, expectedAuthToken []byte, isSigV4 bool) (gatewayCreds bool, err error) {
 	// A credential longer than the token width cannot be valid, and comparing it
 	// would panic inside PadString on attacker-controlled input. Refuse it cleanly.
 	if len(token) > common.AuthTokenLength {
-		_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		m.setWriteDeadline5()
 		_, _ = writeS3Error(m.conn, http.StatusForbidden, "AccessDenied", s3MsgAccessDenied, "")
-		return 0, 0, syscall.EACCES
+		return false, syscall.EACCES
 	}
-
 	// issue #656: when dedicated S3 gateway SigV4 credentials are configured,
 	// inbound SigV4 requests must present the gateway access key and be signed
 	// with the gateway secret key. Otherwise the legacy single-token mode holds
 	// (access key and secret both derived from the momo auth token).
-	sigV4GatewayCreds := isSigV4 && m.sigV4AccessKey != ""
-
-	if sigV4GatewayCreds {
+	gatewayCreds = isSigV4 && m.sigV4AccessKey != ""
+	if gatewayCreds {
 		want := []byte(common.PadString(common.TrimNullBytesString([]byte(m.sigV4AccessKey)), common.AuthTokenLength))
 		if subtle.ConstantTimeCompare([]byte(common.PadString(token, common.AuthTokenLength)), want) != 1 {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			m.setWriteDeadline5()
 			_, _ = writeS3Error(m.conn, http.StatusForbidden, "AccessDenied", s3MsgAccessDenied, "")
-			return 0, 0, syscall.EACCES
+			return false, syscall.EACCES
 		}
 		// External S3 client using gateway SigV4 credentials is never a peer.
 		m.isPeer = false
+		return true, nil
+	}
+	tokenBuf := []byte(common.PadString(token, common.AuthTokenLength))
+	if subtle.ConstantTimeCompare(tokenBuf, expectedAuthToken) == 1 {
+		m.isPeer = false
+	} else if peerToken := common.DerivePeerToken(expectedAuthToken); subtle.ConstantTimeCompare(tokenBuf, peerToken) == 1 {
+		m.isPeer = true
+	} else if tenantID := m.resolveTenantToken(token); tenantID != "" {
+		// R8 (#1316): a tenant's auth_token is a credential in its own right.
+		// Binding it here is what makes ACLs, quotas and tenant-attributed
+		// audit entries reachable at all.
+		m.tenantID = tenantID
+		m.isPeer = false
 	} else {
-		tokenBuf := []byte(common.PadString(token, common.AuthTokenLength))
-		if subtle.ConstantTimeCompare(tokenBuf, expectedAuthToken) == 1 {
-			m.isPeer = false
-		} else if peerToken := common.DerivePeerToken(expectedAuthToken); subtle.ConstantTimeCompare(tokenBuf, peerToken) == 1 {
-			m.isPeer = true
-		} else if tenantID := m.resolveTenantToken(token); tenantID != "" {
-			// R8 (#1316): a tenant's auth_token is a credential in its own right.
-			// Binding it here is what makes ACLs, quotas and tenant-attributed
-			// audit entries reachable at all.
-			m.tenantID = tenantID
-			m.isPeer = false
-		} else {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusForbidden, "AccessDenied", s3MsgAccessDenied, "")
-			return 0, 0, syscall.EACCES
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusForbidden, "AccessDenied", s3MsgAccessDenied, "")
+		return false, syscall.EACCES
+	}
+	return false, nil
+}
+
+func (m *S3Communicator) verifyAndSetupSigV4(req *http.Request, authHeader, token string, expectedAuthToken []byte, gatewayCreds bool) error {
+	secretKey := common.TrimNullBytesString(expectedAuthToken)
+	if gatewayCreds {
+		secretKey = common.TrimNullBytesString([]byte(m.sigV4SecretKey))
+	} else if m.tenantID != "" {
+		// Single-token convention, scoped to the tenant: the presented access
+		// key doubles as the signing secret.
+		secretKey = common.TrimNullBytesString([]byte(token))
+	}
+	if !verifySigV4Signature(req, authHeader, secretKey) {
+		m.writeSigV4Failure(req)
+		return syscall.EACCES
+	}
+	if req.Method == "PUT" && isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) {
+		m.initStreamingSigningContext(req, authHeader, secretKey)
+	}
+	return nil
+}
+
+func (m *S3Communicator) writeSigV4Failure(req *http.Request) {
+	log.Printf("AUDIT: SigV4 signature verification failed from %s", m.conn.RemoteAddr())
+	m.setWriteDeadline5()
+	code, msg := "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided. Check your AWS secret access key and signing method."
+	if isPresignedSigV4(req) && !verifySigV4Expiry(req) {
+		code, msg = "AccessDenied", "Request has expired."
+	}
+	_, _ = writeS3Error(m.conn, http.StatusForbidden, code, msg, "")
+}
+
+func (m *S3Communicator) initStreamingSigningContext(req *http.Request, authHeader, secretKey string) {
+	// issue #773: derive the per-chunk verification context for signed
+	// streaming PUTs from the (already verified) request signature. The
+	// seed signature is the request signature; chunk signatures chain from
+	// it with the same derived signing key/date/scope.
+	if comps, err := parseSigV4AuthHeader(authHeader); err == nil {
+		amzDate := req.Header.Get("X-Amz-Date")
+		if amzDate == "" {
+			amzDate = comps.AmzDate
+		}
+		m.sigV4 = &streamingSigningCtx{
+			signingKey: deriveSigningKey(secretKey, comps.DateStamp, comps.Region),
+			amzDate:    amzDate,
+			scope:      comps.DateStamp + "/" + comps.Region + "/s3/aws4_request",
+			seedSig:    comps.Signature,
+		}
+		return
+	}
+	if comps, ok := parseSigV4QueryAuth(req); ok {
+		m.sigV4 = &streamingSigningCtx{
+			signingKey: deriveSigningKey(secretKey, comps.DateStamp, comps.Region),
+			amzDate:    comps.AmzDate,
+			scope:      comps.DateStamp + "/" + comps.Region + "/s3/aws4_request",
+			seedSig:    comps.Signature,
 		}
 	}
+	// No SigV4 auth (e.g. Bearer momo peer): m.sigV4 stays nil and the
+	// body is de-framed in unsigned mode.
+}
 
-	if isSigV4 {
-		secretKey := common.TrimNullBytesString(expectedAuthToken)
-		if sigV4GatewayCreds {
-			secretKey = common.TrimNullBytesString([]byte(m.sigV4SecretKey))
-		} else if m.tenantID != "" {
-			// Single-token convention, scoped to the tenant: the presented access
-			// key doubles as the signing secret.
-			secretKey = common.TrimNullBytesString([]byte(token))
-		}
-		if !verifySigV4Signature(req, authHeader, secretKey) {
-			log.Printf("AUDIT: SigV4 signature verification failed from %s", m.conn.RemoteAddr())
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			var code, msg string
-			if isPresignedSigV4(req) && !verifySigV4Expiry(req) {
-				code, msg = "AccessDenied", "Request has expired."
-			} else {
-				code, msg = "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided. Check your AWS secret access key and signing method."
-			}
-			writeS3Error(m.conn, http.StatusForbidden, code, msg, "")
-			return 0, 0, syscall.EACCES
-		}
-
-		// issue #773: derive the per-chunk verification context for signed
-		// streaming PUTs from the (already verified) request signature. The
-		// seed signature is the request signature; chunk signatures chain from
-		// it with the same derived signing key/date/scope.
-		if req.Method == "PUT" && isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) {
-			if comps, err := parseSigV4AuthHeader(authHeader); err == nil {
-				amzDate := req.Header.Get("X-Amz-Date")
-				if amzDate == "" {
-					amzDate = comps.AmzDate
-				}
-				m.sigV4 = &streamingSigningCtx{
-					signingKey: deriveSigningKey(secretKey, comps.DateStamp, comps.Region),
-					amzDate:    amzDate,
-					scope:      comps.DateStamp + "/" + comps.Region + "/s3/aws4_request",
-					seedSig:    comps.Signature,
-				}
-			} else if comps, ok := parseSigV4QueryAuth(req); ok {
-				m.sigV4 = &streamingSigningCtx{
-					signingKey: deriveSigningKey(secretKey, comps.DateStamp, comps.Region),
-					amzDate:    comps.AmzDate,
-					scope:      comps.DateStamp + "/" + comps.Region + "/s3/aws4_request",
-					seedSig:    comps.Signature,
-				}
-			}
-			// No SigV4 auth (e.g. Bearer momo peer): m.sigV4 stays nil and the
-			// body is de-framed in unsigned mode.
-		}
-	}
-
-	// 🛡️ Sentinel: Reject requests containing directory traversal characters (".." or "\") to prevent path traversal attacks.
+func (m *S3Communicator) rejectTraversalPath(req *http.Request) error {
+	// 🛡️ Sentinel: Reject requests containing directory traversal characters (".." or "\\") to prevent path traversal attacks.
 	if strings.Contains(req.URL.Path, "..") || strings.Contains(req.URL.Path, "\\") {
-		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid key path.", req.URL.Path)
-		return 0, 0, fmt.Errorf("invalid key path traversal: %s: %w", req.URL.Path, syscall.EBADMSG)
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid key path.", req.URL.Path)
+		return fmt.Errorf("invalid key path traversal: %s: %w", req.URL.Path, syscall.EBADMSG)
 	}
+	return nil
+}
 
+func (m *S3Communicator) routeS3OPRFEval(req *http.Request) (bool, int, int64, error) {
 	// 🛡️ Dedicated threshold-OPRF evaluation endpoint (issue #817): POST
 	// /?momo-oprf-eval carries a 32-byte blinded dedup tag and returns the peer
 	// evaluations. It is intercepted before S3 REST routing so the momo client
 	// gets confidential dedup uniformly across all four transports. Only
 	// authenticated callers reach here (auth validated above).
 	_, isOPRFEval := req.URL.Query()["momo-oprf-eval"]
-	if req.Method == "POST" && isOPRFEval {
-		if m.oprfService == nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusNotImplemented, "NotImplemented", "Threshold-OPRF confidential dedup is not enabled on this node.", "")
-			return 0, 0, fmt.Errorf("oprf evaluation not enabled: %w", syscall.ENOTSUP)
-		}
-		return m.handleOPRFEval(req)
+	if req.Method != "POST" || !isOPRFEval {
+		return false, 0, 0, nil
 	}
+	if m.oprfService == nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusNotImplemented, "NotImplemented", "Threshold-OPRF confidential dedup is not enabled on this node.", "")
+		return true, 0, 0, fmt.Errorf("oprf evaluation not enabled: %w", syscall.ENOTSUP)
+	}
+	mode, ts, err := m.handleOPRFEval(req)
+	return true, mode, ts, err
+}
 
-	bucket, key := extractS3BucketAndKey(req)
-
+func (m *S3Communicator) rejectUnsupportedSubresources(req *http.Request, bucket, key string) error {
+	q := req.URL.Query()
 	// Issue #820 (P3) / #912: reject unsupported bucket-config subresources at
 	// the bucket root with a clean 501 NotImplemented (honest posture), before
 	// any object/list/multipart routing. Supported subresources (location,
 	// list-type, uploads, uploadId/partNumber, delete) are not in the reject set.
 	if key == "" {
-		if op, unsupported := unsupportedBucketConfigSubresource(req.URL.Query()); unsupported {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusNotImplemented, "NotImplemented",
+		if op, unsupported := unsupportedBucketConfigSubresource(q); unsupported {
+			m.setWriteDeadline5()
+			_, _ = writeS3Error(m.conn, http.StatusNotImplemented, "NotImplemented",
 				fmt.Sprintf("The specified %s operation is not supported by this server.", op), bucket)
-			return 0, 0, fmt.Errorf("unsupported bucket-config subresource %q: %w", op, syscall.ENOTSUP)
+			return fmt.Errorf("unsupported bucket-config subresource %q: %w", op, syscall.ENOTSUP)
 		}
 	}
-
 	// Issue #820 (P4) / #914: reject unsupported object-level subresources at an
 	// object key with a clean 501 NotImplemented (honest posture), before any
 	// object/list/multipart routing. Supported object params (uploadId,
 	// partNumber) are not in the reject set.
 	if key != "" {
-		if op, unsupported := unsupportedObjectSubresource(req.URL.Query()); unsupported {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusNotImplemented, "NotImplemented",
+		if op, unsupported := unsupportedObjectSubresource(q); unsupported {
+			m.setWriteDeadline5()
+			_, _ = writeS3Error(m.conn, http.StatusNotImplemented, "NotImplemented",
 				fmt.Sprintf("The specified %s operation is not supported by this server.", op), key)
-			return 0, 0, fmt.Errorf("unsupported object subresource %q: %w", op, syscall.ENOTSUP)
+			return fmt.Errorf("unsupported object subresource %q: %w", op, syscall.ENOTSUP)
 		}
 	}
+	return nil
+}
 
-	// 🛡️ R8: Authorize the request before processing
-	if m.tenantID != "" && m.store != nil {
-		var perm common.Permission
-		var resource string
-		switch req.Method {
-		case "GET", "HEAD":
-			perm = common.PermRead
-		case "PUT", "POST":
-			perm = common.PermWrite
-		case "DELETE":
-			perm = common.PermDelete
-		default:
-			perm = common.PermRead
-		}
-		if key != "" {
-			resource = "object/" + bucket + "/" + key
-		} else {
-			resource = "bucket/" + bucket
-		}
-		// Cast store to Authorizer interface (R8)
-		if authorizer, ok := m.store.(interface {
-			Authorize(string, common.Permission, string) error
-		}); ok {
-			if err := authorizer.Authorize(m.tenantID, perm, resource); err != nil {
-				// A refusal completes no operation, so nothing else would record
-				// it: audit it and count it here (#1319).
-				m.writeAuditLog("Authorize", resource, "denied")
-				if dr, ok := m.metricsHook.(DenialReporter); ok {
-					dr.IncAuthzDenial()
-				}
-				_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusForbidden, "AccessDenied", err.Error(), "")
-				return 0, 0, err
-			}
-		}
+func (m *S3Communicator) authorizeS3Request(req *http.Request, bucket, key string) error {
+	if m.tenantID == "" || m.store == nil {
+		return nil
 	}
-
-	// Intercept POST for multipart operations (issue #764)
-	if req.Method == "POST" {
-		q := req.URL.Query()
-
-		// POST /{bucket}/{key}?uploads -> CreateMultipartUpload
-		if _, hasUploads := q["uploads"]; hasUploads && key != "" {
-			if !m.validBucket(bucket) {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-			}
-			return m.handleCreateMultipartUpload(bucket, key)
-		}
-
-		// POST /{bucket}/{key}?uploadId=X -> CompleteMultipartUpload
-		if _, hasUploadID := q["uploadId"]; hasUploadID && key != "" {
-			if !m.validBucket(bucket) {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-			}
-			if m.store == nil {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
-				return 0, 0, fmt.Errorf("storage store not initialized")
-			}
-			return m.handleCompleteMultipartUpload(req, bucket, key)
-		}
-
-		// POST /{bucket}?delete (DeleteObjects batch)
-		if _, hasDelete := q["delete"]; hasDelete {
-			if m.store == nil {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
-				return 0, 0, fmt.Errorf("storage store not initialized")
-			}
-			return m.handleBatchDelete(bucket, req)
-		}
+	perm := permissionForS3Method(req.Method)
+	resource := s3ResourceName(bucket, key)
+	authorizer, ok := m.store.(interface {
+		Authorize(string, common.Permission, string) error
+	})
+	if !ok {
+		return nil
 	}
-
-	// Intercept GET requests (for ListObjectsV2, ListBuckets, GetBucketLocation, or GetObject)
-	if req.Method == "GET" {
-		if m.store == nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
-			return 0, 0, fmt.Errorf("storage store not initialized")
+	if err := authorizer.Authorize(m.tenantID, perm, resource); err != nil {
+		// A refusal completes no operation, so nothing else would record
+		// it: audit it and count it here (#1319).
+		m.writeAuditLog("Authorize", resource, "denied")
+		if dr, ok := m.metricsHook.(DenialReporter); ok {
+			dr.IncAuthzDenial()
 		}
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusForbidden, "AccessDenied", err.Error(), "")
+		return err
+	}
+	return nil
+}
 
-		q := req.URL.Query()
+func permissionForS3Method(method string) common.Permission {
+	switch method {
+	case "GET", "HEAD":
+		return common.PermRead
+	case "PUT", "POST":
+		return common.PermWrite
+	case "DELETE":
+		return common.PermDelete
+	default:
+		return common.PermRead
+	}
+}
 
-		// GET / -> ListBuckets (root, no bucket addressed, no list-type).
-		// ?list-type=2 on root keeps the legacy flat-namespace list-all path.
-		if bucket == "" && q.Get(s3QueryListType) == "" {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			xmlBytes := FormatListBucketsXML(m.configuredBucket)
+func s3ResourceName(bucket, key string) string {
+	if key != "" {
+		return "object/" + bucket + "/" + key
+	}
+	return "bucket/" + bucket
+}
+
+func (m *S3Communicator) dispatchS3NonPut(req *http.Request, bucket, key string) (int, int64, error) {
+	switch req.Method {
+	case "POST":
+		return m.handleS3Post(req, bucket, key)
+	case "GET":
+		return m.handleS3Get(req, bucket, key)
+	case "HEAD":
+		return m.handleS3Head(req, bucket, key)
+	case "DELETE":
+		return m.handleS3Delete(req, bucket, key)
+	default:
+		mode, ts, err := m.parseS3HandshakeHeaders(req)
+		return mode, ts, err
+	}
+}
+
+func (m *S3Communicator) handleS3Post(req *http.Request, bucket, key string) (int, int64, error) {
+	q := req.URL.Query()
+	if _, hasUploads := q["uploads"]; hasUploads && key != "" {
+		return m.handlePostCreateMultipart(bucket, key)
+	}
+	if _, hasUploadID := q["uploadId"]; hasUploadID && key != "" {
+		return m.handlePostCompleteMultipart(req, bucket, key)
+	}
+	if _, hasDelete := q["delete"]; hasDelete {
+		return m.handlePostBatchDelete(req, bucket)
+	}
+	mode, ts, err := m.parseS3HandshakeHeaders(req)
+	return mode, ts, err
+}
+
+func (m *S3Communicator) handlePostCreateMultipart(bucket, key string) (int, int64, error) {
+	if err := m.requireValidBucket(bucket); err != nil {
+		return 0, 0, err
+	}
+	return m.handleCreateMultipartUpload(bucket, key)
+}
+
+func (m *S3Communicator) handlePostCompleteMultipart(req *http.Request, bucket, key string) (int, int64, error) {
+	if err := m.requireValidBucket(bucket); err != nil {
+		return 0, 0, err
+	}
+	if m.store == nil {
+		return 0, 0, m.writeStoreNotReady()
+	}
+	return m.handleCompleteMultipartUpload(req, bucket, key)
+}
+
+func (m *S3Communicator) handlePostBatchDelete(req *http.Request, bucket string) (int, int64, error) {
+	if m.store == nil {
+		return 0, 0, m.writeStoreNotReady()
+	}
+	return m.handleBatchDelete(bucket, req)
+}
+
+func (m *S3Communicator) writeStoreNotReady() error {
+	m.setWriteDeadline5()
+	_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
+	return fmt.Errorf("storage store not initialized")
+}
+
+func (m *S3Communicator) writeNoSuchBucket(bucket string) error {
+	m.setWriteDeadline5()
+	_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
+	return fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
+}
+
+func (m *S3Communicator) requireValidBucket(bucket string) error {
+	if m.validBucket(bucket) {
+		return nil
+	}
+	return m.writeNoSuchBucket(bucket)
+}
+
+func (m *S3Communicator) handleS3Get(req *http.Request, bucket, key string) (int, int64, error) {
+	if m.store == nil {
+		return 0, 0, m.writeStoreNotReady()
+	}
+	q := req.URL.Query()
+	if handled, code, ts, err := m.handleGetRootAndBucketRoutes(req, q, bucket, key); handled {
+		return code, ts, err
+	}
+	if key == "" || q.Get(s3QueryListType) == "2" {
+		return m.handleS3ListObjects(req, q, bucket)
+	}
+	if handled, code, ts, err := m.handleGetMultipartRoutes(q, bucket, key); handled {
+		return code, ts, err
+	}
+	if err := m.requireValidBucket(bucket); err != nil {
+		return 0, 0, err
+	}
+	return m.handleSetGetObjectRoute(req, q, bucket, key)
+}
+
+func (m *S3Communicator) handleGetRootAndBucketRoutes(req *http.Request, q url.Values, bucket, key string) (bool, int, int64, error) {
+	if bucket == "" && q.Get(s3QueryListType) == "" {
+		m.setWriteDeadline5()
+		xmlBytes := FormatListBucketsXML(m.configuredBucket)
+		if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
+			return true, 0, 0, werr
+		}
+		return true, 0, 0, ErrRequestHandled
+	}
+	if key == "" {
+		if _, hasLocation := q["location"]; hasLocation {
+			if err := m.requireValidBucket(bucket); err != nil {
+				return true, 0, 0, err
+			}
+			m.setWriteDeadline5()
+			xmlBytes := FormatGetBucketLocationXML("")
 			if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
-				return 0, 0, werr
+				return true, 0, 0, werr
 			}
-			return 0, 0, ErrRequestHandled
+			return true, 0, 0, ErrRequestHandled
 		}
-
-		// GET /bucket?location -> GetBucketLocation (bucket root, location param present).
-		if key == "" {
-			if _, hasLocation := q["location"]; hasLocation {
-				if !m.validBucket(bucket) {
-					m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-					return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-				}
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				xmlBytes := FormatGetBucketLocationXML("")
-				if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
-					return 0, 0, werr
-				}
-				return 0, 0, ErrRequestHandled
-			}
-		}
-
-		// R10 Phase 1 (#938): bucket versioning configuration + version listing.
-		if key == "" {
-			if _, hasVersioning := q["versioning"]; hasVersioning {
-				if m.versioning == nil {
-					return 0, 0, m.rejectVersioningUnsupported(bucket)
-				}
-				return m.handleGetVersioning(bucket)
-			}
-			if _, hasVersions := q["versions"]; hasVersions {
-				if m.versioning == nil {
-					return 0, 0, m.rejectVersioningUnsupported(bucket)
-				}
-				return m.handleGetVersions(bucket, q)
-			}
-			// R10 Phase 2 (#938): bucket lifecycle configuration.
-			if _, hasLifecycle := q["lifecycle"]; hasLifecycle {
-				if m.lifecycle == nil {
-					return 0, 0, m.rejectLifecycleUnsupported(bucket)
-				}
-				return m.handleGetLifecycle(bucket)
-			}
-			// R10 Phase 3 (#938): bucket notification configuration.
-			if _, hasNotification := q["notification"]; hasNotification {
-				if m.notification == nil {
-					return 0, 0, m.rejectNotificationUnsupported(bucket)
-				}
-				return m.handleGetNotification(bucket)
-			}
-			// R10 Phase 4 (#938): bucket object-lock configuration.
-			if _, hasObjectLock := q["object-lock"]; hasObjectLock {
-				if m.lock == nil {
-					return 0, 0, m.rejectObjectLockUnsupported(bucket)
-				}
-				return m.handleGetBucketObjectLock(bucket)
-			}
-		}
-
-		// ListObjectsV2 (is list if key is empty, or if list-type query is 2)
-		isList := (key == "") || (q.Get(s3QueryListType) == "2")
-
-		if isList {
-			if !m.validBucket(bucket) {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-			}
-
-			files, err := m.listFiles(5 * time.Second)
-			if err != nil {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to list files.", "")
-				return 0, 0, fmt.Errorf("failed to list files: %w", err)
-			}
-
-			prefix := q.Get("prefix")
-			delimiter := q.Get("delimiter")
-			// R5 phase 4: time the list only when histograms are armed.
-			var listStart time.Time
-			if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
-				listStart = time.Now()
-			}
-			// Pagination: continuation-token resumes after the last key of the
-			// previous page; start-after is an informational starting hint.
-			startAfter := q.Get("continuation-token")
-			if startAfter == "" {
-				startAfter = q.Get("start-after")
-			}
-			// fetch-owner=true (default false) includes the Owner element per key.
-			fetchOwner := strings.EqualFold(q.Get("fetch-owner"), "true")
-			maxKeys := 1000
-			if maxKeysStr := q.Get("max-keys"); maxKeysStr != "" {
-				if mk, err := strconv.Atoi(maxKeysStr); err == nil && mk > 0 {
-					// 🛡️ Sentinel: Clamp max-keys to 1000 to prevent DoS via memory exhaustion in XML generation
-					maxKeys = min(mk, 1000)
-				}
-			}
-
-			xmlBytes, _, formatErr := FormatListObjectsV2XML(bucket, prefix, delimiter, maxKeys, startAfter, fetchOwner, files)
-			if formatErr != nil {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid list request parameters.", "")
-				return 0, 0, formatErr
-			}
-
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
-				return 0, 0, werr
-			}
-			if !listStart.IsZero() {
-				if lr, ok := m.metricsHook.(LatencyRecorder); ok {
-					lr.RecordRequestLatency("list", time.Since(listStart))
-				}
-			}
-
-			m.writeAuditLog("ListObjects", bucket, "success")
-			return 0, 0, ErrRequestHandled
-		}
-
-		// GET /{bucket}/{key}?uploadId=X -> ListParts (issue #764).
-		if _, hasUploadID := q["uploadId"]; hasUploadID && key != "" {
-			if !m.validBucket(bucket) {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-			}
-			return m.handleListParts(bucket, key, q.Get("uploadId"))
-		}
-
-		// GET /?uploads -> ListMultipartUploads (issue #764).
-		if key == "" && q.Get(s3QueryListType) == "" {
-			if _, hasUploads := q["uploads"]; hasUploads {
-				if !m.validBucket(bucket) {
-					m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-					return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-				}
-				return m.handleListMultipartUploads(bucket)
-			}
-		}
-
-		// GetObject (file download)
-		if !m.validBucket(bucket) {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-		}
-		// R10 Phase 5 (#938): GET /{bucket}/{key}?retention|?legal-hold.
-		if handled, code, ts, herr := m.objectLockSubresourceRoute(req, q, bucket, key); handled {
-			return code, ts, herr
-		}
-		// Issue #1375: GET /{bucket}/{key}?tagging.
-		if q.Has("tagging") && key != "" {
-			return m.handleGetObjectTagging(bucket, key)
-		}
-		// R10 Phase 1 (#938): GET a specific object version.
-		if versionID := q.Get("versionId"); versionID != "" {
-			if m.versioning == nil {
-				return 0, 0, m.rejectVersioningUnsupported(key)
-			}
-			return m.handleGetObjectVersion(bucket, key, versionID, false)
-		}
-		// R5 phase 4: time the download only when histograms are armed.
-		var downloadStart time.Time
-		if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
-			downloadStart = time.Now()
-		}
-		rc, meta, err := m.store.Get(key)
-		if err != nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err == syscall.ENOENT || os.IsNotExist(err) {
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", key)
-				return 0, 0, ErrRequestHandled
-			}
-			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
-			return 0, 0, fmt.Errorf("failed to get file %q: %w", key, err)
-		}
-		defer rc.Close()
-
-		// ETag/Last-Modified are derived from the same metadata HEAD uses, so
-		// conditional and range semantics stay consistent per object (issue #771).
-		etag := meta.Hash
-		// ⚡ Bolt: Eliminate string allocation overhead by using time.AppendFormat directly into the byte slice.
-		// Preserved S3 object metadata (Content-Type, x-amz-meta-*, cache headers)
-		// stored at rest on PUT and echoed here (issue #772).
-		s3Headers := m.storedS3Meta(key)
-		contentType := s3Headers[s3HeaderContentType]
-		rangeHeader := req.Header.Get("Range")
-
-		// Issue #820 (Tier P2): GET with x-amz-checksum-mode: ENABLED. Objects
-		// uploaded with a checksum already echo it from persisted metadata; for
-		// older/unchecksummed objects compute a checksum over the stored bytes via
-		// a bounded temp-file stream and return it alongside the body.
-		forceChecksumHeader := ""
-		if strings.EqualFold(req.Header.Get("X-Amz-Checksum-Mode"), "ENABLED") {
-			alg := normalizeChecksumAlgorithm(s3Headers[s3HeaderChecksumAlgo])
-			if alg == "" {
-				alg = checksumAlgoCRC32
-			}
-			hdr := checksumHeaderFor(alg)
-			if stored := s3Headers[hdr]; stored == "" || isCompositeChecksum(stored) {
-				tmp, terr := os.CreateTemp("", "momo-s3-checksum-*")
-				if terr != nil {
-					m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to buffer object for checksum.", key)
-					return 0, 0, ErrRequestHandled
-				}
-				defer os.Remove(tmp.Name())
-				algoHasher := newChecksumHasher(alg)
-				if _, cerr := io.Copy(io.MultiWriter(tmp, algoHasher), rc); cerr != nil {
-					tmp.Close()
-					return 0, 0, fmt.Errorf("failed to hash object for checksum: %w", cerr)
-				}
-				if _, serr := tmp.Seek(0, io.SeekStart); serr != nil {
-					tmp.Close()
-					return 0, 0, fmt.Errorf("failed to rewind checksum buffer: %w", serr)
-				}
-				forceChecksumHeader = hdr + ": " + base64.StdEncoding.EncodeToString(algoHasher.Sum(nil))
-				rc.Close()
-				rc = tmp
-			}
-		}
-
-		// If-Match: any listed entity-tag must match, otherwise 412.
-		if im := req.Header.Get("If-Match"); im != "" && !etagMatches(im, etag) {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold.", key)
-			return 0, 0, ErrRequestHandled
-		}
-
-		// If-None-Match (with If-Modified-Since as its fallback): 304 when the
-		// object has not changed since the client's cached representation.
-		write304 := func() {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			var buf [16384]byte
-			b := buf[:0]
-			b = append(b, "HTTP/1.1 304 Not Modified\r\nETag: \""...)
-			b = append(b, etag...)
-			b = append(b, "\"\r\nLast-Modified: "...)
-			b = time.Unix(0, meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
-			b = append(b, "\r\nContent-Length: 0\r\n"...)
-			b = appendS3MetaHeaders(b, s3Headers, contentType, false)
-			b = append(b, s3ConnectionClose...)
-			// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
-			if len(b) > 16384 {
-				log.Printf("WARNING: 304 response buffer overflow: %v", syscall.ENOBUFS)
-				return
-			}
-			if _, err := m.conn.Write(b); err != nil {
-				log.Printf("WARNING: failed to write 304 response: %v", err)
-			}
-		}
-		if inm := req.Header.Get("If-None-Match"); inm != "" {
-			if etagMatches(inm, etag) {
-				write304()
-				return 0, 0, ErrRequestHandled
-			}
-		} else if ims := req.Header.Get("If-Modified-Since"); ims != "" {
-			if t, perr := http.ParseTime(ims); perr == nil && !time.Unix(0, meta.ModTime).After(t.Truncate(time.Second)) {
-				write304()
-				return 0, 0, ErrRequestHandled
-			}
-		}
-
-		// If-Range: only meaningful alongside a Range header. A non-matching
-		// entity-tag or a stale date falls back to the full 200 response.
-		if ir := req.Header.Get("If-Range"); ir != "" && rangeHeader != "" && !ifRangeMatches(ir, etag, meta.ModTime) {
-			rangeHeader = ""
-		}
-
-		// Resolve the requested byte span against the object size.
-		var start, end int64
-		serveRange := false
-		if rangeHeader != "" {
-			var unsatisfiable bool
-			start, end, serveRange, unsatisfiable = parseS3Range(rangeHeader, meta.Size)
-			if unsatisfiable {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeRangeNotSatisfiable(m.conn, meta.Size, key)
-				return 0, 0, ErrRequestHandled
-			}
-		}
-
-		// Body length served on the wire (the full object or the range span).
-		bodyLen := meta.Size
-		if serveRange {
-			bodyLen = end - start + 1
-		}
-
-		// 🛡️ Sentinel: Set a progressive write deadline proportional to the file size
-		// to prevent long-running connection stalls while supporting large objects.
-		copyTimeout := 5 * time.Second
-		mb := bodyLen / (1024 * 1024)
-		if mb > 0 {
-			maxMB := int64(math.MaxInt64 / int64(time.Second))
-			if mb > maxMB {
-				mb = maxMB
-			}
-			copyTimeout += time.Duration(mb) * time.Second
-		}
-		m.conn.SetWriteDeadline(time.Now().Add(copyTimeout))
-
-		// ⚡ Bolt: Eliminate http.Response allocation and bytes.Buffer using stack buffer direct write
-		var buf [16384]byte
-		b := buf[:0]
-		if serveRange {
-			b = append(b, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes "...)
-			b = strconv.AppendInt(b, start, 10)
-			b = append(b, "-"...)
-			b = strconv.AppendInt(b, end, 10)
-			b = append(b, "/"...)
-			b = strconv.AppendInt(b, meta.Size, 10)
-			b = append(b, "\r\nContent-Length: "...)
-		} else {
-			b = append(b, "HTTP/1.1 200 OK\r\nContent-Length: "...)
-		}
-		b = strconv.AppendInt(b, bodyLen, 10)
-		b = append(b, "\r\nETag: \""...)
-		b = append(b, etag...)
-		b = append(b, "\"\r\nLast-Modified: "...)
-		b = time.Unix(0, meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
-		b = append(b, "\r\n"...)
-		// A partial response carries only part of the object, so a whole-object
-		// checksum cannot describe it. Clients validate per range and abort with
-		// a checksum mismatch, so checksums are omitted on 206 (issue #1354).
-		wantChecksums := checksumModeEnabled(req) && !serveRange
-		b = appendS3MetaHeaders(b, s3Headers, contentType, wantChecksums)
-		if forceChecksumHeader != "" && !serveRange {
-			b = append(b, forceChecksumHeader...)
-			b = append(b, "\r\n"...)
-		}
-		b = append(b, s3ConnectionClose...)
-
-		// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
-		if len(b) > 16384 {
-			return 0, 0, fmt.Errorf("GET response buffer overflow: %w", syscall.ENOBUFS)
-		}
-
-		if _, err := m.conn.Write(b); err != nil {
-			return 0, 0, fmt.Errorf("failed to write GET headers: %v: %w", err, syscall.EPIPE)
-		}
-
-		if serveRange {
-			// Skip to the range start without buffering the object in memory,
-			// then stream exactly the requested span (bounded-memory design).
-			if _, err := io.CopyN(io.Discard, rc, start); err != nil {
-				return 0, 0, fmt.Errorf("failed to skip to range start: %v: %w", err, syscall.EPIPE)
-			}
-			if _, err := io.CopyN(m.conn, rc, bodyLen); err != nil {
-				return 0, 0, fmt.Errorf("failed to stream range body: %v: %w", err, syscall.EPIPE)
-			}
-		} else {
-			if _, err := io.Copy(m.conn, rc); err != nil {
-				return 0, 0, fmt.Errorf("failed to stream GET body: %v: %w", err, syscall.EPIPE)
-			}
-		}
-
-		if m.metricsHook != nil {
-			m.metricsHook.IncDownloads()
-			m.metricsHook.AddBytesDownloaded(uint64(bodyLen))
-			if !downloadStart.IsZero() {
-				m.metricsHook.(LatencyRecorder).RecordRequestLatency("download", time.Since(downloadStart))
-			}
-		}
-
-		m.writeAuditLog("GetObject", bucket+"/"+key, "success")
-		return 0, 0, ErrRequestHandled
+		return m.handleGetBucketConfigRoutes(q, bucket)
 	}
+	return false, 0, 0, nil
+}
 
-	// Intercept HEAD requests (HeadObject or HeadBucket). HEAD is a read-only
-	// metadata operation and must bypass momo framing (issue #765).
-	if req.Method == "HEAD" {
-		// 🛡️ Rule 37: Zero-Crash recovery for the HEAD interception block.
-		defer common.RecoverErr("S3 HEAD interceptor", &err)
-
-		if m.store == nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
-			return 0, 0, fmt.Errorf("storage store not initialized")
+func (m *S3Communicator) handleGetBucketConfigRoutes(q url.Values, bucket string) (bool, int, int64, error) {
+	// R10 Phase 1 (#938): bucket versioning configuration + version listing.
+	if _, hasVersioning := q["versioning"]; hasVersioning {
+		if m.versioning == nil {
+			return true, 0, 0, m.rejectVersioningUnsupported(bucket)
 		}
-
-		if key == "" {
-			// HEAD / -> endpoint/liveness check; HEAD /bucket -> HeadBucket.
-			// momo uses a bucket-less model (no bucket registry yet, issue #767),
-			// so a configured store implies the bucket exists.
-			if bucket != "" && !m.validBucket(bucket) {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-			}
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			m.conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
-			return 0, 0, ErrRequestHandled
-		}
-
-		// HeadObject: reuse store.Get metadata so HEAD and GET agree on ETag/Last-Modified.
-		if !m.validBucket(bucket) {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-		}
-		// R10 Phase 1 (#938): HEAD a specific object version.
-		if versionID := req.URL.Query().Get("versionId"); versionID != "" {
-			if m.versioning == nil {
-				return 0, 0, m.rejectVersioningUnsupported(key)
-			}
-			return m.handleGetObjectVersion(bucket, key, versionID, true)
-		}
-		rc, meta, err := m.store.Get(key)
-		if err != nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err == syscall.ENOENT || os.IsNotExist(err) {
-				writeS3Error(m.conn, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", key)
-				return 0, 0, ErrRequestHandled
-			}
-			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
-			return 0, 0, fmt.Errorf("failed to head file %q: %w", key, err)
-		}
-		rc.Close()
-
-		// ⚡ Bolt: stack-buffer direct write for the header-only response (no body).
-		// Preserved S3 object metadata echoed here (issue #772): HEAD mut always
-		// agree with GET on Content-Type and x-amz-meta-*.
-		s3Headers := m.storedS3Meta(key)
-		contentType := s3Headers[s3HeaderContentType]
-		var buf [16384]byte
-		b := buf[:0]
-		b = append(b, s3PutOKETagPrefix...)
-		b = append(b, meta.Hash...)
-		b = append(b, "\"\r\nContent-Length: "...)
-		b = strconv.AppendInt(b, meta.Size, 10)
-		b = append(b, "\r\nLast-Modified: "...)
-		b = time.Unix(0, meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
-		b = append(b, "\r\n"...)
-		b = appendS3MetaHeaders(b, s3Headers, contentType, checksumModeEnabled(req))
-		b = append(b, s3ConnectionClose...)
-
-		// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
-		if len(b) > 16384 {
-			return 0, 0, fmt.Errorf("HEAD response buffer overflow: %w", syscall.ENOBUFS)
-		}
-
-		if _, err := m.conn.Write(b); err != nil {
-			return 0, 0, fmt.Errorf("failed to write HEAD response: %v: %w", err, syscall.EPIPE)
-		}
-
-		m.writeAuditLog("HeadObject", bucket+"/"+key, "success")
-		return 0, 0, ErrRequestHandled
+		code, ts, err := m.handleGetVersioning(bucket)
+		return true, code, ts, err
 	}
-
-	// Intercept DELETE requests (also AbortMultipartUpload, issue #764)
-	if req.Method == "DELETE" {
-		// DELETE /{bucket}/{key}?uploadId=X -> AbortMultipartUpload.
-		if uploadID := req.URL.Query().Get("uploadId"); uploadID != "" && key != "" {
-			return m.handleAbortMultipartUpload(uploadID)
+	if _, hasVersions := q["versions"]; hasVersions {
+		if m.versioning == nil {
+			return true, 0, 0, m.rejectVersioningUnsupported(bucket)
 		}
-		// Issue #1375: DELETE /{bucket}/{key}?tagging.
-		if key != "" && req.URL.Query().Has("tagging") {
-			return m.handleDeleteObjectTagging(bucket, key)
+		code, ts, err := m.handleGetVersions(bucket, q)
+		return true, code, ts, err
+	}
+	// R10 Phase 2 (#938): bucket lifecycle configuration.
+	if _, hasLifecycle := q["lifecycle"]; hasLifecycle {
+		if m.lifecycle == nil {
+			return true, 0, 0, m.rejectLifecycleUnsupported(bucket)
 		}
-
-		if m.store == nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
-			return 0, 0, fmt.Errorf("storage store not initialized")
+		code, ts, err := m.handleGetLifecycle(bucket)
+		return true, code, ts, err
+	}
+	// R10 Phase 3 (#938): bucket notification configuration.
+	if _, hasNotification := q["notification"]; hasNotification {
+		if m.notification == nil {
+			return true, 0, 0, m.rejectNotificationUnsupported(bucket)
 		}
-
-		if key == "" {
-			if m.configuredBucket == "" {
-				// Legacy flat mode: no bucket semantics, preserve existing behavior.
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Missing key in DELETE request.", "")
-				return 0, 0, fmt.Errorf("missing key in DELETE request")
-			}
-
-			// Bucket mode: DeleteBucket (204, or 409 BucketNotEmpty if the
-			// store still holds objects). Honest single-bucket semantics.
-			if !m.validBucket(bucket) {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-			}
-			// R10 Phase 2 (#938): DELETE /{bucket}?lifecycle.
-			if _, hasLifecycle := req.URL.Query()["lifecycle"]; hasLifecycle {
-				if m.lifecycle == nil {
-					return 0, 0, m.rejectLifecycleUnsupported(bucket)
-				}
-				return m.handleDeleteLifecycle(bucket)
-			}
-			// R10 Phase 3 (#938): DELETE /{bucket}?notification.
-			if _, hasNotification := req.URL.Query()["notification"]; hasNotification {
-				if m.notification == nil {
-					return 0, 0, m.rejectNotificationUnsupported(bucket)
-				}
-				return m.handleDeleteNotification(bucket)
-			}
-			files, err := m.listFiles(5 * time.Second)
-			if err != nil {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to list files.", "")
-				return 0, 0, fmt.Errorf("failed to list files for DeleteBucket: %w", err)
-			}
-			if len(files) > 0 {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusConflict, "BucketNotEmpty", "The bucket you tried to delete is not empty.", bucket)
-				return 0, 0, fmt.Errorf("bucket %q is not empty: %w", bucket, syscall.ENOTEMPTY)
-			}
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			m.conn.Write([]byte("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))
-			return 0, 0, ErrRequestHandled
+		code, ts, err := m.handleGetNotification(bucket)
+		return true, code, ts, err
+	}
+	// R10 Phase 4 (#938): bucket object-lock configuration.
+	if _, hasObjectLock := q["object-lock"]; hasObjectLock {
+		if m.lock == nil {
+			return true, 0, 0, m.rejectObjectLockUnsupported(bucket)
 		}
+		code, ts, err := m.handleGetBucketObjectLock(bucket)
+		return true, code, ts, err
+	}
+	return false, 0, 0, nil
+}
 
-		if !m.validBucket(bucket) {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
+func (m *S3Communicator) handleS3ListObjects(req *http.Request, q url.Values, bucket string) (int, int64, error) {
+	if err := m.requireValidBucket(bucket); err != nil {
+		return 0, 0, err
+	}
+	files, err := m.listFiles(5 * time.Second)
+	if err != nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to list files.", "")
+		return 0, 0, fmt.Errorf("failed to list files: %w", err)
+	}
+	opts := parseListV2Options(q)
+	listStart := m.startLatencyTimer()
+	xmlBytes, _, formatErr := FormatListObjectsV2XML(bucket, opts.prefix, opts.delimiter, opts.maxKeys, opts.startAfter, opts.fetchOwner, files)
+	if formatErr != nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid list request parameters.", "")
+		return 0, 0, formatErr
+	}
+	m.setWriteDeadline5()
+	if _, werr := writeXMLResponse(m.conn, xmlBytes); werr != nil {
+		return 0, 0, werr
+	}
+	m.recordLatency(listStart, "list")
+	m.writeAuditLog("ListObjects", bucket, "success")
+	return 0, 0, ErrRequestHandled
+}
+
+type listV2Options struct {
+	prefix     string
+	delimiter  string
+	startAfter string
+	fetchOwner bool
+	maxKeys    int
+}
+
+func parseListV2Options(q url.Values) listV2Options {
+	opts := listV2Options{
+		prefix:     q.Get("prefix"),
+		delimiter:  q.Get("delimiter"),
+		startAfter: q.Get("continuation-token"),
+		fetchOwner: strings.EqualFold(q.Get("fetch-owner"), "true"),
+		maxKeys:    1000,
+	}
+	if opts.startAfter == "" {
+		opts.startAfter = q.Get("start-after")
+	}
+	if maxKeysStr := q.Get("max-keys"); maxKeysStr != "" {
+		if mk, err := strconv.Atoi(maxKeysStr); err == nil && mk > 0 {
+			// 🛡️ Sentinel: Clamp max-keys to 1000 to prevent DoS via memory exhaustion in XML generation
+			opts.maxKeys = min(mk, 1000)
 		}
+	}
+	return opts
+}
 
-		// R10 Phase 1 (#938): versioned delete semantics (marker or permanent).
-		if m.versioning != nil {
-			if versioned, verr := m.versioning.IsVersioned(bucket); verr == nil && versioned {
-				return m.handleVersionedDelete(bucket, key, req.URL.Query().Get("versionId"), time.Now().UTC().Unix(), isGovernanceBypass(req))
+func (m *S3Communicator) handleGetMultipartRoutes(q url.Values, bucket, key string) (bool, int, int64, error) {
+	// GET /{bucket}/{key}?uploadId=X -> ListParts (issue #764).
+	if _, hasUploadID := q["uploadId"]; hasUploadID && key != "" {
+		if err := m.requireValidBucket(bucket); err != nil {
+			return true, 0, 0, err
+		}
+		code, ts, err := m.handleListParts(bucket, key, q.Get("uploadId"))
+		return true, code, ts, err
+	}
+	// GET /?uploads -> ListMultipartUploads (issue #764).
+	if key == "" && q.Get(s3QueryListType) == "" {
+		if _, hasUploads := q["uploads"]; hasUploads {
+			if err := m.requireValidBucket(bucket); err != nil {
+				return true, 0, 0, err
 			}
-		} else if req.URL.Query().Get("versionId") != "" {
-			// A store without versioning support cannot honor version-targeted
-			// deletes; falling through would delete the whole object.
+			code, ts, err := m.handleListMultipartUploads(bucket)
+			return true, code, ts, err
+		}
+	}
+	return false, 0, 0, nil
+}
+
+func (m *S3Communicator) handleSetGetObjectRoute(req *http.Request, q url.Values, bucket, key string) (int, int64, error) {
+	// R10 Phase 5 (#938): GET /{bucket}/{key}?retention|?legal-hold.
+	if handled, code, ts, herr := m.objectLockSubresourceRoute(req, q, bucket, key); handled {
+		return code, ts, herr
+	}
+	// Issue #1375: GET /{bucket}/{key}?tagging.
+	if q.Has("tagging") && key != "" {
+		return m.handleGetObjectTagging(bucket, key)
+	}
+	// R10 Phase 1 (#938): GET a specific object version.
+	if versionID := q.Get("versionId"); versionID != "" {
+		if m.versioning == nil {
 			return 0, 0, m.rejectVersioningUnsupported(key)
 		}
+		return m.handleGetObjectVersion(bucket, key, versionID, false)
+	}
+	return m.handleS3GetObject(req, bucket, key)
+}
 
-		if m.leaseAcquirer != nil {
-			if err := m.leaseAcquirer.AcquireLease(key, 10*time.Second); err != nil {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				writeS3Error(m.conn, http.StatusServiceUnavailable, "ServiceUnavailable", "The request could not be completed because the resource is locked by another request.", key)
-				return 0, 0, fmt.Errorf("failed to acquire lease for delete %q: %w", key, err)
-			}
-			defer m.leaseAcquirer.ReleaseLease(key)
-		}
-		// R5 phase 4: time the delete only when histograms are armed.
-		var deleteStart time.Time
-		if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
-			deleteStart = time.Now()
-		}
+func (m *S3Communicator) startLatencyTimer() time.Time {
+	if lr, ok := m.metricsHook.(LatencyRecorder); ok && lr.LatencyEnabled() {
+		return time.Now()
+	}
+	return time.Time{}
+}
 
-		// R8 quotas (#1315): read the size first so a successful delete can
-		// charge the bytes and the object back to the tenant.
-		var freedSize int64
-		freedQuota := false
-		if _, ok := m.store.(tenantQuotaAdjuster); ok && m.tenantID != "" {
-			if meta, mErr := m.store.GetMeta(key); mErr == nil {
-				freedSize, freedQuota = meta.Size, true
-			}
-		}
+func (m *S3Communicator) recordLatency(start time.Time, op string) {
+	if start.IsZero() {
+		return
+	}
+	if lr, ok := m.metricsHook.(LatencyRecorder); ok {
+		lr.RecordRequestLatency(op, time.Since(start))
+	}
+}
 
-		err := m.store.Delete(key)
-		if err != nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
-			return 0, 0, fmt.Errorf("failed to delete file %q: %w", key, err)
+func (m *S3Communicator) handleS3GetObject(req *http.Request, bucket, key string) (int, int64, error) {
+	downloadStart := m.startLatencyTimer()
+	rc, meta, err := m.store.Get(key)
+	if err != nil {
+		m.setWriteDeadline5()
+		if err == syscall.ENOENT || os.IsNotExist(err) {
+			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", key)
+			return 0, 0, ErrRequestHandled
 		}
-		if freedQuota {
-			if qm, ok := m.store.(tenantQuotaAdjuster); ok {
-				if qErr := qm.AdjustTenantQuota(m.tenantID, -freedSize, -1); qErr != nil {
-					log.Printf("AUDIT: failed to release tenant quota for %s: %v", common.SanitizeLog(key), qErr)
-				}
-			}
-		}
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
+		return 0, 0, fmt.Errorf("failed to get file %q: %w", key, err)
+	}
+	origRC := rc
+	defer func() { _ = origRC.Close() }()
 
-		// Propagate delete to all peers via scatter-gather (best-effort).
-		if m.deletePropagator != nil {
-			if pErr := m.deletePropagator.PropagateDelete(key, 5*time.Second); pErr != nil {
-				log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(key), pErr)
-			}
-		}
-
-		if m.metricsHook != nil {
-			m.metricsHook.IncDeletes()
-			if !deleteStart.IsZero() {
-				m.metricsHook.(LatencyRecorder).RecordRequestLatency("delete", time.Since(deleteStart))
-			}
-		}
-
-		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		m.conn.Write([]byte("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))
-
-		m.writeAuditLog("DeleteObject", bucket+"/"+key, "success")
-		// R10 Phase 3 (#938): fire ObjectRemoved notifications for the deleted key.
-		m.dispatchNotification(bucket, key, "", storage.EventObjectRemovedDelete)
+	// ETag/Last-Modified are derived from the same metadata HEAD uses, so
+	// conditional and range semantics stay consistent per object (issue #771).
+	etag := meta.Hash
+	// Preserved S3 object metadata (Content-Type, x-amz-meta-*, cache headers)
+	// stored at rest on PUT and echoed here (issue #772).
+	s3Headers := m.storedS3Meta(key)
+	contentType := s3Headers[s3HeaderContentType]
+	rc, forceChecksumHeader, cleanup, handled, herr := m.checksumGetResponse(req, key, s3Headers, rc)
+	if handled {
+		return 0, 0, herr
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	rangeHeader := req.Header.Get("Range")
+	// If-Match: any listed entity-tag must match, otherwise 412.
+	if im := req.Header.Get("If-Match"); im != "" && !etagMatches(im, etag) {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusPreconditionFailed, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold.", key)
 		return 0, 0, ErrRequestHandled
 	}
-
-	timestampStr := req.Header.Get("X-Momo-Timestamp")
-	if timestampStr == "" {
-		timestampStr = req.Header.Get("X-Amz-Date")
+	if m.shouldWrite304(req, etag, meta.ModTime) {
+		m.write304Response(etag, meta.ModTime, s3Headers, contentType)
+		return 0, 0, ErrRequestHandled
 	}
+	// If-Range: only meaningful alongside a Range header. A non-matching
+	// entity-tag or a stale date falls back to the full 200 response.
+	if ir := req.Header.Get("If-Range"); ir != "" && rangeHeader != "" && !ifRangeMatches(ir, etag, meta.ModTime) {
+		rangeHeader = ""
+	}
+	span, handled, herr := m.resolveGetRange(rangeHeader, meta, key)
+	if handled {
+		return 0, 0, herr
+	}
+	if err := m.serveGetBody(rc, getResponseContext{req: req, span: span, meta: meta, etag: etag, s3Headers: s3Headers, contentType: contentType, forceChecksumHeader: forceChecksumHeader}); err != nil {
+		return 0, 0, err
+	}
+	m.recordDownloadSuccess(downloadStart, span.bodyLen)
+	m.writeAuditLog("GetObject", bucket+"/"+key, "success")
+	return 0, 0, ErrRequestHandled
+}
 
-	if timestampStr != "" {
-		// Handle Momo timestamp (int64) or Amz-Date (ISO8601)
-		t, err := strconv.ParseInt(timestampStr, 10, 64)
-		if err == nil {
-			timestamp = t
-		} else {
-			parsedTime, err := time.Parse("20060102T150405Z", timestampStr)
-			if err == nil {
-				timestamp = parsedTime.UnixNano()
-			} else {
-				return 0, 0, fmt.Errorf("invalid timestamp header: %s: %w", timestampStr, syscall.EBADMSG)
-			}
+type getRangeSpan struct {
+	start      int64
+	end        int64
+	bodyLen    int64
+	serveRange bool
+}
+
+func (m *S3Communicator) resolveGetRange(rangeHeader string, meta common.FileMetadata, key string) (getRangeSpan, bool, error) {
+	if rangeHeader == "" {
+		return getRangeSpan{bodyLen: meta.Size}, false, nil
+	}
+	start, end, serveRange, unsatisfiable := parseS3Range(rangeHeader, meta.Size)
+	if unsatisfiable {
+		m.setWriteDeadline5()
+		_, _ = writeRangeNotSatisfiable(m.conn, meta.Size, key)
+		return getRangeSpan{}, true, ErrRequestHandled
+	}
+	span := getRangeSpan{start: start, end: end, serveRange: serveRange, bodyLen: meta.Size}
+	if serveRange {
+		span.bodyLen = end - start + 1
+	}
+	return span, false, nil
+}
+
+type getResponseContext struct {
+	req                 *http.Request
+	span                getRangeSpan
+	meta                common.FileMetadata
+	etag                string
+	s3Headers           map[string]string
+	contentType         string
+	forceChecksumHeader string
+}
+
+func (m *S3Communicator) serveGetBody(rc io.Reader, ctx getResponseContext) error {
+	_ = m.conn.SetWriteDeadline(time.Now().Add(copyTimeoutForSize(ctx.span.bodyLen)))
+	if err := m.writeGetHeaders(ctx); err != nil {
+		return err
+	}
+	return streamGetBody(m.conn, rc, ctx.span.serveRange, ctx.span.start, ctx.span.bodyLen)
+}
+
+// checksumGetResponse handles GET with x-amz-checksum-mode: ENABLED, buffering
+// an older/unchecksummed object into a temp file to compute a checksum.
+func (m *S3Communicator) checksumGetResponse(req *http.Request, key string, s3Headers map[string]string, rc io.ReadCloser) (io.ReadCloser, string, func(), bool, error) {
+	if !strings.EqualFold(req.Header.Get("X-Amz-Checksum-Mode"), "ENABLED") {
+		return rc, "", nil, false, nil
+	}
+	alg := normalizeChecksumAlgorithm(s3Headers[s3HeaderChecksumAlgo])
+	if alg == "" {
+		alg = checksumAlgoCRC32
+	}
+	hdr := checksumHeaderFor(alg)
+	stored := s3Headers[hdr]
+	if stored != "" && !isCompositeChecksum(stored) {
+		return rc, "", nil, false, nil
+	}
+	tmp, terr := os.CreateTemp("", "momo-s3-checksum-*")
+	if terr != nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to buffer object for checksum.", key)
+		return rc, "", nil, true, ErrRequestHandled
+	}
+	cleanup := func() { _ = os.Remove(tmp.Name()) }
+	algoHasher := newChecksumHasher(alg)
+	if _, cerr := io.Copy(io.MultiWriter(tmp, algoHasher), rc); cerr != nil {
+		_ = tmp.Close()
+		cleanup()
+		return rc, "", nil, true, fmt.Errorf("failed to hash object for checksum: %w", cerr)
+	}
+	if _, serr := tmp.Seek(0, io.SeekStart); serr != nil {
+		_ = tmp.Close()
+		cleanup()
+		return rc, "", nil, true, fmt.Errorf("failed to rewind checksum buffer: %w", serr)
+	}
+	forceHeader := hdr + ": " + base64.StdEncoding.EncodeToString(algoHasher.Sum(nil))
+	_ = rc.Close()
+	return tmp, forceHeader, cleanup, false, nil
+}
+
+func (m *S3Communicator) shouldWrite304(req *http.Request, etag string, modTime int64) bool {
+	// If-None-Match (with If-Modified-Since as its fallback): 304 when the
+	// object has not changed since the client's cached representation.
+	if inm := req.Header.Get("If-None-Match"); inm != "" {
+		return etagMatches(inm, etag)
+	}
+	if ims := req.Header.Get("If-Modified-Since"); ims != "" {
+		if t, perr := http.ParseTime(ims); perr == nil && !time.Unix(0, modTime).After(t.Truncate(time.Second)) {
+			return true
 		}
 	}
+	return false
+}
 
-	requestedModeStr := req.Header.Get("X-Momo-Requested-Mode")
-	requestedMode = 0
-	if requestedModeStr != "" {
-		requestedMode, err = strconv.Atoi(requestedModeStr)
-		if err != nil {
-			return 0, 0, fmt.Errorf("invalid requested mode: %s: %w", requestedModeStr, syscall.EBADMSG)
+func (m *S3Communicator) write304Response(etag string, modTime int64, s3Headers map[string]string, contentType string) {
+	m.setWriteDeadline5()
+	var buf [16384]byte
+	b := buf[:0]
+	b = append(b, "HTTP/1.1 304 Not Modified\r\nETag: \""...)
+	b = append(b, etag...)
+	b = append(b, "\"\r\nLast-Modified: "...)
+	b = time.Unix(0, modTime).UTC().AppendFormat(b, http.TimeFormat)
+	b = append(b, "\r\nContent-Length: 0\r\n"...)
+	b = appendS3MetaHeaders(b, s3Headers, contentType, false)
+	b = append(b, s3ConnectionClose...)
+	// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
+	if len(b) > 16384 {
+		log.Printf("WARNING: 304 response buffer overflow: %v", syscall.ENOBUFS)
+		return
+	}
+	if _, err := m.conn.Write(b); err != nil {
+		log.Printf("WARNING: failed to write 304 response: %v", err)
+	}
+}
+
+func copyTimeoutForSize(bodyLen int64) time.Duration {
+	// 🛡️ Sentinel: Set a progressive write deadline proportional to the file size
+	// to prevent long-running connection stalls while supporting large objects.
+	copyTimeout := 5 * time.Second
+	mb := bodyLen / (1024 * 1024)
+	if mb > 0 {
+		maxMB := int64(math.MaxInt64 / int64(time.Second))
+		if mb > maxMB {
+			mb = maxMB
 		}
+		copyTimeout += time.Duration(mb) * time.Second
+	}
+	return copyTimeout
+}
+
+func (m *S3Communicator) writeGetHeaders(ctx getResponseContext) error {
+	// ⚡ Bolt: Eliminate http.Response allocation and bytes.Buffer using stack buffer direct write
+	var buf [16384]byte
+	b := buf[:0]
+	if ctx.span.serveRange {
+		b = append(b, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes "...)
+		b = strconv.AppendInt(b, ctx.span.start, 10)
+		b = append(b, "-"...)
+		b = strconv.AppendInt(b, ctx.span.end, 10)
+		b = append(b, "/"...)
+		b = strconv.AppendInt(b, ctx.meta.Size, 10)
+		b = append(b, "\r\nContent-Length: "...)
 	} else {
+		b = append(b, "HTTP/1.1 200 OK\r\nContent-Length: "...)
+	}
+	b = strconv.AppendInt(b, ctx.span.bodyLen, 10)
+	b = append(b, "\r\nETag: \""...)
+	b = append(b, ctx.etag...)
+	b = append(b, "\"\r\nLast-Modified: "...)
+	b = time.Unix(0, ctx.meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
+	b = append(b, "\r\n"...)
+	// A partial response carries only part of the object, so a whole-object
+	// checksum cannot describe it. Clients validate per range and abort with
+	// a checksum mismatch, so checksums are omitted on 206 (issue #1354).
+	wantChecksums := checksumModeEnabled(ctx.req) && !ctx.span.serveRange
+	b = appendS3MetaHeaders(b, ctx.s3Headers, ctx.contentType, wantChecksums)
+	if ctx.forceChecksumHeader != "" && !ctx.span.serveRange {
+		b = append(b, ctx.forceChecksumHeader...)
+		b = append(b, "\r\n"...)
+	}
+	b = append(b, s3ConnectionClose...)
+	// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
+	if len(b) > 16384 {
+		return fmt.Errorf("GET response buffer overflow: %w", syscall.ENOBUFS)
+	}
+	if _, err := m.conn.Write(b); err != nil {
+		return fmt.Errorf("failed to write GET headers: %v: %w", err, syscall.EPIPE)
+	}
+	return nil
+}
+
+func streamGetBody(conn net.Conn, rc io.Reader, serveRange bool, start, bodyLen int64) error {
+	if serveRange {
+		// Skip to the range start without buffering the object in memory,
+		// then stream exactly the requested span (bounded-memory design).
+		if _, err := io.CopyN(io.Discard, rc, start); err != nil {
+			return fmt.Errorf("failed to skip to range start: %v: %w", err, syscall.EPIPE)
+		}
+		if _, err := io.CopyN(conn, rc, bodyLen); err != nil {
+			return fmt.Errorf("failed to stream range body: %v: %w", err, syscall.EPIPE)
+		}
+		return nil
+	}
+	if _, err := io.Copy(conn, rc); err != nil {
+		return fmt.Errorf("failed to stream GET body: %v: %w", err, syscall.EPIPE)
+	}
+	return nil
+}
+
+func (m *S3Communicator) recordDownloadSuccess(downloadStart time.Time, bodyLen int64) {
+	if m.metricsHook == nil {
+		return
+	}
+	m.metricsHook.IncDownloads()
+	m.metricsHook.AddBytesDownloaded(uint64(bodyLen))
+	if !downloadStart.IsZero() {
+		m.metricsHook.(LatencyRecorder).RecordRequestLatency("download", time.Since(downloadStart))
+	}
+}
+
+func (m *S3Communicator) handleS3Head(req *http.Request, bucket, key string) (requestedMode int, timestamp int64, err error) {
+	// 🛡️ Rule 37: Zero-Crash recovery for the HEAD interception block.
+	defer common.RecoverErr("S3 HEAD interceptor", &err)
+
+	if m.store == nil {
+		return 0, 0, m.writeStoreNotReady()
+	}
+	if key == "" {
+		return m.handleHeadBucketOrRoot(bucket)
+	}
+	if err := m.requireValidBucket(bucket); err != nil {
+		return 0, 0, err
+	}
+	// R10 Phase 1 (#938): HEAD a specific object version.
+	if versionID := req.URL.Query().Get("versionId"); versionID != "" {
+		if m.versioning == nil {
+			return 0, 0, m.rejectVersioningUnsupported(key)
+		}
+		return m.handleGetObjectVersion(bucket, key, versionID, true)
+	}
+	return m.handleS3HeadObject(req, bucket, key)
+}
+
+func (m *S3Communicator) handleHeadBucketOrRoot(bucket string) (int, int64, error) {
+	// HEAD / -> endpoint/liveness check; HEAD /bucket -> HeadBucket.
+	// momo uses a bucket-less model (no bucket registry yet, issue #767),
+	// so a configured store implies the bucket exists.
+	if bucket != "" {
+		if err := m.requireValidBucket(bucket); err != nil {
+			return 0, 0, err
+		}
+	}
+	m.setWriteDeadline5()
+	_, _ = m.conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+	return 0, 0, ErrRequestHandled
+}
+
+func (m *S3Communicator) handleS3HeadObject(req *http.Request, bucket, key string) (int, int64, error) {
+	// HeadObject: reuse store.Get metadata so HEAD and GET agree on ETag/Last-Modified.
+	rc, meta, err := m.store.Get(key)
+	if err != nil {
+		m.setWriteDeadline5()
+		if err == syscall.ENOENT || os.IsNotExist(err) {
+			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", key)
+			return 0, 0, ErrRequestHandled
+		}
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
+		return 0, 0, fmt.Errorf("failed to head file %q: %w", key, err)
+	}
+	_ = rc.Close()
+
+	// ⚡ Bolt: stack-buffer direct write for the header-only response (no body).
+	// Preserved S3 object metadata echoed here (issue #772): HEAD mut always
+	// agree with GET on Content-Type and x-amz-meta-*.
+	s3Headers := m.storedS3Meta(key)
+	contentType := s3Headers[s3HeaderContentType]
+	var buf [16384]byte
+	b := buf[:0]
+	b = append(b, s3PutOKETagPrefix...)
+	b = append(b, meta.Hash...)
+	b = append(b, "\"\r\nContent-Length: "...)
+	b = strconv.AppendInt(b, meta.Size, 10)
+	b = append(b, "\r\nLast-Modified: "...)
+	b = time.Unix(0, meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
+	b = append(b, "\r\n"...)
+	b = appendS3MetaHeaders(b, s3Headers, contentType, checksumModeEnabled(req))
+	b = append(b, s3ConnectionClose...)
+
+	// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
+	if len(b) > 16384 {
+		return 0, 0, fmt.Errorf("HEAD response buffer overflow: %w", syscall.ENOBUFS)
+	}
+	if _, err := m.conn.Write(b); err != nil {
+		return 0, 0, fmt.Errorf("failed to write HEAD response: %v: %w", err, syscall.EPIPE)
+	}
+	m.writeAuditLog("HeadObject", bucket+"/"+key, "success")
+	return 0, 0, ErrRequestHandled
+}
+
+func (m *S3Communicator) handleS3Delete(req *http.Request, bucket, key string) (int, int64, error) {
+	q := req.URL.Query()
+	// DELETE /{bucket}/{key}?uploadId=X -> AbortMultipartUpload.
+	if uploadID := q.Get("uploadId"); uploadID != "" && key != "" {
+		return m.handleAbortMultipartUpload(uploadID)
+	}
+	// Issue #1375: DELETE /{bucket}/{key}?tagging.
+	if key != "" && q.Has("tagging") {
+		return m.handleDeleteObjectTagging(bucket, key)
+	}
+	if m.store == nil {
+		return 0, 0, m.writeStoreNotReady()
+	}
+	if key == "" {
+		return m.handleDeleteBucket(req, bucket)
+	}
+	if err := m.requireValidBucket(bucket); err != nil {
+		return 0, 0, err
+	}
+	if handled, code, ts, err := m.handleDeleteVersioning(req, bucket, key); handled {
+		return code, ts, err
+	}
+	return m.deleteObjectKey(bucket, key)
+}
+
+func (m *S3Communicator) handleDeleteBucket(req *http.Request, bucket string) (int, int64, error) {
+	if m.configuredBucket == "" {
+		// Legacy flat mode: no bucket semantics, preserve existing behavior.
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Missing key in DELETE request.", "")
+		return 0, 0, fmt.Errorf("missing key in DELETE request")
+	}
+	// Bucket mode: DeleteBucket (204, or 409 BucketNotEmpty if the
+	// store still holds objects). Honest single-bucket semantics.
+	if err := m.requireValidBucket(bucket); err != nil {
+		return 0, 0, err
+	}
+	q := req.URL.Query()
+	// R10 Phase 2 (#938): DELETE /{bucket}?lifecycle.
+	if _, hasLifecycle := q["lifecycle"]; hasLifecycle {
+		if m.lifecycle == nil {
+			return 0, 0, m.rejectLifecycleUnsupported(bucket)
+		}
+		return m.handleDeleteLifecycle(bucket)
+	}
+	// R10 Phase 3 (#938): DELETE /{bucket}?notification.
+	if _, hasNotification := q["notification"]; hasNotification {
+		if m.notification == nil {
+			return 0, 0, m.rejectNotificationUnsupported(bucket)
+		}
+		return m.handleDeleteNotification(bucket)
+	}
+	files, err := m.listFiles(5 * time.Second)
+	if err != nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to list files.", "")
+		return 0, 0, fmt.Errorf("failed to list files for DeleteBucket: %w", err)
+	}
+	if len(files) > 0 {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusConflict, "BucketNotEmpty", "The bucket you tried to delete is not empty.", bucket)
+		return 0, 0, fmt.Errorf("bucket %q is not empty: %w", bucket, syscall.ENOTEMPTY)
+	}
+	m.setWriteDeadline5()
+	_, _ = m.conn.Write([]byte("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))
+	return 0, 0, ErrRequestHandled
+}
+
+func (m *S3Communicator) handleDeleteVersioning(req *http.Request, bucket, key string) (bool, int, int64, error) {
+	if m.versioning != nil {
+		if versioned, verr := m.versioning.IsVersioned(bucket); verr == nil && versioned {
+			code, ts, err := m.handleVersionedDelete(bucket, key, req.URL.Query().Get("versionId"), time.Now().UTC().Unix(), isGovernanceBypass(req))
+			return true, code, ts, err
+		}
+		return false, 0, 0, nil
+	}
+	if req.URL.Query().Get("versionId") != "" {
+		// A store without versioning support cannot honor version-targeted
+		// deletes; falling through would delete the whole object.
+		return true, 0, 0, m.rejectVersioningUnsupported(key)
+	}
+	return false, 0, 0, nil
+}
+
+func (m *S3Communicator) deleteObjectKey(bucket, key string) (int, int64, error) {
+	release, err := m.acquireDeleteLease(key)
+	if err != nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusServiceUnavailable, "ServiceUnavailable", "The request could not be completed because the resource is locked by another request.", key)
+		return 0, 0, fmt.Errorf("failed to acquire lease for delete %q: %w", key, err)
+	}
+	if release != nil {
+		defer release()
+	}
+	deleteStart := m.startLatencyTimer()
+	freedSize, freedQuota := m.readDeleteQuotaSize(key)
+	if delErr := m.store.Delete(key); delErr != nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgInternalError, key)
+		return 0, 0, fmt.Errorf("failed to delete file %q: %w", key, delErr)
+	}
+	if freedQuota {
+		m.releaseTenantQuota(key, freedSize)
+	}
+	m.propagateDelete(key)
+	m.recordDeleteMetrics(deleteStart)
+	m.setWriteDeadline5()
+	_, _ = m.conn.Write([]byte("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))
+	m.writeAuditLog("DeleteObject", bucket+"/"+key, "success")
+	// R10 Phase 3 (#938): fire ObjectRemoved notifications for the deleted key.
+	m.dispatchNotification(bucket, key, "", storage.EventObjectRemovedDelete)
+	return 0, 0, ErrRequestHandled
+}
+
+func (m *S3Communicator) readDeleteQuotaSize(key string) (int64, bool) {
+	// R8 quotas (#1315): read the size first so a successful delete can
+	// charge the bytes and the object back to the tenant.
+	if _, ok := m.store.(tenantQuotaAdjuster); ok && m.tenantID != "" {
+		if meta, mErr := m.store.GetMeta(key); mErr == nil {
+			return meta.Size, true
+		}
+	}
+	return 0, false
+}
+
+func (m *S3Communicator) releaseTenantQuota(key string, freedSize int64) {
+	qm, ok := m.store.(tenantQuotaAdjuster)
+	if !ok {
+		return
+	}
+	if qErr := qm.AdjustTenantQuota(m.tenantID, -freedSize, -1); qErr != nil {
+		log.Printf("AUDIT: failed to release tenant quota for %s: %v", common.SanitizeLog(key), qErr)
+	}
+}
+
+func (m *S3Communicator) propagateDelete(key string) {
+	// Propagate delete to all peers via scatter-gather (best-effort).
+	if m.deletePropagator == nil {
+		return
+	}
+	if pErr := m.deletePropagator.PropagateDelete(key, 5*time.Second); pErr != nil {
+		log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(key), pErr)
+	}
+}
+
+func (m *S3Communicator) recordDeleteMetrics(deleteStart time.Time) {
+	if m.metricsHook == nil {
+		return
+	}
+	m.metricsHook.IncDeletes()
+	if !deleteStart.IsZero() {
+		m.metricsHook.(LatencyRecorder).RecordRequestLatency("delete", time.Since(deleteStart))
+	}
+}
+
+func (m *S3Communicator) completeS3PutHandshake(req *http.Request, bucket, key string) (requestedMode int, timestamp int64, err error) {
+	requestedMode, timestamp, err = m.parseS3HandshakeHeaders(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	if handled, code, ts, herr := m.handleS3PutEarlyRoutes(req, bucket, key); handled {
+		return code, ts, herr
+	}
+	if handled, code, ts, herr := m.handleS3PutBucketRoutes(req, bucket, key); handled {
+		return code, ts, herr
+	}
+	if handled, code, ts, herr := m.handleS3PutCreateBucket(req, bucket, key); handled {
+		return code, ts, herr
+	}
+	if err := m.prepareS3PutMetadata(req, bucket, key); err != nil {
+		return 0, 0, err
+	}
+	return requestedMode, timestamp, nil
+}
+
+func (m *S3Communicator) parseS3HandshakeHeaders(req *http.Request) (int, int64, error) {
+	timestamp, err := parseS3TimestampHeader(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	requestedModeStr := req.Header.Get("X-Momo-Requested-Mode")
+	if requestedModeStr == "" {
 		// External S3 client (e.g., aws-cli) — no X-Momo-Requested-Mode header.
 		// Force DummyEpoch so the server treats this as a direct client connection
 		// and uses its configured replication mode, then downgrades if needed.
 		m.isExternalClient = true
-		timestamp = common.DummyEpoch
+		return 0, common.DummyEpoch, nil
 	}
+	mode, err := strconv.Atoi(requestedModeStr)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid requested mode: %s: %w", requestedModeStr, syscall.EBADMSG)
+	}
+	return mode, timestamp, nil
+}
 
-	// Parse Metadata if it's a PUT request
-	if req.Method == "PUT" {
-		// 🛡️ issue #776: enforce the honest SSE boundary before any PUT variant is
-		// processed. AES256 is honored (persisted + echoed on GET/HEAD); SSE-C/KMS
-		// and unknown algorithms are rejected instead of being silently downgraded.
-		if err := m.validateSSEHeaders(req); err != nil {
-			return 0, 0, err
-		}
-		// Issue #1375: x-amz-tagging on an upload becomes the object's tag set.
-		// Validate before any bytes are read, and rewrite it into the canonical
-		// (key-sorted) form so the stored value is deterministic.
-		if err := m.validateTaggingHeader(req); err != nil {
-			return 0, 0, err
-		}
+func parseS3TimestampHeader(req *http.Request) (int64, error) {
+	timestampStr := req.Header.Get("X-Momo-Timestamp")
+	if timestampStr == "" {
+		timestampStr = req.Header.Get("X-Amz-Date")
+	}
+	if timestampStr == "" {
+		return 0, nil
+	}
+	// Handle Momo timestamp (int64) or Amz-Date (ISO8601)
+	if t, err := strconv.ParseInt(timestampStr, 10, 64); err == nil {
+		return t, nil
+	}
+	parsedTime, err := time.Parse("20060102T150405Z", timestampStr)
+	if err != nil {
+		return 0, fmt.Errorf("invalid timestamp header: %s: %w", timestampStr, syscall.EBADMSG)
+	}
+	return parsedTime.UnixNano(), nil
+}
 
-		// UploadPartCopy (issue #820, P5 / #920): a PUT with multipart params
-		// AND an X-Amz-Copy-Source header. Not implemented; reject cleanly
-		// instead of the UploadPart handler misreading the copy source as a
-		// part body. Intercepted before UploadPart/CopyObject.
-		q := req.URL.Query()
-		if copySource := req.Header.Get("X-Amz-Copy-Source"); copySource != "" {
-			_, hasUploadID := q["uploadId"]
-			_, hasPartNum := q["partNumber"]
-			if hasUploadID && hasPartNum && key != "" {
-				return m.handleUploadPartCopy(req, bucket, key, copySource)
-			}
-		}
+func (m *S3Communicator) handleS3PutEarlyRoutes(req *http.Request, bucket, key string) (bool, int, int64, error) {
+	if err := m.validateSSEHeaders(req); err != nil {
+		return true, 0, 0, err
+	}
+	if err := m.validateTaggingHeader(req); err != nil {
+		return true, 0, 0, err
+	}
+	q := req.URL.Query()
+	if handled, code, ts, err := m.handlePutUploadPartCopy(req, q, bucket, key); handled {
+		return true, code, ts, err
+	}
+	if handled, code, ts, err := m.handlePutUploadPart(req, q, bucket, key); handled {
+		return true, code, ts, err
+	}
+	if handled, code, ts, err := m.handlePutCopyObject(req, bucket, key); handled {
+		return true, code, ts, err
+	}
+	return false, 0, 0, nil
+}
 
-		// UploadPart: PUT /{bucket}/{key}?uploadId=X&partNumber=N (issue #764).
-		// Intercepted before CopyObject/CreateBucket because the query params
-		// are distinct from those operations.
-		if _, hasUploadID := q["uploadId"]; hasUploadID && key != "" {
-			if _, hasPartNum := q["partNumber"]; hasPartNum {
-				if !m.validBucket(bucket) {
-					m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-					return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-				}
-				return m.handleUploadPart(req, bucket, key)
-			}
-		}
+func (m *S3Communicator) handlePutUploadPartCopy(req *http.Request, q url.Values, bucket, key string) (bool, int, int64, error) {
+	copySource := req.Header.Get("X-Amz-Copy-Source")
+	if copySource == "" {
+		return false, 0, 0, nil
+	}
+	_, hasUploadID := q["uploadId"]
+	_, hasPartNum := q["partNumber"]
+	if !hasUploadID || !hasPartNum || key == "" {
+		return false, 0, 0, nil
+	}
+	code, ts, err := m.handleUploadPartCopy(req, bucket, key, copySource)
+	return true, code, ts, err
+}
 
-		// CopyObject: PUT with x-amz-copy-source copies an existing object within
-		// the store (a namespace alias via store.Get -> store.Put), preserving its
-		// S3 metadata, and answers with CopyObjectResult XML entirely here.
-		if copySource := req.Header.Get("X-Amz-Copy-Source"); copySource != "" {
-			if m.store == nil {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", s3MsgStoreNotReady, "")
-				return 0, 0, fmt.Errorf("storage store not initialized")
-			}
-			return m.handleCopyObject(bucket, key, copySource)
-		}
+func (m *S3Communicator) handlePutUploadPart(req *http.Request, q url.Values, bucket, key string) (bool, int, int64, error) {
+	// UploadPart: PUT /{bucket}/{key}?uploadId=X&partNumber=N (issue #764).
+	// Intercepted before CopyObject/CreateBucket because the query params
+	// are distinct from those operations.
+	if _, hasUploadID := q["uploadId"]; !hasUploadID || key == "" {
+		return false, 0, 0, nil
+	}
+	if _, hasPartNum := q["partNumber"]; !hasPartNum {
+		return false, 0, 0, nil
+	}
+	if err := m.requireValidBucket(bucket); err != nil {
+		return true, 0, 0, err
+	}
+	code, ts, err := m.handleUploadPart(req, bucket, key)
+	return true, code, ts, err
+}
 
-		// R10 Phase 1 (#938): PUT /{bucket}?versioning — set bucket versioning.
-		if _, hasVersioning := q["versioning"]; hasVersioning && key == "" {
-			if m.versioning == nil {
-				return 0, 0, m.rejectVersioningUnsupported(bucket)
-			}
-			return m.handlePutVersioning(req, bucket)
-		}
+func (m *S3Communicator) handlePutCopyObject(req *http.Request, bucket, key string) (bool, int, int64, error) {
+	copySource := req.Header.Get("X-Amz-Copy-Source")
+	if copySource == "" {
+		return false, 0, 0, nil
+	}
+	if m.store == nil {
+		return true, 0, 0, m.writeStoreNotReady()
+	}
+	code, ts, err := m.handleCopyObject(bucket, key, copySource)
+	return true, code, ts, err
+}
 
-		// R10 Phase 2 (#938): PUT /{bucket}?lifecycle — set bucket lifecycle.
-		if _, hasLifecycle := q["lifecycle"]; hasLifecycle && key == "" {
-			if m.lifecycle == nil {
-				return 0, 0, m.rejectLifecycleUnsupported(bucket)
-			}
-			return m.handlePutLifecycle(req, bucket)
-		}
-		// R10 Phase 3 (#938): PUT /{bucket}?notification — set bucket notification.
-		if _, hasNotification := q["notification"]; hasNotification && key == "" {
-			if m.notification == nil {
-				return 0, 0, m.rejectNotificationUnsupported(bucket)
-			}
-			return m.handlePutNotification(req, bucket)
-		}
+func (m *S3Communicator) handleS3PutBucketRoutes(req *http.Request, bucket, key string) (bool, int, int64, error) {
+	q := req.URL.Query()
+	if handled, code, ts, err := m.handlePutBucketConfigRoutes(req, q, bucket, key); handled {
+		return true, code, ts, err
+	}
+	return m.handlePutObjectSubresourceRoutes(req, q, bucket, key)
+}
 
-		// R10 Phase 4 (#938): PUT /{bucket}?object-lock. Momo enables lock
-		// only at bucket creation, so later PUTs are refused (409) in the
-		// handler; the store is still required to be lock-capable.
-		if _, hasObjectLock := q["object-lock"]; hasObjectLock && key == "" {
-			if m.lock == nil {
-				return 0, 0, m.rejectObjectLockUnsupported(bucket)
-			}
-			return m.handlePutBucketObjectLock(req, bucket)
+func (m *S3Communicator) handlePutBucketConfigRoutes(req *http.Request, q url.Values, bucket, key string) (bool, int, int64, error) {
+	if key != "" {
+		return false, 0, 0, nil
+	}
+	// R10 Phase 1 (#938): PUT /{bucket}?versioning — set bucket versioning.
+	if _, hasVersioning := q["versioning"]; hasVersioning {
+		if m.versioning == nil {
+			return true, 0, 0, m.rejectVersioningUnsupported(bucket)
 		}
+		code, ts, err := m.handlePutVersioning(req, bucket)
+		return true, code, ts, err
+	}
+	// R10 Phase 2 (#938): PUT /{bucket}?lifecycle — set bucket lifecycle.
+	if _, hasLifecycle := q["lifecycle"]; hasLifecycle {
+		if m.lifecycle == nil {
+			return true, 0, 0, m.rejectLifecycleUnsupported(bucket)
+		}
+		code, ts, err := m.handlePutLifecycle(req, bucket)
+		return true, code, ts, err
+	}
+	// R10 Phase 3 (#938): PUT /{bucket}?notification — set bucket notification.
+	if _, hasNotification := q["notification"]; hasNotification {
+		if m.notification == nil {
+			return true, 0, 0, m.rejectNotificationUnsupported(bucket)
+		}
+		code, ts, err := m.handlePutNotification(req, bucket)
+		return true, code, ts, err
+	}
+	// R10 Phase 4 (#938): PUT /{bucket}?object-lock. Momo enables lock
+	// only at bucket creation, so later PUTs are refused (409) in the
+	// handler; the store is still required to be lock-capable.
+	if _, hasObjectLock := q["object-lock"]; hasObjectLock {
+		if m.lock == nil {
+			return true, 0, 0, m.rejectObjectLockUnsupported(bucket)
+		}
+		code, ts, err := m.handlePutBucketObjectLock(req, bucket)
+		return true, code, ts, err
+	}
+	return false, 0, 0, nil
+}
 
-		// R10 Phase 5 (#938): PUT /{bucket}/{key}?retention|?legal-hold — set
-		// object retention or legal hold on a version (default: the current one).
-		if key != "" {
-			if handled, code, ts, herr := m.objectLockSubresourceRoute(req, q, bucket, key); handled {
-				return code, ts, herr
-			}
-			// Issue #1375: PUT /{bucket}/{key}?tagging.
-			if q.Has("tagging") {
-				return m.handlePutObjectTagging(req, bucket, key)
-			}
-		}
+func (m *S3Communicator) handlePutObjectSubresourceRoutes(req *http.Request, q url.Values, bucket, key string) (bool, int, int64, error) {
+	if key == "" {
+		return false, 0, 0, nil
+	}
+	// R10 Phase 5 (#938): PUT /{bucket}/{key}?retention|?legal-hold — set
+	// object retention or legal hold on a version (default: the current one).
+	if handled, code, ts, herr := m.objectLockSubresourceRoute(req, q, bucket, key); handled {
+		return true, code, ts, herr
+	}
+	// Issue #1375: PUT /{bucket}/{key}?tagging.
+	if q.Has("tagging") {
+		code, ts, err := m.handlePutObjectTagging(req, bucket, key)
+		return true, code, ts, err
+	}
+	return false, 0, 0, nil
+}
 
-		// CreateBucket: PUT to a bucket root (key empty) in bucket mode. Legacy
-		// flat mode (no configured bucket) treats every path as an object name.
-		if m.configuredBucket != "" && key == "" {
-			if !m.validBucket(bucket) {
-				m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-				return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
-			}
-			// R10 Phase 4 (#938): object lock is enabled only at bucket creation
-			// (CreateBucket + x-amz-bucket-object-lock-enabled).
-			if strings.EqualFold(req.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"), "true") {
-				if m.lock == nil {
-					return 0, 0, m.rejectObjectLockUnsupported(bucket)
-				}
-				if lerr := m.lock.SetBucketObjectLock(bucket); lerr != nil {
-					_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					if lerr == syscall.EPERM {
-						_, _ = writeS3Error(m.conn, http.StatusConflict, "InvalidBucketState", "Object Lock cannot be enabled on a bucket with suspended versioning.", bucket)
-						return 0, 0, ErrRequestHandled
-					}
-					_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to enable object lock.", bucket)
-					return 0, 0, fmt.Errorf("enable bucket object lock: %w", lerr)
-				}
-				m.writeAuditLog("PutObjectLock", bucket, "success")
-			}
-			// CreateBucket succeeds (idempotent): 200 + LocationConstraint.
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			var buf [256]byte
-			b := buf[:0]
-			xmlBytes := FormatGetBucketLocationXML("")
-			b = append(b, "HTTP/1.1 200 OK\r\nLocation: /"...)
-			b = append(b, m.configuredBucket...)
-			b = append(b, "\r\nContent-Type: application/xml\r\nContent-Length: "...)
-			b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
-			b = append(b, s3CRLFConnectionClose...)
-			if _, err := m.conn.Write(b); err != nil {
-				return 0, 0, fmt.Errorf("failed to write CreateBucket headers: %v: %w", err, syscall.EPIPE)
-			}
-			if _, err := m.conn.Write(xmlBytes); err != nil {
-				return 0, 0, fmt.Errorf("failed to write CreateBucket body: %v: %w", err, syscall.EPIPE)
-			}
-			return 0, 0, ErrRequestHandled
+func (m *S3Communicator) handleS3PutCreateBucket(req *http.Request, bucket, key string) (bool, int, int64, error) {
+	// CreateBucket: PUT to a bucket root (key empty) in bucket mode. Legacy
+	// flat mode (no configured bucket) treats every path as an object name.
+	if m.configuredBucket == "" || key != "" {
+		return false, 0, 0, nil
+	}
+	if err := m.requireValidBucket(bucket); err != nil {
+		return true, 0, 0, err
+	}
+	// R10 Phase 4 (#938): object lock is enabled only at bucket creation
+	// (CreateBucket + x-amz-bucket-object-lock-enabled).
+	if strings.EqualFold(req.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"), "true") {
+		if handled, herr := m.enableCreateBucketObjectLock(bucket); handled {
+			return true, 0, 0, herr
 		}
+	}
+	if err := m.writeCreateBucketResponse(); err != nil {
+		return true, 0, 0, err
+	}
+	return true, 0, 0, ErrRequestHandled
+}
 
-		// Object upload: enforce the single-bucket policy when configured.
-		if !m.validBucket(bucket) {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, _ = writeS3Error(m.conn, http.StatusNotFound, "NoSuchBucket", s3MsgNoSuchBucket, bucket)
-			return 0, 0, fmt.Errorf("unknown bucket %q: %w", bucket, syscall.ENOENT)
+func (m *S3Communicator) enableCreateBucketObjectLock(bucket string) (bool, error) {
+	if m.lock == nil {
+		return true, m.rejectObjectLockUnsupported(bucket)
+	}
+	if lerr := m.lock.SetBucketObjectLock(bucket); lerr != nil {
+		m.setWriteDeadline5()
+		if lerr == syscall.EPERM {
+			_, _ = writeS3Error(m.conn, http.StatusConflict, "InvalidBucketState", "Object Lock cannot be enabled on a bucket with suspended versioning.", bucket)
+			return true, ErrRequestHandled
 		}
+		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to enable object lock.", bucket)
+		return true, fmt.Errorf("enable bucket object lock: %w", lerr)
+	}
+	m.writeAuditLog("PutObjectLock", bucket, "success")
+	return false, nil
+}
 
-		// 🛡️ Sentinel: Sanitize S3 path to prevent traversal attacks.
-		rawPath := req.URL.Path
-		cleanPath := path.Clean(rawPath)
-		if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || cleanPath == "/" {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid S3 path.", rawPath)
-			return 0, 0, fmt.Errorf("invalid S3 path: %s: %w", rawPath, syscall.EBADMSG)
-		}
+func (m *S3Communicator) writeCreateBucketResponse() error {
+	// CreateBucket succeeds (idempotent): 200 + LocationConstraint.
+	m.setWriteDeadline5()
+	var buf [256]byte
+	b := buf[:0]
+	xmlBytes := FormatGetBucketLocationXML("")
+	b = append(b, "HTTP/1.1 200 OK\r\nLocation: /"...)
+	b = append(b, m.configuredBucket...)
+	b = append(b, "\r\nContent-Type: application/xml\r\nContent-Length: "...)
+	b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
+	b = append(b, s3CRLFConnectionClose...)
+	if _, err := m.conn.Write(b); err != nil {
+		return fmt.Errorf("failed to write CreateBucket headers: %v: %w", err, syscall.EPIPE)
+	}
+	if _, err := m.conn.Write(xmlBytes); err != nil {
+		return fmt.Errorf("failed to write CreateBucket body: %v: %w", err, syscall.EPIPE)
+	}
+	return nil
+}
 
-		// Object name: the bucket-relative key whenever the path has one, so a
-		// PUT resolves the same object GET/HEAD/DELETE do (they extract the key
-		// without the bucket). Storing the full path made hierarchical objects
-		// unreadable (issue #1348). A path with no key is a flat top-level
-		// object, which legacy flat mode stores under its full path.
-		m.meta.Name = key
-		if m.meta.Name == "" {
-			m.meta.Name = strings.TrimPrefix(cleanPath, "/")
-		}
-		m.meta.Size = req.ContentLength
-		m.meta.Hash = req.Header.Get(s3HeaderAmzContentSha256)
-		if m.meta.Hash == "" {
-			m.meta.Hash = req.Header.Get("Content-Sha256") // Fallback
-		}
+func (m *S3Communicator) prepareS3PutMetadata(req *http.Request, bucket, key string) error {
+	cleanPath, err := m.validatePutObjectPath(req, bucket, key)
+	if err != nil {
+		return err
+	}
+	m.setPutMetadataFields(req, key, cleanPath)
+	if err := m.validatePutChecksumAndHash(req, &m.meta); err != nil {
+		return err
+	}
+	if err := m.decodePutPayloadIfNeeded(req); err != nil {
+		return err
+	}
+	m.metaParsed = true
+	return nil
+}
 
-		// S3 object metadata (Content-Type, x-amz-meta-*, cache/encoding headers):
-		// captured here so server.go persists it at rest and GET/HEAD echo it.
-		m.meta.S3Headers = collectS3Headers(req)
-		if s3metaStr := req.Header.Get("X-Momo-S3-Meta"); s3metaStr != "" {
-			// Peer-forwarded PUT (base64 JSON); overrides direct-client headers
-			// so forwarded objects carry the original S3 metadata.
-			if data, decErr := base64.StdEncoding.DecodeString(s3metaStr); decErr == nil {
-				if headers, jsonErr := common.UnmarshalS3MetaJSON(data); jsonErr == nil && len(headers) > 0 {
-					m.meta.S3Headers = headers
-				} else if jsonErr != nil {
-					log.Printf("WARNING: ignoring malformed X-Momo-S3-Meta header: %v", jsonErr)
-				}
-			}
-		}
+func (m *S3Communicator) validatePutObjectPath(req *http.Request, bucket, key string) (string, error) {
+	// Object upload: enforce the single-bucket policy when configured.
+	if err := m.requireValidBucket(bucket); err != nil {
+		return "", err
+	}
+	// 🛡️ Sentinel: Sanitize S3 path to prevent traversal attacks.
+	rawPath := req.URL.Path
+	cleanPath := path.Clean(rawPath)
+	if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || cleanPath == "/" {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid S3 path.", rawPath)
+		return "", fmt.Errorf("invalid S3 path: %s: %w", rawPath, syscall.EBADMSG)
+	}
+	return cleanPath, nil
+}
 
-		// Issue #820 (Tier P2) / #903: validate the requested checksum algorithm
-		// up front (deterministic 400 InvalidRequest). The checksum itself is
-		// captured into S3Headers by collectS3Headers above and verified
-		// centrally by the shared ingest path via ChecksumExpectations, so no
-		// surface-side accumulation state is needed here.
-		if _, _, cerr := parseChecksum(req); cerr != nil {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest",
-				fmt.Sprintf("Unsupported checksum algorithm: %v", cerr), "")
-			return 0, 0, fmt.Errorf("s3 checksum parse: %w", cerr)
-		}
+func (m *S3Communicator) setPutMetadataFields(req *http.Request, key, cleanPath string) {
+	// Object name: the bucket-relative key whenever the path has one, so a
+	// PUT resolves the same object GET/HEAD/DELETE do (they extract the key
+	// without the bucket). Storing the full path made hierarchical objects
+	// unreadable (issue #1348). A path with no key is a flat top-level
+	// object, which legacy flat mode stores under its full path.
+	m.meta.Name = key
+	if m.meta.Name == "" {
+		m.meta.Name = strings.TrimPrefix(cleanPath, "/")
+	}
+	m.meta.Size = req.ContentLength
+	m.meta.Hash = req.Header.Get(s3HeaderAmzContentSha256)
+	if m.meta.Hash == "" {
+		m.meta.Hash = req.Header.Get("Content-Sha256") // Fallback
+	}
+	// S3 object metadata (Content-Type, x-amz-meta-*, cache/encoding headers):
+	// captured here so server.go persists it at rest and GET/HEAD echo it.
+	m.meta.S3Headers = collectS3Headers(req)
+	m.applyEncodedPutS3Meta(req)
+}
 
-		// 🛡️ Sentinel: Sanitize S3 hash to prevent directory traversal via malicious metadata.
-		if m.meta.Hash != "" && common.HasPathTraversalChars(m.meta.Hash) {
-			m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid hash value.", "")
-			return 0, 0, fmt.Errorf("invalid hash: %s: %w", m.meta.Hash, syscall.EBADMSG)
-		}
+func (m *S3Communicator) applyEncodedPutS3Meta(req *http.Request) {
+	s3metaStr := req.Header.Get("X-Momo-S3-Meta")
+	if s3metaStr == "" {
+		return
+	}
+	// Peer-forwarded PUT (base64 JSON); overrides direct-client headers
+	// so forwarded objects carry the original S3 metadata.
+	data, decErr := base64.StdEncoding.DecodeString(s3metaStr)
+	if decErr != nil {
+		return
+	}
+	headers, jsonErr := common.UnmarshalS3MetaJSON(data)
+	if jsonErr == nil && len(headers) > 0 {
+		m.meta.S3Headers = headers
+		return
+	}
+	if jsonErr != nil {
+		log.Printf("WARNING: ignoring malformed X-Momo-S3-Meta header: %v", jsonErr)
+	}
+}
 
+func (m *S3Communicator) validatePutChecksumAndHash(req *http.Request, meta *common.FileMetadata) error {
+	// Issue #820 (Tier P2) / #903: validate the requested checksum algorithm
+	// up front (deterministic 400 InvalidRequest). The checksum itself is
+	// captured into S3Headers by collectS3Headers above and verified
+	// centrally by the shared ingest path via ChecksumExpectations, so no
+	// surface-side accumulation state is needed here.
+	if _, _, cerr := parseChecksum(req); cerr != nil {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest",
+			fmt.Sprintf("Unsupported checksum algorithm: %v", cerr), "")
+		return fmt.Errorf("s3 checksum parse: %w", cerr)
+	}
+	// 🛡️ Sentinel: Sanitize S3 hash to prevent directory traversal via malicious metadata.
+	if meta.Hash != "" && common.HasPathTraversalChars(meta.Hash) {
+		m.setWriteDeadline5()
+		_, _ = writeS3Error(m.conn, http.StatusBadRequest, "InvalidArgument", "Invalid hash value.", "")
+		return fmt.Errorf("invalid hash: %s: %w", meta.Hash, syscall.EBADMSG)
+	}
+	return nil
+}
+
+func (m *S3Communicator) decodePutPayloadIfNeeded(req *http.Request) error {
+	lit := req.Header.Get(s3HeaderAmzContentSha256)
+	if isStreamingLiteral(lit) || strings.Contains(req.Header.Get(s3HeaderContentEncoding), s3StreamingContentEncoding) {
 		// issue #773: aws-chunked streaming payload. Decode the framing at the
 		// gateway boundary so de-framed content and the real content hash flow
 		// through the standard momo PUT/replication pipeline.
-		lit := req.Header.Get(s3HeaderAmzContentSha256)
-		if isStreamingLiteral(lit) || strings.Contains(req.Header.Get(s3HeaderContentEncoding), s3StreamingContentEncoding) {
-			if err := m.decodeStreamingPayload(req); err != nil {
-				return 0, 0, err
-			}
-		} else if m.isExternalClient && m.meta.Hash == "" {
-			// An unsigned PUT (e.g. `curl -T`, `UNSIGNED-PAYLOAD`) declares no
-			// content hash, but the SHA-256 is the CAS blob key and must exist
-			// before ingest. Derive it from the bytes instead of refusing the
-			// upload (issue #1346).
-			if err := m.bufferUnsignedPayload(req); err != nil {
-				return 0, 0, err
-			}
-		}
-		m.metaParsed = true
+		return m.decodeStreamingPayload(req)
 	}
-
-	return requestedMode, timestamp, nil
+	if m.isExternalClient && m.meta.Hash == "" {
+		// An unsigned PUT (e.g. `curl -T`, `UNSIGNED-PAYLOAD`) declares no
+		// content hash, but the SHA-256 is the CAS blob key and must exist
+		// before ingest. Derive it from the bytes instead of refusing the
+		// upload (issue #1346).
+		return m.bufferUnsignedPayload(req)
+	}
+	return nil
 }
 
 // handleOPRFEval serves the dedicated threshold-OPRF evaluation endpoint
@@ -2210,7 +2505,7 @@ func (m *S3Communicator) ReceiveMetadata() (meta common.FileMetadata, err error)
 			return common.FileMetadata{}, err
 		}
 		if req.Method != "PUT" {
-			req.Body.Close()
+			_ = req.Body.Close()
 		}
 		if err := m.populateMetadataFromRequest(req); err != nil {
 			return common.FileMetadata{}, err
@@ -2677,51 +2972,93 @@ func FormatListObjectsV2XML(bucketName, prefix, delimiter string, maxKeys int, s
 	writeListV2Header(&buf, bucketName, prefix, delimiter, maxKeys, intBuf[:0])
 
 	// ⚡ Bolt: Use map[string]struct{} instead of map[string]bool to eliminate 1-byte per-entry overhead for deduplication set
-	commonPrefixes := make(map[string]struct{})
-	keyCount := 0
-	truncated := false
-	lastKind := byte(continuationKindKey)
-	lastToken := ""
+	builder := listV2Builder{
+		buf:              &buf,
+		prefix:           prefix,
+		delimiter:        delimiter,
+		resumeKey:        resumeKey,
+		resumePrefixMode: resumePrefixMode,
+		maxKeys:          maxKeys,
+		fetchOwner:       fetchOwner,
+		commonPrefixes:   make(map[string]struct{}),
+		lastKind:         continuationKindKey,
+	}
 	var timeBuf [32]byte
-
+	builder.timeBuf = timeBuf[:0]
+	builder.intBuf = intBuf[:0]
 	for _, file := range files {
-		if invalidListV2File(file) {
-			log.Printf("WARNING: Skipping malformed metadata entry in FormatListObjectsV2XML (Name length: %d, Hash length: %d)", len(file.Name), len(file.Hash))
-			continue
-		}
-		key := file.Name
-		if skipListV2Key(key, prefix, resumeKey, resumePrefixMode) {
-			continue
-		}
-		if delimiter != "" {
-			if subPrefix, ok := listV2SubPrefix(key, prefix, delimiter); ok {
-				if _, seen := commonPrefixes[subPrefix]; seen {
-					continue
-				}
-				if maxKeys > 0 && keyCount >= maxKeys {
-					truncated = true
-					break
-				}
-				commonPrefixes[subPrefix] = struct{}{}
-				lastKind = continuationKindPrefix
-				lastToken = subPrefix
-				keyCount++
-				continue
-			}
-		}
-		if maxKeys > 0 && keyCount >= maxKeys {
-			truncated = true
+		if builder.addFile(file) {
 			break
 		}
-		writeListV2Contents(&buf, file, key, fetchOwner, intBuf[:0], timeBuf[:0])
-		lastKind = continuationKindKey
-		lastToken = key
-		keyCount++
 	}
 
-	writeListV2CommonPrefixes(&buf, commonPrefixes)
-	nextToken = writeListV2Footer(&buf, intBuf[:0], truncated, keyCount, lastKind, lastToken)
+	writeListV2CommonPrefixes(&buf, builder.commonPrefixes)
+	nextToken = writeListV2Footer(&buf, intBuf[:0], builder.truncated, builder.keyCount, builder.lastKind, builder.lastToken)
 	return buf.Bytes(), nextToken, nil
+}
+
+type listV2Builder struct {
+	buf              *bytes.Buffer
+	prefix           string
+	delimiter        string
+	resumeKey        string
+	resumePrefixMode bool
+	maxKeys          int
+	fetchOwner       bool
+	commonPrefixes   map[string]struct{}
+	keyCount         int
+	truncated        bool
+	lastKind         byte
+	lastToken        string
+	intBuf           []byte
+	timeBuf          []byte
+}
+
+// addFile adds one file to the ListObjectsV2 response; it returns true when the
+// max-keys limit is reached and iteration should stop.
+func (b *listV2Builder) addFile(file common.FileMetadata) bool {
+	if invalidListV2File(file) {
+		log.Printf("WARNING: Skipping malformed metadata entry in FormatListObjectsV2XML (Name length: %d, Hash length: %d)", len(file.Name), len(file.Hash))
+		return false
+	}
+	key := file.Name
+	if skipListV2Key(key, b.prefix, b.resumeKey, b.resumePrefixMode) {
+		return false
+	}
+	if subPrefix, ok := b.subPrefixFor(key); ok {
+		if _, seen := b.commonPrefixes[subPrefix]; seen {
+			return false
+		}
+		if b.maxReached() {
+			b.truncated = true
+			return true
+		}
+		b.commonPrefixes[subPrefix] = struct{}{}
+		b.lastKind = continuationKindPrefix
+		b.lastToken = subPrefix
+		b.keyCount++
+		return false
+	}
+	if b.maxReached() {
+		b.truncated = true
+		return true
+	}
+	writeListV2Contents(b.buf, file, key, b.fetchOwner, b.intBuf, b.timeBuf)
+	b.lastKind = continuationKindKey
+	b.lastToken = key
+	b.keyCount++
+	return false
+}
+
+func (b *listV2Builder) subPrefixFor(key string) (string, bool) {
+	if b.delimiter == "" {
+		return "", false
+	}
+	return listV2SubPrefix(key, b.prefix, b.delimiter)
+}
+
+func (b *listV2Builder) maxReached() bool {
+	return b.maxKeys > 0 && b.keyCount >= b.maxKeys
 }
 
 func validateListV2Args(bucketName, prefix, delimiter, startAfter string) error {
