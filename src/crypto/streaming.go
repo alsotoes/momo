@@ -107,6 +107,11 @@ func wrapStreamErr(e error, format string, args ...any) error {
 	return fmt.Errorf("%s: %w", fmt.Sprintf(format, args...), e)
 }
 
+// invalidStreamChunkSize builds the shared malformed-chunk-size error.
+func invalidStreamChunkSize(sealedLen uint32) error {
+	return wrapStreamErr(ErrStreamFormat, errInvalidChunkSize, sealedLen)
+}
+
 // recoverStreamErr is the unified panic-recovery helper for the streaming
 // cipher functions. It maps any panic to syscall.EIO so an unexpected runtime
 // panic cannot crash the daemon (Rule 37).
