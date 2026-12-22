@@ -334,6 +334,15 @@ const (
 	s3HeaderAmzContentSha256 = "X-Amz-Content-Sha256"
 	s3QueryListType          = "list-type"
 	s3XML200Prefix           = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: "
+	s3MsgInsufficientStorage = "There is insufficient storage space to complete the request."
+	s3HeaderChecksumAlgo     = "x-amz-checksum-algorithm"
+	s3DefaultHost            = "127.0.0.1"
+	s3AuthBearerPrefix       = "\r\nAuthorization: Bearer "
+	s3TimestampPrefix        = "\r\nX-Momo-Timestamp: "
+	s3CRLFConnectionClose    = "\r\nConnection: close\r\n\r\n"
+	s3HeaderContentEncoding  = "Content-Encoding"
+	s3HeaderContentType      = "content-type"
+	s3ConnectionClose        = "Connection: close\r\n\r\n"
 )
 
 // SendOPRFEval implements the Communicator interface for the S3 gateway over a
@@ -350,7 +359,7 @@ func (m *S3Communicator) SendOPRFEval(authToken string, timestamp int64, blinded
 		return nil, fmt.Errorf("auth token contains CRLF characters: %w", syscall.EINVAL)
 	}
 
-	host := "127.0.0.1"
+	host := s3DefaultHost
 	if m.remoteAddr != nil {
 		host = m.remoteAddr.String()
 	}
@@ -363,9 +372,9 @@ func (m *S3Communicator) SendOPRFEval(authToken string, timestamp int64, blinded
 	b := buf[:0]
 	b = append(b, "POST /?momo-oprf-eval HTTP/1.1\r\nHost: "...)
 	b = append(b, host...)
-	b = append(b, "\r\nAuthorization: Bearer "...)
+	b = append(b, s3AuthBearerPrefix...)
 	b = append(b, authToken...)
-	b = append(b, "\r\nX-Momo-Timestamp: "...)
+	b = append(b, s3TimestampPrefix...)
 	b = strconv.AppendInt(b, timestamp, 10)
 	b = append(b, "\r\nContent-Length: 32\r\nConnection: close\r\n\r\n"...)
 	if len(b) > len(buf) {
@@ -465,7 +474,7 @@ func (m *S3Communicator) readUnderlying(p []byte) (n int, err error) {
 // X-Momo-S3-Meta forwarding); compute-only requests (algorithm marker with no
 // value) return nothing to verify.
 func (m *S3Communicator) ChecksumExpectations() []common.ChecksumRef {
-	algo := normalizeChecksumAlgorithm(m.meta.S3Headers["x-amz-checksum-algorithm"])
+	algo := normalizeChecksumAlgorithm(m.meta.S3Headers[s3HeaderChecksumAlgo])
 	if algo == "" {
 		return nil
 	}
@@ -501,7 +510,7 @@ func (m *S3Communicator) OnStorageError(err error) error {
 
 	if errors.Is(err, syscall.ENOSPC) {
 		writeS3Error(m.conn, http.StatusInsufficientStorage, "InsufficientStorage",
-			"There is insufficient storage space to complete the request.", m.meta.Name)
+			s3MsgInsufficientStorage, m.meta.Name)
 		return err
 	}
 	// R8 quotas (#1315): the object was refused before its bytes were accepted.
@@ -562,7 +571,7 @@ func (m *S3Communicator) HandshakeClient(authToken string, timestamp int64, requ
 	m.clientAuthToken = authToken
 	m.clientTimestamp = timestamp
 
-	host := "127.0.0.1"
+	host := s3DefaultHost
 	if m.remoteAddr != nil {
 		host = m.remoteAddr.String()
 	}
@@ -579,9 +588,9 @@ func (m *S3Communicator) HandshakeClient(authToken string, timestamp int64, requ
 	b := buf[:0]
 	b = append(b, "OPTIONS / HTTP/1.1\r\nHost: "...)
 	b = append(b, host...)
-	b = append(b, "\r\nAuthorization: Bearer "...)
+	b = append(b, s3AuthBearerPrefix...)
 	b = append(b, authToken...)
-	b = append(b, "\r\nX-Momo-Timestamp: "...)
+	b = append(b, s3TimestampPrefix...)
 	b = strconv.AppendInt(b, timestamp, 10)
 	b = append(b, "\r\nX-Momo-Requested-Mode: "...)
 	b = strconv.AppendInt(b, int64(requestedMode), 10)
@@ -1106,7 +1115,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// Preserved S3 object metadata (Content-Type, x-amz-meta-*, cache headers)
 		// stored at rest on PUT and echoed here (issue #772).
 		s3Headers := m.storedS3Meta(key)
-		contentType := s3Headers["content-type"]
+		contentType := s3Headers[s3HeaderContentType]
 		rangeHeader := req.Header.Get("Range")
 
 		// Issue #820 (Tier P2): GET with x-amz-checksum-mode: ENABLED. Objects
@@ -1115,7 +1124,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// a bounded temp-file stream and return it alongside the body.
 		forceChecksumHeader := ""
 		if strings.EqualFold(req.Header.Get("X-Amz-Checksum-Mode"), "ENABLED") {
-			alg := normalizeChecksumAlgorithm(s3Headers["x-amz-checksum-algorithm"])
+			alg := normalizeChecksumAlgorithm(s3Headers[s3HeaderChecksumAlgo])
 			if alg == "" {
 				alg = checksumAlgoCRC32
 			}
@@ -1162,7 +1171,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			b = time.Unix(0, meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
 			b = append(b, "\r\nContent-Length: 0\r\n"...)
 			b = appendS3MetaHeaders(b, s3Headers, contentType, false)
-			b = append(b, "Connection: close\r\n\r\n"...)
+			b = append(b, s3ConnectionClose...)
 			// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
 			if len(b) > 16384 {
 				log.Printf("WARNING: 304 response buffer overflow: %v", syscall.ENOBUFS)
@@ -1251,7 +1260,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			b = append(b, forceChecksumHeader...)
 			b = append(b, "\r\n"...)
 		}
-		b = append(b, "Connection: close\r\n\r\n"...)
+		b = append(b, s3ConnectionClose...)
 
 		// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
 		if len(b) > 16384 {
@@ -1344,7 +1353,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// Preserved S3 object metadata echoed here (issue #772): HEAD mut always
 		// agree with GET on Content-Type and x-amz-meta-*.
 		s3Headers := m.storedS3Meta(key)
-		contentType := s3Headers["content-type"]
+		contentType := s3Headers[s3HeaderContentType]
 		var buf [16384]byte
 		b := buf[:0]
 		b = append(b, s3PutOKETagPrefix...)
@@ -1355,7 +1364,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		b = time.Unix(0, meta.ModTime).UTC().AppendFormat(b, http.TimeFormat)
 		b = append(b, "\r\n"...)
 		b = appendS3MetaHeaders(b, s3Headers, contentType, checksumModeEnabled(req))
-		b = append(b, "Connection: close\r\n\r\n"...)
+		b = append(b, s3ConnectionClose...)
 
 		// 🛡️ Zero-Crash: Defensive bounds check to verify the formatted content fits safely within the stack buffer
 		if len(b) > 16384 {
@@ -1678,7 +1687,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 			b = append(b, m.configuredBucket...)
 			b = append(b, "\r\nContent-Type: application/xml\r\nContent-Length: "...)
 			b = strconv.AppendInt(b, int64(len(xmlBytes)), 10)
-			b = append(b, "\r\nConnection: close\r\n\r\n"...)
+			b = append(b, s3CRLFConnectionClose...)
 			if _, err := m.conn.Write(b); err != nil {
 				return 0, 0, fmt.Errorf("failed to write CreateBucket headers: %v: %w", err, syscall.EPIPE)
 			}
@@ -1757,7 +1766,7 @@ func (m *S3Communicator) HandshakeServer(expectedAuthToken []byte) (requestedMod
 		// gateway boundary so de-framed content and the real content hash flow
 		// through the standard momo PUT/replication pipeline.
 		lit := req.Header.Get(s3HeaderAmzContentSha256)
-		if isStreamingLiteral(lit) || strings.Contains(req.Header.Get("Content-Encoding"), s3StreamingContentEncoding) {
+		if isStreamingLiteral(lit) || strings.Contains(req.Header.Get(s3HeaderContentEncoding), s3StreamingContentEncoding) {
 			if err := m.decodeStreamingPayload(req); err != nil {
 				return 0, 0, err
 			}
@@ -1827,7 +1836,7 @@ func (m *S3Communicator) handleOPRFEval(req *http.Request) (requestedMode int, t
 	h := hbuf[:0]
 	h = append(h, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "...)
 	h = strconv.AppendInt(h, int64(len(b)), 10)
-	h = append(h, "\r\nConnection: close\r\n\r\n"...)
+	h = append(h, s3CRLFConnectionClose...)
 	if _, werr := m.conn.Write(h); werr != nil {
 		return 0, 0, fmt.Errorf("oprf: failed to write response header: %v: %w", werr, syscall.EPIPE)
 	}
@@ -1853,7 +1862,7 @@ func (m *S3Communicator) decodeStreamingPayload(req *http.Request) (err error) {
 func (m *S3Communicator) decodeStreamingPayloadLimited(req *http.Request, bodyLimit, maxTotal int64) (err error) {
 	defer common.RecoverErr("S3 decodeStreamingPayload", &err)
 
-	mode := streamingModeOf(req.Header.Get(s3HeaderAmzContentSha256), req.Header.Get("Content-Encoding"))
+	mode := streamingModeOf(req.Header.Get(s3HeaderAmzContentSha256), req.Header.Get(s3HeaderContentEncoding))
 	if mode == streamingNone {
 		return nil
 	}
@@ -2101,7 +2110,7 @@ func (m *S3Communicator) SendMetadata(meta *common.FileMetadata) (status int, er
 	_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	defer func() { _ = m.conn.SetWriteDeadline(time.Time{}) }()
 
-	host := "127.0.0.1"
+	host := s3DefaultHost
 	if m.remoteAddr != nil {
 		host = m.remoteAddr.String()
 	}
@@ -2130,9 +2139,9 @@ func (m *S3Communicator) SendMetadata(meta *common.FileMetadata) (status int, er
 	b = append(b, wireName...)
 	b = append(b, " HTTP/1.1\r\nHost: "...)
 	b = append(b, host...)
-	b = append(b, "\r\nAuthorization: Bearer "...)
+	b = append(b, s3AuthBearerPrefix...)
 	b = append(b, m.clientAuthToken...)
-	b = append(b, "\r\nX-Momo-Timestamp: "...)
+	b = append(b, s3TimestampPrefix...)
 	b = strconv.AppendInt(b, m.clientTimestamp, 10)
 	b = append(b, "\r\nX-Amz-Content-Sha256: "...)
 	b = append(b, common.TrimNullBytesFromString(meta.Hash)...)
@@ -2235,7 +2244,7 @@ func (m *S3Communicator) ReceiveMetadata() (meta common.FileMetadata, err error)
 		// an aws-chunked body (the streaming frame is only supported on the
 		// full server PUT path). Reject streaming uploads here explicitly.
 		if isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) ||
-			strings.Contains(req.Header.Get("Content-Encoding"), s3StreamingContentEncoding) {
+			strings.Contains(req.Header.Get(s3HeaderContentEncoding), s3StreamingContentEncoding) {
 			writeS3Error(m.conn, http.StatusBadRequest, "InvalidRequest", "aws-chunked streaming uploads require the metadata handshake.", "")
 			return common.FileMetadata{}, fmt.Errorf("streaming upload on handshake path is unsupported: %w", syscall.EBADMSG)
 		}
@@ -2881,7 +2890,7 @@ var s3standardHeaders = []string{
 	"X-Amz-Tagging",
 	"Cache-Control",
 	"Content-Disposition",
-	"Content-Encoding",
+	s3HeaderContentEncoding,
 	"Expires",
 	"X-Amz-Server-Side-Encryption",
 }
@@ -3024,7 +3033,7 @@ func collectS3Headers(req *http.Request) map[string]string {
 		}
 	}
 	if seenAlgo != "" {
-		addHeader("x-amz-checksum-algorithm", seenAlgo)
+		addHeader(s3HeaderChecksumAlgo, seenAlgo)
 	}
 	for name, values := range req.Header {
 		if !strings.HasPrefix(name, "X-Amz-Meta-") {
@@ -3090,7 +3099,7 @@ func (m *S3Communicator) validateSSEHeaders(req *http.Request) error {
 	}
 }
 
-// headerKeysWithout returns the sorted header keys, excluding "content-type"
+// headerKeysWithout returns the sorted header keys, excluding content-type
 // (emitted explicitly with the resolved value).
 func headerKeysWithout(headers map[string]string, exclude string) []string {
 	keys := make([]string, 0, len(headers))
@@ -3136,7 +3145,7 @@ func appendS3MetaHeaders(b []byte, headers map[string]string, contentType string
 	b = append(b, "Content-Type: "...)
 	b = append(b, contentType...)
 	b = append(b, "\r\n"...)
-	for _, k := range headerKeysWithout(headers, "content-type") {
+	for _, k := range headerKeysWithout(headers, s3HeaderContentType) {
 		v := headers[k]
 		// Checksums are a checksum-mode response header: S3 returns them only
 		// when the request asked with x-amz-checksum-mode: ENABLED. Echoing them
@@ -3184,7 +3193,7 @@ func (m *S3Communicator) persistS3Checksum(key, hdr, value, algo string) {
 	if !ok {
 		return
 	}
-	headers := map[string]string{hdr: value, "x-amz-checksum-algorithm": algo}
+	headers := map[string]string{hdr: value, s3HeaderChecksumAlgo: algo}
 	if existing := m.storedS3Meta(key); existing != nil {
 		for k, v := range existing {
 			if _, dup := headers[k]; !dup {
@@ -3217,7 +3226,7 @@ func (m *S3Communicator) aliasCopy(key, srcKey string, rc io.Reader) (common.Fil
 	if err := m.store.Put(key, srcMeta.Hash, srcMeta.Size, "", rc); err != nil {
 		_ = m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if errors.Is(err, syscall.ENOSPC) {
-			_, _ = writeS3Error(m.conn, http.StatusInsufficientStorage, "InsufficientStorage", "There is insufficient storage space to complete the request.", key)
+			_, _ = writeS3Error(m.conn, http.StatusInsufficientStorage, "InsufficientStorage", s3MsgInsufficientStorage, key)
 			return srcMeta, fmt.Errorf("failed to copy file %q: %w", key, err)
 		}
 		_, _ = writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "The request failed due to an internal error.", key)
@@ -3778,7 +3787,7 @@ func writeRangeNotSatisfiable(w io.Writer, size int64, key string) (int, error) 
 	b = strconv.AppendInt(b, int64(bodyBuf.Len()), 10)
 	b = append(b, "\r\nContent-Range: bytes */"...)
 	b = strconv.AppendInt(b, size, 10)
-	b = append(b, "\r\nConnection: close\r\n\r\n"...)
+	b = append(b, s3CRLFConnectionClose...)
 	if _, err := w.Write(b); err != nil {
 		return 0, fmt.Errorf("failed to write 416 headers: %v: %w", err, syscall.EPIPE)
 	}
@@ -3822,7 +3831,7 @@ func writeS3Error(w io.Writer, status int, code, message, resource string) (int,
 	b = append(b, http.StatusText(status)...)
 	b = append(b, "\r\nContent-Type: application/xml\r\nContent-Length: "...)
 	b = strconv.AppendInt(b, int64(bodyBuf.Len()), 10)
-	b = append(b, "\r\nConnection: close\r\n\r\n"...)
+	b = append(b, s3CRLFConnectionClose...)
 
 	if _, err := w.Write(b); err != nil {
 		return 0, fmt.Errorf("failed to write S3 error headers: %v: %w", err, syscall.EPIPE)
@@ -3858,7 +3867,7 @@ const maxMultipartPartSize = 5 << 30
 // framing (STREAMING-* payloads or an aws-chunked content encoding).
 func isAWSChunkedRequest(req *http.Request) bool {
 	return isStreamingLiteral(req.Header.Get(s3HeaderAmzContentSha256)) ||
-		strings.Contains(req.Header.Get("Content-Encoding"), s3StreamingContentEncoding)
+		strings.Contains(req.Header.Get(s3HeaderContentEncoding), s3StreamingContentEncoding)
 }
 
 // multipartUpload tracks a single multipart upload session. Parts are spooled to
@@ -3929,7 +3938,7 @@ func writeXMLResponse(w io.Writer, xmlBody []byte) (int, error) {
 	b := hdrBuf[:0]
 	b = append(b, s3XML200Prefix...)
 	b = strconv.AppendInt(b, int64(len(xmlBody)), 10)
-	b = append(b, "\r\nConnection: close\r\n\r\n"...)
+	b = append(b, s3CRLFConnectionClose...)
 	if _, err := w.Write(b); err != nil {
 		return 0, fmt.Errorf("failed to write XML response headers: %v: %w", err, syscall.EPIPE)
 	}
@@ -4353,7 +4362,7 @@ func (m *S3Communicator) handleCompleteMultipartUpload(req *http.Request, bucket
 	if err := m.store.Put(key, finalHash, finalSize, "", body); err != nil {
 		m.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if errors.Is(err, syscall.ENOSPC) {
-			writeS3Error(m.conn, http.StatusInsufficientStorage, "InsufficientStorage", "There is insufficient storage space to complete the request.", "")
+			_, _ = writeS3Error(m.conn, http.StatusInsufficientStorage, "InsufficientStorage", s3MsgInsufficientStorage, "")
 			return 0, 0, fmt.Errorf("store.Put of assembled multipart object: %w", err)
 		}
 		writeS3Error(m.conn, http.StatusInternalServerError, "InternalError", "Failed to store assembled object.", "")
