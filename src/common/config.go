@@ -97,326 +97,349 @@ var defaultClientSideReplicationModes = []int{ReplicationPrimarySplay}
 
 // GetConfig loads and validates the configuration from the given file path.
 func GetConfig(path string) (Configuration, error) {
-	var config Configuration
-
 	cfg, err := ini.Load(path)
 	if err != nil {
 		return Configuration{}, fmt.Errorf("failed to load configuration file %q: %w", path, err)
 	}
+	var config Configuration
+	if err := loadBaseConfig(cfg, path, &config); err != nil {
+		return Configuration{}, err
+	}
+	if err := loadStorageNetworkConfig(cfg, &config); err != nil {
+		return Configuration{}, err
+	}
+	if err := loadPolicyConfig(cfg, &config); err != nil {
+		return Configuration{}, err
+	}
+	if err := loadAuxiliaryConfig(cfg, &config); err != nil {
+		return Configuration{}, err
+	}
+	return config, nil
+}
 
-	// Load [global] section
+// loadOptionalSectionInto loads a named INI section into dst when present.
+func loadOptionalSectionInto[T any](cfg *ini.File, name string, dst *T, load func(*ini.Section) (T, error)) error {
+	section, err := cfg.GetSection(name)
+	if err != nil {
+		return nil
+	}
+	value, lerr := load(section)
+	if lerr != nil {
+		return fmt.Errorf("failed to load [%s] section: %w", name, lerr)
+	}
+	*dst = value
+	return nil
+}
+
+func loadBaseConfig(cfg *ini.File, path string, config *Configuration) error {
 	globalSec, err := cfg.GetSection(sectionGlobal)
 	if err != nil {
-		return Configuration{}, fmt.Errorf("configuration section [%s] not found in %q", sectionGlobal, path)
+		return fmt.Errorf("configuration section [%s] not found in %q", sectionGlobal, path)
 	}
 	config.Global, err = loadGlobalConfig(globalSec)
 	if err != nil {
-		return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionGlobal, err)
+		return fmt.Errorf("failed to load [%s] section: %w", sectionGlobal, err)
 	}
-
-	// Parse client_side_replication_modes: comma-separated list of mode IDs that
-	// require a momo-aware client. External S3 clients get these modes subtracted
-	// from replication_order. Defaults to [3] (ReplicationPrimarySplay) if unset.
-	clientSideStr := globalSec.Key("client_side_replication_modes").String()
-	if clientSideStr != "" {
-		csmCount := strings.Count(clientSideStr, ",") + 1
-		modes := make([]int, 0, csmCount)
-		for len(clientSideStr) > 0 {
-			csmIdx := strings.IndexByte(clientSideStr, ',')
-			var csmPart string
-			if csmIdx == -1 {
-				csmPart = clientSideStr
-				clientSideStr = ""
-			} else {
-				csmPart = clientSideStr[:csmIdx]
-				clientSideStr = clientSideStr[csmIdx+1:]
-			}
-			trimmedCSM := strings.TrimSpace(csmPart)
-			if trimmedCSM == "" {
-				continue
-			}
-			csmMode, err := strconv.Atoi(trimmedCSM)
-			if err != nil {
-				return Configuration{}, fmt.Errorf("failed to parse 'client_side_replication_modes' part %q: %w", trimmedCSM, err)
-			}
-			modes = append(modes, csmMode)
-		}
-		if len(modes) > 0 {
-			config.Global.ClientSideReplicationModes = modes
-		}
+	if err := applyClientSideReplicationModes(globalSec, &config.Global); err != nil {
+		return err
 	}
-
-	// Load [metrics] section
 	metricsSec, err := cfg.GetSection(sectionMetrics)
 	if err != nil {
-		return Configuration{}, fmt.Errorf("configuration section [%s] not found in %q", sectionMetrics, path)
+		return fmt.Errorf("configuration section [%s] not found in %q", sectionMetrics, path)
 	}
 	config.Metrics, err = loadMetricsConfig(metricsSec)
 	if err != nil {
-		return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionMetrics, err)
+		return fmt.Errorf("failed to load [%s] section: %w", sectionMetrics, err)
 	}
-
-	// Load [daemon.*] sections
 	config.Daemons, err = loadDaemons(cfg)
 	if err != nil {
-		return Configuration{}, err
+		return err
 	}
+	return loadOPRFAndP2PConfig(cfg, config)
+}
 
-	// Resolve OPRF threshold default and validate against cluster size.
-	// OPRFThreshold == 0 means "all daemons" (auto).
+func applyClientSideReplicationModes(globalSec *ini.Section, globalCfg *ConfigurationGlobal) error {
+	raw := globalSec.Key("client_side_replication_modes").String()
+	if raw == "" {
+		return nil
+	}
+	modes, err := parseModeIDList(raw, "client_side_replication_modes")
+	if err != nil {
+		return err
+	}
+	if len(modes) > 0 {
+		globalCfg.ClientSideReplicationModes = modes
+	}
+	return nil
+}
+
+// parseModeIDList parses a comma-separated list of replication mode IDs.
+func parseModeIDList(raw, key string) ([]int, error) {
+	count := strings.Count(raw, ",") + 1
+	modes := make([]int, 0, count)
+	for len(raw) > 0 {
+		idx := strings.IndexByte(raw, ',')
+		var part string
+		if idx == -1 {
+			part = raw
+			raw = ""
+		} else {
+			part = raw[:idx]
+			raw = raw[idx+1:]
+		}
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		mode, err := strconv.Atoi(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse '%s' part %q: %w", key, trimmed, err)
+		}
+		modes = append(modes, mode)
+	}
+	return modes, nil
+}
+
+func loadOPRFAndP2PConfig(cfg *ini.File, config *Configuration) error {
+	if err := resolveOPRFThreshold(config); err != nil {
+		return err
+	}
+	if err := validateOPRFShares(config); err != nil {
+		return err
+	}
+	if err := loadOptionalSectionInto(cfg, sectionP2P, &config.P2P, loadP2PConfig); err != nil {
+		return err
+	}
+	if config.Global.OPRFEnabled && config.Global.OPRFThreshold > 1 && !config.P2P.Enabled {
+		return fmt.Errorf("'oprf_threshold' > 1 requires [p2p] enabled: %w", syscall.EINVAL)
+	}
+	return nil
+}
+
+func resolveOPRFThreshold(config *Configuration) error {
 	if config.Global.OPRFThreshold == 0 {
 		config.Global.OPRFThreshold = len(config.Daemons)
 	}
 	if config.Global.OPRFThreshold > len(config.Daemons) {
-		return Configuration{}, fmt.Errorf("'oprf_threshold' %d exceeds number of daemons %d: %w", config.Global.OPRFThreshold, len(config.Daemons), syscall.EINVAL)
+		return fmt.Errorf("'oprf_threshold' %d exceeds number of daemons %d: %w", config.Global.OPRFThreshold, len(config.Daemons), syscall.EINVAL)
 	}
+	return nil
+}
 
-	// Validate OPRF share provisioning when confidential dedup is enabled.
-	// Each daemon must hold a distinct 256-bit Shamir share, and the share
-	// index defaults to its position in the config when not set explicitly.
-	if config.Global.OPRFEnabled {
-		seen := make(map[int]struct{}, len(config.Daemons))
-		for i, d := range config.Daemons {
-			if d.OPRFShare == "" {
-				return Configuration{}, fmt.Errorf("daemon %d is missing 'oprf_share' in [daemon.%d] while oprf is enabled: %w", i, i, syscall.EINVAL)
-			}
-			if len(d.OPRFShare) != 64 {
-				return Configuration{}, fmt.Errorf("'oprf_share' for [daemon.%d] must be 64 hex characters (256-bit): %w", i, syscall.EINVAL)
-			}
-			if d.OPRFShareIndex == 0 {
-				d.OPRFShareIndex = i + 1
-			}
-			if d.OPRFShareIndex < 1 || d.OPRFShareIndex > len(config.Daemons) {
-				return Configuration{}, fmt.Errorf("'oprf_share_index' %d for [daemon.%d] out of range [1,%d]: %w", d.OPRFShareIndex, i, len(config.Daemons), syscall.EINVAL)
-			}
-			if _, dup := seen[d.OPRFShareIndex]; dup {
-				return Configuration{}, fmt.Errorf("duplicate 'oprf_share_index' %d across daemons: %w", d.OPRFShareIndex, syscall.EINVAL)
-			}
-			seen[d.OPRFShareIndex] = struct{}{}
+func validateOPRFShares(config *Configuration) error {
+	if !config.Global.OPRFEnabled {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(config.Daemons))
+	for i, d := range config.Daemons {
+		if d.OPRFShare == "" {
+			return fmt.Errorf("daemon %d is missing 'oprf_share' in [daemon.%d] while oprf is enabled: %w", i, i, syscall.EINVAL)
 		}
-	}
-
-	// Load [p2p] section (optional, defaults to disabled)
-	p2pSec, err := cfg.GetSection(sectionP2P)
-	if err == nil {
-		config.P2P, err = loadP2PConfig(p2pSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionP2P, err)
+		if len(d.OPRFShare) != 64 {
+			return fmt.Errorf("'oprf_share' for [daemon.%d] must be 64 hex characters (256-bit): %w", i, syscall.EINVAL)
 		}
-	}
-
-	// A threshold > 1 requires P2P to gather peer evaluations.
-	if config.Global.OPRFEnabled && config.Global.OPRFThreshold > 1 && !config.P2P.Enabled {
-		return Configuration{}, fmt.Errorf("'oprf_threshold' > 1 requires [p2p] enabled: %w", syscall.EINVAL)
-	}
-
-	// Load [storage] section (optional, defaults to standard GC settings)
-	storageSec, err := cfg.GetSection(sectionStorage)
-	if err == nil {
-		config.Storage, err = loadStorageConfig(storageSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionStorage, err)
+		if d.OPRFShareIndex == 0 {
+			d.OPRFShareIndex = i + 1
 		}
-	} else {
-		config.Storage = defaultStorageConfig()
-	}
-
-	// Load [s3] section (optional, R10 #938).
-	s3Sec, err := cfg.GetSection(sectionS3)
-	if err == nil {
-		config.S3, err = loadS3Config(s3Sec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionS3, err)
+		if d.OPRFShareIndex < 1 || d.OPRFShareIndex > len(config.Daemons) {
+			return fmt.Errorf("'oprf_share_index' %d for [daemon.%d] out of range [1,%d]: %w", d.OPRFShareIndex, i, len(config.Daemons), syscall.EINVAL)
 		}
-	} else {
-		config.S3 = defaultS3Config()
+		if _, dup := seen[d.OPRFShareIndex]; dup {
+			return fmt.Errorf("duplicate 'oprf_share_index' %d across daemons: %w", d.OPRFShareIndex, syscall.EINVAL)
+		}
+		seen[d.OPRFShareIndex] = struct{}{}
 	}
+	return nil
+}
 
-	// Load [rebalance] section (optional, R11 #1143).
-	coordinationSec, cerr := cfg.GetSection(sectionCoordinationFailover)
-	if cerr == nil {
-		config.CoordinationFailover, err = loadCoordinationFailoverConfig(coordinationSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionCoordinationFailover, err)
+func loadStorageNetworkConfig(cfg *ini.File, config *Configuration) error {
+	config.Storage = defaultStorageConfig()
+	if err := loadOptionalSectionInto(cfg, sectionStorage, &config.Storage, loadStorageConfig); err != nil {
+		return err
+	}
+	config.S3 = defaultS3Config()
+	if err := loadOptionalSectionInto(cfg, sectionS3, &config.S3, loadS3Config); err != nil {
+		return err
+	}
+	if err := loadCoordinationSections(cfg, config); err != nil {
+		return err
+	}
+	config.Server = defaultServerConfig()
+	if err := loadOptionalSectionInto(cfg, sectionServer, &config.Server, loadServerConfig); err != nil {
+		return err
+	}
+	return loadRebalanceSection(cfg, config)
+}
+
+func loadCoordinationSections(cfg *ini.File, config *Configuration) error {
+	if sec, err := cfg.GetSection(sectionCoordinationFailover); err == nil {
+		var lerr error
+		if config.CoordinationFailover, lerr = loadCoordinationFailoverConfig(sec); lerr != nil {
+			return fmt.Errorf("failed to load [%s] section: %w", sectionCoordinationFailover, lerr)
 		}
 		if config.CoordinationFailover.Enabled && !config.P2P.Enabled {
-			return Configuration{}, fmt.Errorf("[coordination_failover] enabled=true requires [p2p] enabled=true: %w", syscall.EINVAL)
+			return fmt.Errorf("[coordination_failover] enabled=true requires [p2p] enabled=true: %w", syscall.EINVAL)
 		}
 	}
-
-	if coordSec, okErr := cfg.GetSection(sectionCoordination); okErr == nil {
-		config.Coordination, err = loadCoordinationConfig(coordSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionCoordination, err)
+	if sec, err := cfg.GetSection(sectionCoordination); err == nil {
+		var lerr error
+		if config.Coordination, lerr = loadCoordinationConfig(sec); lerr != nil {
+			return fmt.Errorf("failed to load [%s] section: %w", sectionCoordination, lerr)
 		}
 		if config.Coordination.Enabled && !config.P2P.Enabled {
-			return Configuration{}, fmt.Errorf("[coordination] enabled=true requires [p2p] enabled=true: %w", syscall.EINVAL)
+			return fmt.Errorf("[coordination] enabled=true requires [p2p] enabled=true: %w", syscall.EINVAL)
 		}
 	} else {
 		config.Coordination = ConfigurationCoordination{MetricsControllerLeaseTTL: 30}
 	}
+	return nil
+}
 
-	if serverSec, sErr := cfg.GetSection(sectionServer); sErr == nil {
-		config.Server, err = loadServerConfig(serverSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionServer, err)
-		}
-	} else {
-		config.Server = defaultServerConfig()
-	}
-
-	rebalanceSec, err := cfg.GetSection(sectionRebalance)
-	if err == nil {
-		config.Rebalance, err = loadRebalanceConfig(rebalanceSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionRebalance, err)
-		}
-		if config.Rebalance.Enabled {
-			if err := validateRebalanceConfig(config); err != nil {
-				return Configuration{}, err
-			}
-		}
-	} else {
+func loadRebalanceSection(cfg *ini.File, config *Configuration) error {
+	sec, err := cfg.GetSection(sectionRebalance)
+	if err != nil {
 		config.Rebalance = defaultRebalanceConfig()
+		return nil
 	}
-
-	config.LoadRedirect = defaultLoadRedirectConfig()
-	if lrSec, lrErr := cfg.GetSection(sectionLoadRedirect); lrErr == nil {
-		config.LoadRedirect, err = loadLoadRedirectConfig(lrSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionLoadRedirect, err)
+	if config.Rebalance, err = loadRebalanceConfig(sec); err != nil {
+		return fmt.Errorf("failed to load [%s] section: %w", sectionRebalance, err)
+	}
+	if config.Rebalance.Enabled {
+		if err := validateRebalanceConfig(*config); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func loadPolicyConfig(cfg *ini.File, config *Configuration) error {
+	config.LoadRedirect = defaultLoadRedirectConfig()
+	if err := loadOptionalSectionInto(cfg, sectionLoadRedirect, &config.LoadRedirect, loadLoadRedirectConfig); err != nil {
+		return err
 	}
 	config.Cache = defaultCacheConfig()
-	if cacheSec, cacheErr := cfg.GetSection(sectionCache); cacheErr == nil {
-		config.Cache, err = loadCacheConfig(cacheSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionCache, err)
-		}
+	if err := loadOptionalSectionInto(cfg, sectionCache, &config.Cache, loadCacheConfig); err != nil {
+		return err
 	}
 	config.ClientCache = defaultClientCacheConfig()
-	if ccSec, ccErr := cfg.GetSection(sectionClientCache); ccErr == nil {
-		config.ClientCache, err = loadClientCacheConfig(ccSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionClientCache, err)
-		}
+	if err := loadOptionalSectionInto(cfg, sectionClientCache, &config.ClientCache, loadClientCacheConfig); err != nil {
+		return err
 	}
 	config.AutoDrain = defaultAutoDrainConfig()
-	if adSec, adErr := cfg.GetSection(sectionAutoDrain); adErr == nil {
-		config.AutoDrain, err = loadAutoDrainConfig(adSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionAutoDrain, err)
-		}
+	if err := loadOptionalSectionInto(cfg, sectionAutoDrain, &config.AutoDrain, loadAutoDrainConfig); err != nil {
+		return err
 	}
 	config.Consistency = defaultConsistencyConfig()
-	if csSec, csErr := cfg.GetSection(sectionConsistency); csErr == nil {
-		config.Consistency, err = loadConsistencyConfig(csSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionConsistency, err)
-		}
+	if err := loadOptionalSectionInto(cfg, sectionConsistency, &config.Consistency, loadConsistencyConfig); err != nil {
+		return err
 	}
 	config.RecoveryQoS = defaultRecoveryQoSConfig()
-	if qSec, qErr := cfg.GetSection(sectionRecoveryQoS); qErr == nil {
-		config.RecoveryQoS, err = loadRecoveryQoSConfig(qSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionRecoveryQoS, err)
-		}
-	}
+	return loadOptionalSectionInto(cfg, sectionRecoveryQoS, &config.RecoveryQoS, loadRecoveryQoSConfig)
+}
 
-	// Load [momofs] section (optional). consistency=cached is deprecated:
-	// kernel-level consistency makes it redundant, so it is ignored with an
-	// AUDIT log (issue #980).
-	momofsSec, err := cfg.GetSection(sectionMomofs)
-	if err == nil {
-		config.Momofs, err = loadMomofsConfig(momofsSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionMomofs, err)
-		}
-		// Validate momofs config
-		if config.Momofs.Enabled {
-			if config.Momofs.MetadataReplication < 1 {
-				return Configuration{}, fmt.Errorf("'metadata_replication' must be >= 1: %w", syscall.EINVAL)
-			}
-			if config.Momofs.MetadataReplication > len(config.Daemons) {
-				return Configuration{}, fmt.Errorf("'metadata_replication' %d exceeds number of daemons %d: %w", config.Momofs.MetadataReplication, len(config.Daemons), syscall.EINVAL)
-			}
-			if config.Momofs.MetadataQuorum != 0 {
-				if config.Momofs.MetadataQuorum < 1 || config.Momofs.MetadataQuorum > config.Momofs.MetadataReplication {
-					return Configuration{}, fmt.Errorf("'metadata_quorum' %d out of range [1, metadata_replication=%d]: %w", config.Momofs.MetadataQuorum, config.Momofs.MetadataReplication, syscall.EINVAL)
-				}
-			}
-			if config.Momofs.MetadataTTL < 0 {
-				return Configuration{}, fmt.Errorf("'metadata_ttl' must be >= 0: %w", syscall.EINVAL)
-			}
-			// P2P must be enabled for distributed metadata
-			if !config.P2P.Enabled {
-				return Configuration{}, fmt.Errorf("[momofs] enabled=true requires [p2p] enabled=true: %w", syscall.EINVAL)
-			}
-		}
+func loadAuxiliaryConfig(cfg *ini.File, config *Configuration) error {
+	if err := loadFeatureSections(cfg, config); err != nil {
+		return err
 	}
+	return loadAuditAndSecrets(cfg, config)
+}
 
-	// Load [adaptive] section (optional, #1145). Disabled by default.
-	if tierSec, tErr := cfg.GetSection(sectionTiering); tErr == nil {
-		config.Tiering, err = loadTieringConfig(tierSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionTiering, err)
-		}
+func loadFeatureSections(cfg *ini.File, config *Configuration) error {
+	if err := loadMomofsSection(cfg, config); err != nil {
+		return err
 	}
-	if adaptiveSec, aErr := cfg.GetSection(sectionAdaptive); aErr == nil {
-		config.Adaptive, err = loadAdaptiveConfig(adaptiveSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionAdaptive, err)
-		}
+	if err := loadOptionalSectionInto(cfg, sectionTiering, &config.Tiering, loadTieringConfig); err != nil {
+		return err
 	}
-
-	// Load [replication_order] section (optional, #1146). Disabled by default:
-	// the static config order is used verbatim.
-	if roSec, roErr := cfg.GetSection(sectionReplicationOrder); roErr == nil {
-		config.ReplicationOrder, err = loadReplicationOrderConfig(roSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionReplicationOrder, err)
-		}
-		if config.ReplicationOrder.Enabled && len(config.ReplicationOrder.SizeBuckets) > 0 &&
-			!hasServerSideFanout(config.Global.ReplicationOrder) {
-			return Configuration{}, fmt.Errorf("'size_buckets' requires a server-side forwarding mode (Chain or Splay) in 'replication_order': %w", syscall.EINVAL)
-		}
+	if err := loadOptionalSectionInto(cfg, sectionAdaptive, &config.Adaptive, loadAdaptiveConfig); err != nil {
+		return err
 	}
-
-	// Load [tenants] section (optional, R8 #936)
+	if err := loadReplicationOrderSection(cfg, config); err != nil {
+		return err
+	}
+	var err error
 	config.Tenants, err = loadTenantsConfig(cfg)
 	if err != nil {
-		return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionTenants, err)
+		return fmt.Errorf("failed to load [%s] section: %w", sectionTenants, err)
 	}
-
-	// Load [acl.<bucket>] sections (optional, #1325)
 	config.ACLs, err = loadACLConfig(cfg)
 	if err != nil {
-		return Configuration{}, fmt.Errorf("failed to load [%s] sections: %w", sectionACL, err)
+		return fmt.Errorf("failed to load [%s] sections: %w", sectionACL, err)
 	}
+	return nil
+}
 
-	// Load [audit] section (optional, R8 #936)
-	auditSec, err := cfg.GetSection(sectionAudit)
-	if err == nil {
-		config.Audit, err = loadAuditConfig(auditSec)
-		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionAudit, err)
+func loadMomofsSection(cfg *ini.File, config *Configuration) error {
+	sec, err := cfg.GetSection(sectionMomofs)
+	if err != nil {
+		return nil
+	}
+	momofsCfg, lerr := loadMomofsConfig(sec)
+	if lerr != nil {
+		return fmt.Errorf("failed to load [%s] section: %w", sectionMomofs, lerr)
+	}
+	config.Momofs = momofsCfg
+	if !config.Momofs.Enabled {
+		return nil
+	}
+	return validateMomofsConfig(*config)
+}
+
+func validateMomofsConfig(config Configuration) error {
+	if config.Momofs.MetadataReplication < 1 {
+		return fmt.Errorf("'metadata_replication' must be >= 1: %w", syscall.EINVAL)
+	}
+	if config.Momofs.MetadataReplication > len(config.Daemons) {
+		return fmt.Errorf("'metadata_replication' %d exceeds number of daemons %d: %w", config.Momofs.MetadataReplication, len(config.Daemons), syscall.EINVAL)
+	}
+	if config.Momofs.MetadataQuorum != 0 {
+		if config.Momofs.MetadataQuorum < 1 || config.Momofs.MetadataQuorum > config.Momofs.MetadataReplication {
+			return fmt.Errorf("'metadata_quorum' %d out of range [1, metadata_replication=%d]: %w", config.Momofs.MetadataQuorum, config.Momofs.MetadataReplication, syscall.EINVAL)
+		}
+	}
+	if config.Momofs.MetadataTTL < 0 {
+		return fmt.Errorf("'metadata_ttl' must be >= 0: %w", syscall.EINVAL)
+	}
+	if !config.P2P.Enabled {
+		return fmt.Errorf("[momofs] enabled=true requires [p2p] enabled=true: %w", syscall.EINVAL)
+	}
+	return nil
+}
+
+func loadReplicationOrderSection(cfg *ini.File, config *Configuration) error {
+	sec, err := cfg.GetSection(sectionReplicationOrder)
+	if err != nil {
+		return nil
+	}
+	if config.ReplicationOrder, err = loadReplicationOrderConfig(sec); err != nil {
+		return fmt.Errorf("failed to load [%s] section: %w", sectionReplicationOrder, err)
+	}
+	if config.ReplicationOrder.Enabled && len(config.ReplicationOrder.SizeBuckets) > 0 &&
+		!hasServerSideFanout(config.Global.ReplicationOrder) {
+		return fmt.Errorf("'size_buckets' requires a server-side forwarding mode (Chain or Splay) in 'replication_order': %w", syscall.EINVAL)
+	}
+	return nil
+}
+
+func loadAuditAndSecrets(cfg *ini.File, config *Configuration) error {
+	if sec, err := cfg.GetSection(sectionAudit); err == nil {
+		var lerr error
+		if config.Audit, lerr = loadAuditConfig(sec); lerr != nil {
+			return fmt.Errorf("failed to load [%s] section: %w", sectionAudit, lerr)
 		}
 	} else {
 		config.Audit = defaultAuditConfig()
 	}
-
-	// Load [secrets] section (optional, R9 #937)
 	if _, secErr := cfg.GetSection(sectionSecrets); secErr == nil {
 		secretsCfg, err := loadSecretsConfig(cfg)
 		if err != nil {
-			return Configuration{}, fmt.Errorf("failed to load [%s] section: %w", sectionSecrets, err)
+			return fmt.Errorf("failed to load [%s] section: %w", sectionSecrets, err)
 		}
 		config.Secrets = secretsCfg
 	} else {
 		config.Secrets = SecretsConfig{}
 	}
-
-	return config, nil
+	return nil
 }
 
 // loadMomofsConfig loads the optional [momofs] section from the configuration.
@@ -1218,238 +1241,243 @@ func SetConfigFromFile(fn func() (Configuration, error)) {
 
 // loadGlobalConfig loads the [global] section from the configuration.
 func loadGlobalConfig(section *ini.Section) (ConfigurationGlobal, error) {
-	var globalCfg ConfigurationGlobal
-	var err error
+	var cfg ConfigurationGlobal
+	if err := loadGlobalBasics(section, &cfg); err != nil {
+		return ConfigurationGlobal{}, err
+	}
+	if err := loadGlobalReplicationSettings(section, &cfg); err != nil {
+		return ConfigurationGlobal{}, err
+	}
+	if err := loadGlobalProtocolAndAuth(section, &cfg); err != nil {
+		return ConfigurationGlobal{}, err
+	}
+	if err := loadGlobalEncryption(section, &cfg); err != nil {
+		return ConfigurationGlobal{}, err
+	}
+	return cfg, nil
+}
 
-	globalCfg.Debug, err = section.Key("debug").Bool()
+func optionalIntValue(section *ini.Section, key string) (int, bool) {
+	k, err := section.GetKey(key)
 	if err != nil {
-		return ConfigurationGlobal{}, fmt.Errorf("failed to parse 'debug': %w", err)
+		return 0, false
 	}
-
-	globalCfg.AuthToken = section.Key("auth_token").String()
-	if globalCfg.AuthToken == "" {
-		return ConfigurationGlobal{}, fmt.Errorf("'auth_token' is missing or empty")
+	v, err := k.Int()
+	if err != nil {
+		return 0, false
 	}
+	return v, true
+}
 
+func optionalBoolValue(section *ini.Section, key string) (bool, bool) {
+	k, err := section.GetKey(key)
+	if err != nil {
+		return false, false
+	}
+	v, err := k.Bool()
+	if err != nil {
+		return false, false
+	}
+	return v, true
+}
+
+func loadGlobalBasics(section *ini.Section, cfg *ConfigurationGlobal) error {
+	var err error
+	cfg.Debug, err = section.Key("debug").Bool()
+	if err != nil {
+		return fmt.Errorf("failed to parse 'debug': %w", err)
+	}
+	cfg.AuthToken = section.Key("auth_token").String()
+	if cfg.AuthToken == "" {
+		return fmt.Errorf("'auth_token' is missing or empty")
+	}
 	replicationOrderStr := section.Key("replication_order").String()
 	if replicationOrderStr == "" {
-		return ConfigurationGlobal{}, fmt.Errorf("'replication_order' is missing or empty")
+		return fmt.Errorf("'replication_order' is missing or empty")
 	}
-
-	// ⚡ Bolt: Use a zero-allocation loop instead of strings.Split to parse replication_order.
-	// We pre-calculate the capacity using strings.Count to avoid re-allocations.
-	count := strings.Count(replicationOrderStr, ",") + 1
-	globalCfg.ReplicationOrder = make([]int, 0, count)
-	for len(replicationOrderStr) > 0 {
-
-		idx := strings.IndexByte(replicationOrderStr, ',')
-		var part string
-		if idx == -1 {
-			part = replicationOrderStr
-			replicationOrderStr = ""
-		} else {
-			part = replicationOrderStr[:idx]
-			replicationOrderStr = replicationOrderStr[idx+1:]
-		}
-
-		trimmedPart := strings.TrimSpace(part)
-		if trimmedPart == "" {
-			continue
-		}
-		// 🛡️ Zero-Crash Hardening: strconv.Atoi is safe for validated config strings.
-		order, err := strconv.Atoi(trimmedPart)
-		if err != nil {
-			return ConfigurationGlobal{}, fmt.Errorf("failed to parse 'replication_order' part %q: %w", trimmedPart, err)
-		}
-		globalCfg.ReplicationOrder = append(globalCfg.ReplicationOrder, order)
+	order, err := parseModeIDList(replicationOrderStr, "replication_order")
+	if err != nil {
+		return err
 	}
-
-	if len(globalCfg.ReplicationOrder) == 0 {
-		return ConfigurationGlobal{}, fmt.Errorf("'replication_order' contains no valid entries: %w", syscall.EINVAL)
+	if len(order) == 0 {
+		return fmt.Errorf("'replication_order' contains no valid entries: %w", syscall.EINVAL)
 	}
-
+	cfg.ReplicationOrder = order
 	// Copy the default slice instead of aliasing it: the shared package-level
 	// slice must never be mutated in place by config consumers (Rule 9).
-	globalCfg.ClientSideReplicationModes = append([]int(nil), defaultClientSideReplicationModes...)
-
-	globalCfg.PolymorphicSystem, err = section.Key("polymorphic_system").Bool()
+	cfg.ClientSideReplicationModes = append([]int(nil), defaultClientSideReplicationModes...)
+	cfg.PolymorphicSystem, err = section.Key("polymorphic_system").Bool()
 	if err != nil {
-		return ConfigurationGlobal{}, fmt.Errorf("failed to parse 'polymorphic_system': %w", err)
+		return fmt.Errorf("failed to parse 'polymorphic_system': %w", err)
 	}
+	return nil
+}
 
+func loadGlobalReplicationSettings(section *ini.Section, cfg *ConfigurationGlobal) error {
+	if err := loadGlobalReplicationFactor(section, cfg); err != nil {
+		return err
+	}
+	if err := loadGlobalMinimumDurability(section, cfg); err != nil {
+		return err
+	}
+	return loadGlobalWriteQuorum(section, cfg)
+}
+
+func loadGlobalReplicationFactor(section *ini.Section, cfg *ConfigurationGlobal) error {
 	replicationFactorKey, err := section.GetKey("replication_factor")
 	if err != nil {
 		log.Printf("WARNING: No replication_factor found, defaulting to 3")
-		globalCfg.ReplicationFactor = 3
-	} else {
-		factor, err := replicationFactorKey.Int()
-		if err != nil || factor < 1 {
-			return ConfigurationGlobal{}, fmt.Errorf("invalid 'replication_factor': must be an integer >= 1")
-		}
-		globalCfg.ReplicationFactor = factor
+		cfg.ReplicationFactor = 3
+		return nil
 	}
+	factor, ferr := replicationFactorKey.Int()
+	if ferr != nil || factor < 1 {
+		return fmt.Errorf("invalid 'replication_factor': must be an integer >= 1")
+	}
+	cfg.ReplicationFactor = factor
+	return nil
+}
 
+func loadGlobalMinimumDurability(section *ini.Section, cfg *ConfigurationGlobal) error {
 	// minimum_durability_factor: the floor on replica copies the metrics
 	// controller may select under load. 0 (default) disables the floor.
 	// Must be >= 0 and, when enabled, must not exceed the desired replication
 	// factor (issue #822).
-	if key, err := section.GetKey("minimum_durability_factor"); err == nil {
-		if v, e := key.Int(); e == nil {
-			if v < 0 {
-				return ConfigurationGlobal{}, fmt.Errorf("'minimum_durability_factor' must be >= 0: %w", syscall.EINVAL)
-			}
-			if v > globalCfg.ReplicationFactor {
-				return ConfigurationGlobal{}, fmt.Errorf("'minimum_durability_factor' %d exceeds 'replication_factor' %d: %w", v, globalCfg.ReplicationFactor, syscall.EINVAL)
-			}
-			globalCfg.MinimumDurabilityFactor = v
-		}
+	v, ok := optionalIntValue(section, "minimum_durability_factor")
+	if !ok {
+		return nil
 	}
+	if v < 0 {
+		return fmt.Errorf("'minimum_durability_factor' must be >= 0: %w", syscall.EINVAL)
+	}
+	if v > cfg.ReplicationFactor {
+		return fmt.Errorf("'minimum_durability_factor' %d exceeds 'replication_factor' %d: %w", v, cfg.ReplicationFactor, syscall.EINVAL)
+	}
+	cfg.MinimumDurabilityFactor = v
+	return nil
+}
 
+func loadGlobalWriteQuorum(section *ini.Section, cfg *ConfigurationGlobal) error {
 	// write_quorum: minimum durable replicas required before a write is
 	// acknowledged (R3-C2, #931). Default 1; must be within [1,
 	// replication_factor] so an ack is never demanded above the configured
 	// replication count.
-	globalCfg.WriteQuorum = 1
-	if key, err := section.GetKey("write_quorum"); err == nil {
-		if v, e := key.Int(); e == nil {
-			if v < 1 || v > globalCfg.ReplicationFactor {
-				return ConfigurationGlobal{}, fmt.Errorf("'write_quorum' %d out of range [1, replication_factor=%d]: %w", v, globalCfg.ReplicationFactor, syscall.EINVAL)
-			}
-			// 🛡️ issue #1323: a quorum above 1 is only meaningful when the
-			// receiving server forwards to peers and waits for their ACKs
-			// (chain or splay). Client-side PrimarySplay and None never collect
-			// replica acknowledgements, so a quorum would be unattainable and
-			// every write would fail. Refuse it instead of accepting a setting
-			// that can never be satisfied.
-			if v > 1 && !hasServerSideFanout(globalCfg.ReplicationOrder) {
-				return ConfigurationGlobal{}, fmt.Errorf("'write_quorum' > 1 requires a server-side forwarding mode (chain or splay) in 'replication_order': %w", syscall.EINVAL)
-			}
-			globalCfg.WriteQuorum = v
-		}
+	cfg.WriteQuorum = 1
+	v, ok := optionalIntValue(section, "write_quorum")
+	if !ok {
+		return nil
 	}
+	if v < 1 || v > cfg.ReplicationFactor {
+		return fmt.Errorf("'write_quorum' %d out of range [1, replication_factor=%d]: %w", v, cfg.ReplicationFactor, syscall.EINVAL)
+	}
+	// 🛡️ issue #1323: a quorum above 1 is only meaningful when the
+	// receiving server forwards to peers and waits for their ACKs
+	// (chain or splay). Client-side PrimarySplay and None never collect
+	// replica acknowledgements, so a quorum would be unattainable and
+	// every write would fail. Refuse it instead of accepting a setting
+	// that can never be satisfied.
+	if v > 1 && !hasServerSideFanout(cfg.ReplicationOrder) {
+		return fmt.Errorf("'write_quorum' > 1 requires a server-side forwarding mode (chain or splay) in 'replication_order': %w", syscall.EINVAL)
+	}
+	cfg.WriteQuorum = v
+	return nil
+}
 
+func loadGlobalProtocolAndAuth(section *ini.Section, cfg *ConfigurationGlobal) error {
+	if err := loadGlobalProtocol(section, cfg); err != nil {
+		return err
+	}
+	// 🛡️ Sentinel: Fail securely if the AuthToken exceeds the maximum allowed length (64 bytes).
+	// Silently truncating long tokens reduces their effective entropy and can hide configuration errors.
+	if len(cfg.AuthToken) > AuthTokenLength {
+		return fmt.Errorf("'auth_token' length exceeds maximum allowed length of %d bytes", AuthTokenLength)
+	}
+	// auth_backoff_delay (ms): base delay for adaptive failed-auth backoff.
+	// 0 (default) disables throttling.
+	if v, ok := optionalIntValue(section, "auth_backoff_delay"); ok {
+		if v < 0 {
+			return fmt.Errorf("'auth_backoff_delay' must be >= 0: %w", syscall.EINVAL)
+		}
+		cfg.AuthBackoffDelay = v
+	}
+	cfg.CACertPath = section.Key("ca_cert").String()
+	cfg.TLSCertPath = section.Key("tls_cert").String()
+	cfg.TLSKeyPath = section.Key("tls_key").String()
+	if v, ok := optionalBoolValue(section, "tls_insecure"); ok {
+		cfg.TLSInsecure = v
+	}
+	return nil
+}
+
+func loadGlobalProtocol(section *ini.Section, cfg *ConfigurationGlobal) error {
 	protocolKey, err := section.GetKey("protocol")
 	if err != nil {
 		log.Printf("WARNING: No protocol definition found, falling back to default (momo-tcp)")
-		globalCfg.Protocol = "momo-tcp"
-	} else {
-		protocolStr := protocolKey.String()
-		switch protocolStr {
-		case "momo-tcp", "momo-quic", "s3-tcp", "s3-quic":
-			globalCfg.Protocol = protocolStr
-		default:
-			return ConfigurationGlobal{}, fmt.Errorf("invalid or unsupported protocol: %q", protocolStr)
+		cfg.Protocol = "momo-tcp"
+		return nil
+	}
+	protocolStr := protocolKey.String()
+	switch protocolStr {
+	case "momo-tcp", "momo-quic", "s3-tcp", "s3-quic":
+		cfg.Protocol = protocolStr
+	default:
+		return fmt.Errorf("invalid or unsupported protocol: %q", protocolStr)
+	}
+	return nil
+}
+
+func loadGlobalEncryption(section *ini.Section, cfg *ConfigurationGlobal) error {
+	if v, ok := optionalBoolValue(section, "encryption_enabled"); ok {
+		cfg.EncryptionEnabled = v
+	}
+	cfg.EncryptionKey = section.Key("encryption_key").String()
+	cfg.EncryptionTenant = section.Key("encryption_tenant").String()
+	cfg.E2EEKey = section.Key("e2ee_key").String()
+	cfg.E2EEKeyID = section.Key("e2ee_key_id").String()
+	cfg.PlacementEpoch = section.Key("placement_epoch").MustUint64(0)
+	cfg.PlacementCrushTree = section.Key("placement_crush_tree").MustBool(false)
+	if v, ok := optionalBoolValue(section, "oprf_enabled"); ok {
+		cfg.OPRFEnabled = v
+	}
+	if v, ok := optionalIntValue(section, "oprf_threshold"); ok {
+		if v < 1 {
+			return fmt.Errorf("'oprf_threshold' must be >= 1: %w", syscall.EINVAL)
+		}
+		cfg.OPRFThreshold = v
+	}
+	return validateGlobalEncryption(cfg)
+}
+
+func validateGlobalEncryption(cfg *ConfigurationGlobal) error {
+	if cfg.E2EEKey != "" {
+		if len(cfg.E2EEKey) != 64 {
+			return fmt.Errorf("'e2ee_key' must be 64 hex characters (256-bit): %w", syscall.EINVAL)
+		}
+		if _, err := hex.DecodeString(cfg.E2EEKey); err != nil {
+			return fmt.Errorf("'e2ee_key' must be valid hex: %w", err)
 		}
 	}
-
-	// 🛡️ Sentinel: Fail securely if the AuthToken exceeds the maximum allowed length (64 bytes).
-	// Silently truncating long tokens reduces their effective entropy and can hide configuration errors.
-	if len(globalCfg.AuthToken) > AuthTokenLength {
-		return ConfigurationGlobal{}, fmt.Errorf("'auth_token' length exceeds maximum allowed length of %d bytes", AuthTokenLength)
+	if cfg.E2EEKeyID == "" {
+		cfg.E2EEKeyID = "default"
 	}
-
-	// auth_backoff_delay (ms): base delay for adaptive failed-auth backoff.
-	// 0 (default) disables throttling.
-	if key, err := section.GetKey("auth_backoff_delay"); err == nil {
-		if v, e := key.Int(); e == nil {
-			if v < 0 {
-				return ConfigurationGlobal{}, fmt.Errorf("'auth_backoff_delay' must be >= 0: %w", syscall.EINVAL)
-			}
-			globalCfg.AuthBackoffDelay = v
+	if cfg.EncryptionEnabled {
+		if len(cfg.EncryptionKey) != 64 {
+			return fmt.Errorf("'encryption_key' must be 64 hex characters (256-bit) when encryption is enabled: %w", syscall.EINVAL)
+		}
+		if _, err := hex.DecodeString(cfg.EncryptionKey); err != nil {
+			return fmt.Errorf("'encryption_key' must be valid hex: %w", err)
 		}
 	}
-
-	if key, err := section.GetKey("ca_cert"); err == nil {
-		globalCfg.CACertPath = key.String()
+	if cfg.EncryptionTenant == "" {
+		cfg.EncryptionTenant = "default"
 	}
-
-	if key, err := section.GetKey("tls_cert"); err == nil {
-		globalCfg.TLSCertPath = key.String()
-	}
-
-	if key, err := section.GetKey("tls_key"); err == nil {
-		globalCfg.TLSKeyPath = key.String()
-	}
-
-	if key, err := section.GetKey("tls_insecure"); err == nil {
-		if v, e := key.Bool(); e == nil {
-			globalCfg.TLSInsecure = v
-		}
-	}
-
-	if key, err := section.GetKey("encryption_enabled"); err == nil {
-		if v, e := key.Bool(); e == nil {
-			globalCfg.EncryptionEnabled = v
-		}
-	}
-
-	if key, err := section.GetKey("encryption_key"); err == nil {
-		globalCfg.EncryptionKey = key.String()
-	}
-
-	if key, err := section.GetKey("encryption_tenant"); err == nil {
-		globalCfg.EncryptionTenant = key.String()
-	}
-
-	if key, err := section.GetKey("e2ee_key"); err == nil {
-		globalCfg.E2EEKey = key.String()
-	}
-
-	if key, err := section.GetKey("e2ee_key_id"); err == nil {
-		globalCfg.E2EEKeyID = key.String()
-	}
-
-	if globalCfg.E2EEKey != "" {
-		if len(globalCfg.E2EEKey) != 64 {
-			return ConfigurationGlobal{}, fmt.Errorf("'e2ee_key' must be 64 hex characters (256-bit): %w", syscall.EINVAL)
-		}
-		if _, err := hex.DecodeString(globalCfg.E2EEKey); err != nil {
-			return ConfigurationGlobal{}, fmt.Errorf("'e2ee_key' must be valid hex: %w", err)
-		}
-	}
-
-	if globalCfg.E2EEKeyID == "" {
-		globalCfg.E2EEKeyID = "default"
-	}
-
-	if globalCfg.EncryptionEnabled {
-		if len(globalCfg.EncryptionKey) != 64 {
-			return ConfigurationGlobal{}, fmt.Errorf("'encryption_key' must be 64 hex characters (256-bit) when encryption is enabled: %w", syscall.EINVAL)
-		}
-		if _, err := hex.DecodeString(globalCfg.EncryptionKey); err != nil {
-			return ConfigurationGlobal{}, fmt.Errorf("'encryption_key' must be valid hex: %w", err)
-		}
-	}
-
-	globalCfg.PlacementEpoch = section.Key("placement_epoch").MustUint64(0)
-	globalCfg.PlacementCrushTree = section.Key("placement_crush_tree").MustBool(false)
-	if globalCfg.EncryptionTenant == "" {
-		globalCfg.EncryptionTenant = "default"
-	}
-
-	if key, err := section.GetKey("oprf_enabled"); err == nil {
-		if v, e := key.Bool(); e == nil {
-			globalCfg.OPRFEnabled = v
-		}
-	}
-
-	if key, err := section.GetKey("oprf_threshold"); err == nil {
-		if v, e := key.Int(); e == nil {
-			if v < 1 {
-				return ConfigurationGlobal{}, fmt.Errorf("'oprf_threshold' must be >= 1: %w", syscall.EINVAL)
-			}
-			globalCfg.OPRFThreshold = v
-		}
-	}
-
 	// Envelope E2EE (client-held key) and OPRF confidential dedup share the
 	// wire format's key-management slot; they are mutually exclusive in the
 	// first iteration (issue #780).
-	if globalCfg.E2EEKey != "" && globalCfg.OPRFEnabled {
-		return ConfigurationGlobal{}, fmt.Errorf("'e2ee_key' (envelope E2EE) is mutually exclusive with OPRF confidential dedup: %w", syscall.EINVAL)
+	if cfg.E2EEKey != "" && cfg.OPRFEnabled {
+		return fmt.Errorf("'e2ee_key' (envelope E2EE) is mutually exclusive with OPRF confidential dedup: %w", syscall.EINVAL)
 	}
-
-	return globalCfg, nil
+	return nil
 }
 
 // loadMetricsConfig loads the [metrics] section from the configuration.
@@ -1987,8 +2015,31 @@ var storageDurabilityNames = map[string]struct{}{
 // loadStorageConfig loads the [storage] section from the configuration.
 func loadStorageConfig(section *ini.Section) (ConfigurationStorage, error) {
 	cfg := defaultStorageConfig()
-	var err error
+	if err := loadStorageBackend(section, &cfg); err != nil {
+		return ConfigurationStorage{}, err
+	}
+	if err := loadStorageIntervals(section, &cfg); err != nil {
+		return ConfigurationStorage{}, err
+	}
+	if err := loadStorageDurability(section, &cfg); err != nil {
+		return ConfigurationStorage{}, err
+	}
+	if err := loadStorageCompression(section, &cfg); err != nil {
+		return ConfigurationStorage{}, err
+	}
+	if err := loadStorageLimits(section, &cfg); err != nil {
+		return ConfigurationStorage{}, err
+	}
+	if err := loadStorageS3Fields(section, &cfg); err != nil {
+		return ConfigurationStorage{}, err
+	}
+	if err := validateStorageS3Credentials(&cfg); err != nil {
+		return ConfigurationStorage{}, err
+	}
+	return cfg, nil
+}
 
+func loadStorageBackend(section *ini.Section, cfg *ConfigurationStorage) error {
 	cfg.Backend = section.Key("backend").String()
 	if cfg.Backend == "" {
 		cfg.Backend = BackendLocal
@@ -1998,111 +2049,113 @@ func loadStorageConfig(section *ini.Section) (ConfigurationStorage, error) {
 	if raw := section.Key("multipart_upload_ttl").String(); raw != "" {
 		ttl, perr := time.ParseDuration(raw)
 		if perr != nil {
-			return ConfigurationStorage{}, fmt.Errorf("invalid [storage] multipart_upload_ttl %q: %w", raw, syscall.EINVAL)
+			return fmt.Errorf("invalid [storage] multipart_upload_ttl %q: %w", raw, syscall.EINVAL)
 		}
 		if ttl < 0 {
-			return ConfigurationStorage{}, fmt.Errorf("[storage] multipart_upload_ttl must not be negative: %w", syscall.EINVAL)
+			return fmt.Errorf("[storage] multipart_upload_ttl must not be negative: %w", syscall.EINVAL)
 		}
 		cfg.MultipartUploadTTL = raw
 	}
-
 	// 🛡️ Validate the backend eagerly so an invalid value (e.g. "foobar") fails
 	// at config load time instead of surfacing as a runtime error later (issue #649).
 	switch cfg.Backend {
 	case BackendLocal, BackendNFS, BackendS3, BackendRaw, BackendVolume, BackendAdaptive:
 	default:
-		return ConfigurationStorage{}, fmt.Errorf("unsupported storage backend %q (valid: %s, %s, %s, %s, %s, %s): %w", cfg.Backend, BackendLocal, BackendNFS, BackendS3, BackendRaw, BackendVolume, BackendAdaptive, syscall.EINVAL)
+		return fmt.Errorf("unsupported storage backend %q (valid: %s, %s, %s, %s, %s, %s): %w", cfg.Backend, BackendLocal, BackendNFS, BackendS3, BackendRaw, BackendVolume, BackendAdaptive, syscall.EINVAL)
 	}
+	return nil
+}
 
-	cfg.GCInterval, err = section.Key("gc_interval").Int()
-	if err != nil || cfg.GCInterval <= 0 {
-		cfg.GCInterval = 300
+func positiveIntOrDefault(section *ini.Section, key string, def int) int {
+	v, err := section.Key(key).Int()
+	if err != nil || v <= 0 {
+		return def
 	}
+	return v
+}
 
-	cfg.TombstoneRetention, err = section.Key("tombstone_retention").Int()
-	if err != nil || cfg.TombstoneRetention <= 0 {
-		cfg.TombstoneRetention = 86400
+func positiveInt64OrDefault(section *ini.Section, key string, def int64) int64 {
+	v, err := section.Key(key).Int64()
+	if err != nil || v <= 0 {
+		return def
 	}
+	return v
+}
 
-	cfg.ScrubInterval, err = section.Key("scrub_interval").Int()
-	if err != nil || cfg.ScrubInterval <= 0 {
-		cfg.ScrubInterval = 3600
-	}
-
+func loadStorageIntervals(section *ini.Section, cfg *ConfigurationStorage) error {
+	cfg.GCInterval = positiveIntOrDefault(section, "gc_interval", 300)
+	cfg.TombstoneRetention = positiveIntOrDefault(section, "tombstone_retention", 86400)
+	cfg.ScrubInterval = positiveIntOrDefault(section, "scrub_interval", 3600)
+	var err error
 	cfg.VerifyOnRead, err = section.Key("verify_on_read").Bool()
 	if err != nil {
 		cfg.VerifyOnRead = true
 	}
+	cfg.RebuildInterval = positiveIntOrDefault(section, "rebuild_interval", 300)
+	cfg.DegradedRead, err = section.Key("degraded_read").Bool()
+	if err != nil {
+		cfg.DegradedRead = true
+	}
+	cfg.RebuildWorkers = positiveIntOrDefault(section, "rebuild_workers", 4)
+	cfg.AdaptiveThreshold = positiveInt64OrDefault(section, "adaptive_threshold", DefaultAdaptiveThreshold)
+	return nil
+}
 
+func loadStorageDurability(section *ini.Section, cfg *ConfigurationStorage) error {
 	// durability: R3 write-durability profile (R3-C1/R3-G1, #931). Empty
 	// defaults to fsync; invalid values are rejected eagerly so writes are
 	// never silently configured below the expected durability contract.
 	durabilityName := section.Key("durability").String()
 	if durabilityName != "" {
 		if _, ok := storageDurabilityNames[durabilityName]; !ok {
-			return ConfigurationStorage{}, fmt.Errorf("invalid storage durability %q (valid: fsync, group-commit, none): %w", durabilityName, syscall.EINVAL)
+			return fmt.Errorf("invalid storage durability %q (valid: fsync, group-commit, none): %w", durabilityName, syscall.EINVAL)
 		}
 		cfg.Durability = durabilityName
 	} else {
 		cfg.Durability = ""
 	}
+	return nil
+}
 
+func loadStorageCompression(section *ini.Section, cfg *ConfigurationStorage) error {
 	// #1426 transparent compression at rest.
 	cfg.Compression = section.Key("compression").String()
 	if cfg.Compression == "" {
 		cfg.Compression = "none"
 	}
 	if cfg.Compression != "none" && cfg.Compression != "gzip" {
-		return ConfigurationStorage{}, fmt.Errorf("invalid storage compression %q (valid: none, gzip): %w", cfg.Compression, syscall.EINVAL)
+		return fmt.Errorf("invalid storage compression %q (valid: none, gzip): %w", cfg.Compression, syscall.EINVAL)
 	}
 	if lv, lerr := section.Key("compression_level").Int(); lerr == nil {
 		cfg.CompressionLevel = lv
 	}
 	if cfg.CompressionLevel < 1 || cfg.CompressionLevel > 9 {
-		return ConfigurationStorage{}, fmt.Errorf("[storage] compression_level must be in 1..9: %w", syscall.EINVAL)
+		return fmt.Errorf("[storage] compression_level must be in 1..9: %w", syscall.EINVAL)
 	}
 	if ms, merr := section.Key("compression_min_size").Int64(); merr == nil {
 		cfg.CompressionMinSize = ms
 	}
 	if cfg.CompressionMinSize <= 0 {
-		return ConfigurationStorage{}, fmt.Errorf("[storage] compression_min_size must be > 0: %w", syscall.EINVAL)
+		return fmt.Errorf("[storage] compression_min_size must be > 0: %w", syscall.EINVAL)
 	}
+	return nil
+}
 
-	cfg.RebuildInterval, err = section.Key("rebuild_interval").Int()
-	if err != nil || cfg.RebuildInterval <= 0 {
-		cfg.RebuildInterval = 300
-	}
-
-	cfg.DegradedRead, err = section.Key("degraded_read").Bool()
-	if err != nil {
-		cfg.DegradedRead = true
-	}
-
+func loadStorageLimits(section *ini.Section, cfg *ConfigurationStorage) error {
 	if v, verr := section.Key("max_object_size").Int64(); verr == nil {
 		cfg.MaxObjectSize = v
 	}
 	if cfg.MaxObjectSize <= 0 || cfg.MaxObjectSize > MaxObjectSizeCeiling {
-		return ConfigurationStorage{}, fmt.Errorf("[storage] max_object_size must be in (0, %d]: %w", MaxObjectSizeCeiling, syscall.EINVAL)
+		return fmt.Errorf("[storage] max_object_size must be in (0, %d]: %w", MaxObjectSizeCeiling, syscall.EINVAL)
 	}
-
-	cfg.RebuildWorkers, err = section.Key("rebuild_workers").Int()
-	if err != nil || cfg.RebuildWorkers <= 0 {
-		cfg.RebuildWorkers = 4
-	}
-
-	cfg.AdaptiveThreshold, err = section.Key("adaptive_threshold").Int64()
-	if err != nil || cfg.AdaptiveThreshold <= 0 {
-		cfg.AdaptiveThreshold = DefaultAdaptiveThreshold
-	}
-
-	cfg.VolumeSize, err = section.Key("volume_size").Int64()
-	if err != nil || cfg.VolumeSize <= 0 {
-		cfg.VolumeSize = DefaultVolumeSizeBytes
-	}
+	cfg.VolumeSize = positiveInt64OrDefault(section, "volume_size", DefaultVolumeSizeBytes)
 	if cfg.VolumeSize > MaxVolumeSizeBytes {
-		return ConfigurationStorage{}, fmt.Errorf("volume_size %d exceeds maximum %d: %w", cfg.VolumeSize, MaxVolumeSizeBytes, syscall.EINVAL)
+		return fmt.Errorf("volume_size %d exceeds maximum %d: %w", cfg.VolumeSize, MaxVolumeSizeBytes, syscall.EINVAL)
 	}
+	return nil
+}
 
+func loadStorageS3Fields(section *ini.Section, cfg *ConfigurationStorage) error {
 	cfg.S3Endpoint = section.Key("s3_endpoint").String()
 	cfg.S3Region = section.Key("s3_region").String()
 	cfg.S3Bucket = section.Key("s3_bucket").String()
@@ -2110,120 +2163,141 @@ func loadStorageConfig(section *ini.Section) (ConfigurationStorage, error) {
 	cfg.S3SecretKey = section.Key("s3_secret_key").String()
 	cfg.S3ServerAccessKey = section.Key("s3_server_access_key").String()
 	cfg.S3ServerSecretKey = section.Key("s3_server_secret_key").String()
+	var err error
 	cfg.S3PathStyle, err = section.Key("s3_path_style").Bool()
 	if err != nil {
 		cfg.S3PathStyle = true
 	}
-
 	cfg.S3Insecure, err = section.Key("s3_insecure").Bool()
 	if err != nil {
 		cfg.S3Insecure = false
 	}
-
 	cfg.RawDevicePath = section.Key("raw_device_path").String()
+	return nil
+}
 
+func validateStorageS3Credentials(cfg *ConfigurationStorage) error {
 	// issue #656: dedicated S3 gateway SigV4 credentials must be set as a pair
 	// and stay within the wire field bounds (PadString rejects >64 bytes).
 	if (cfg.S3ServerAccessKey == "") != (cfg.S3ServerSecretKey == "") {
-		return ConfigurationStorage{}, fmt.Errorf("'s3_server_access_key' and 's3_server_secret_key' must be configured together: %w", syscall.EINVAL)
+		return fmt.Errorf("'s3_server_access_key' and 's3_server_secret_key' must be configured together: %w", syscall.EINVAL)
 	}
 	if len(cfg.S3ServerAccessKey) > AuthTokenLength {
-		return ConfigurationStorage{}, fmt.Errorf("'s3_server_access_key' length exceeds maximum allowed length of %d bytes", AuthTokenLength)
+		return fmt.Errorf("'s3_server_access_key' length exceeds maximum allowed length of %d bytes", AuthTokenLength)
 	}
 	if len(cfg.S3ServerSecretKey) > AuthTokenLength {
-		return ConfigurationStorage{}, fmt.Errorf("'s3_server_secret_key' length exceeds maximum allowed length of %d bytes", AuthTokenLength)
+		return fmt.Errorf("'s3_server_secret_key' length exceeds maximum allowed length of %d bytes", AuthTokenLength)
 	}
-
-	return cfg, nil
+	return nil
 }
 
 // loadDaemons loads all [daemon.*] sections from the configuration.
 func loadDaemons(cfg *ini.File) ([]*Daemon, error) {
 	var daemons []*Daemon
-	daemonSections := cfg.SectionStrings()
-
-	for _, sectionName := range daemonSections {
+	for _, sectionName := range cfg.SectionStrings() {
 		if !strings.HasPrefix(sectionName, prefixDaemon) {
 			continue
 		}
-
 		section, err := cfg.GetSection(sectionName)
 		if err != nil {
 			// This should not happen as we are iterating over existing sections
 			return nil, fmt.Errorf("unexpected error getting section %s", sectionName)
 		}
-
-		d := &Daemon{}
-		requiredFields := map[string]*string{
-			"host":               &d.Host,
-			"change_replication": &d.ChangeReplication,
-			"data":               &d.Data,
-			"drive":              &d.Drive,
+		d, err := parseDaemonSection(sectionName, section)
+		if err != nil {
+			return nil, err
 		}
-
-		keys := make([]string, 0, len(requiredFields))
-		for key := range requiredFields {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-
-		for _, key := range keys {
-			ptr := requiredFields[key]
-			*ptr = section.Key(key).String()
-			if *ptr == "" {
-				return nil, fmt.Errorf("missing '%s' in section [%s]", key, sectionName)
-			}
-		}
-
-		d.OPRFShare = section.Key("oprf_share").String()
-		if d.OPRFShare != "" {
-			if _, err := hex.DecodeString(d.OPRFShare); err != nil {
-				return nil, fmt.Errorf("invalid 'oprf_share' in section [%s]: must be valid hex: %w", sectionName, err)
-			}
-		}
-		if key, err := section.GetKey("oprf_share_index"); err == nil {
-			if v, e := key.Int(); e == nil {
-				d.OPRFShareIndex = v
-			}
-		}
-
-		d.MetricsBindHost = section.Key("metrics_host").String()
-
-		// failure_domain is optional (R1, #929); empty means the daemon is
-		// unclassified and shares the default failure domain with every other
-		// unclassified node.
-		d.FailureDomain = section.Key("failure_domain").String()
-
-		// weight is optional (R11): heavier nodes own proportionally more data.
-		d.Weight = section.Key("weight").MustInt(1)
-		if d.Weight < 1 {
-			return nil, fmt.Errorf("invalid 'weight' %d in section [%s]: must be >= 1: %w", d.Weight, sectionName, syscall.EINVAL)
-		}
-		d.Drain = section.Key("drain").MustBool(false)
-		d.Tier = strings.TrimSpace(strings.ToLower(section.Key("tier").String()))
-		if d.Tier != "" && d.Tier != "hot" && d.Tier != "warm" && d.Tier != "cold" {
-			return nil, fmt.Errorf("invalid 'tier' %q in section [%s]: must be hot/warm/cold: %w", d.Tier, sectionName, syscall.EINVAL)
-		}
-
-		if key, err := section.GetKey("metrics_port"); err == nil {
-			v, e := key.Int()
-			if e != nil {
-				return nil, fmt.Errorf("invalid 'metrics_port' in section [%s]: %v: %w", sectionName, e, syscall.EINVAL)
-			}
-			if v < 1 || v > 65535 {
-				return nil, fmt.Errorf("invalid 'metrics_port' %d in section [%s]: must be in [1, 65535]: %w", v, sectionName, syscall.EINVAL)
-			}
-			d.MetricsBindPort = v
-		}
-
 		daemons = append(daemons, d)
 	}
-
 	if len(daemons) == 0 {
 		return nil, fmt.Errorf("no [%s*] sections found in configuration", prefixDaemon)
 	}
-
 	return daemons, nil
+}
+
+func parseDaemonSection(sectionName string, section *ini.Section) (*Daemon, error) {
+	d := &Daemon{}
+	if err := loadDaemonRequiredFields(sectionName, section, d); err != nil {
+		return nil, err
+	}
+	if err := loadDaemonOPRFFields(sectionName, section, d); err != nil {
+		return nil, err
+	}
+	if err := loadDaemonPlacementFields(sectionName, section, d); err != nil {
+		return nil, err
+	}
+	if err := loadDaemonMetricsPort(sectionName, section, d); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func loadDaemonRequiredFields(sectionName string, section *ini.Section, d *Daemon) error {
+	requiredFields := map[string]*string{
+		"host":               &d.Host,
+		"change_replication": &d.ChangeReplication,
+		"data":               &d.Data,
+		"drive":              &d.Drive,
+	}
+	keys := make([]string, 0, len(requiredFields))
+	for key := range requiredFields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		ptr := requiredFields[key]
+		*ptr = section.Key(key).String()
+		if *ptr == "" {
+			return fmt.Errorf("missing '%s' in section [%s]", key, sectionName)
+		}
+	}
+	return nil
+}
+
+func loadDaemonOPRFFields(sectionName string, section *ini.Section, d *Daemon) error {
+	d.OPRFShare = section.Key("oprf_share").String()
+	if d.OPRFShare != "" {
+		if _, err := hex.DecodeString(d.OPRFShare); err != nil {
+			return fmt.Errorf("invalid 'oprf_share' in section [%s]: must be valid hex: %w", sectionName, err)
+		}
+	}
+	if v, ok := optionalIntValue(section, "oprf_share_index"); ok {
+		d.OPRFShareIndex = v
+	}
+	return nil
+}
+
+func loadDaemonPlacementFields(sectionName string, section *ini.Section, d *Daemon) error {
+	d.MetricsBindHost = section.Key("metrics_host").String()
+	// failure_domain is optional (R1, #929); empty means the daemon is
+	// unclassified and shares the default failure domain with every other
+	// unclassified node.
+	d.FailureDomain = section.Key("failure_domain").String()
+	// weight is optional (R11): heavier nodes own proportionally more data.
+	d.Weight = section.Key("weight").MustInt(1)
+	if d.Weight < 1 {
+		return fmt.Errorf("invalid 'weight' %d in section [%s]: must be >= 1: %w", d.Weight, sectionName, syscall.EINVAL)
+	}
+	d.Drain = section.Key("drain").MustBool(false)
+	d.Tier = strings.TrimSpace(strings.ToLower(section.Key("tier").String()))
+	if d.Tier != "" && d.Tier != "hot" && d.Tier != "warm" && d.Tier != "cold" {
+		return fmt.Errorf("invalid 'tier' %q in section [%s]: must be hot/warm/cold: %w", d.Tier, sectionName, syscall.EINVAL)
+	}
+	return nil
+}
+
+func loadDaemonMetricsPort(sectionName string, section *ini.Section, d *Daemon) error {
+	if key, err := section.GetKey("metrics_port"); err == nil {
+		v, e := key.Int()
+		if e != nil {
+			return fmt.Errorf("invalid 'metrics_port' in section [%s]: %v: %w", sectionName, e, syscall.EINVAL)
+		}
+		if v < 1 || v > 65535 {
+			return fmt.Errorf("invalid 'metrics_port' %d in section [%s]: must be in [1, 65535]: %w", v, sectionName, syscall.EINVAL)
+		}
+		d.MetricsBindPort = v
+	}
+	return nil
 }
 
 func loadTieringConfig(section *ini.Section) (ConfigurationTiering, error) {
