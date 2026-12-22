@@ -346,6 +346,12 @@ func (s *CASStore) fetchVerifiedToLocal(hash string) (io.ReadCloser, error) {
 // the blob on mismatch so a later read (or the rebuild loop) restores it from a
 // survivor. Returns ENOENT only when no verified copy exists in the placement.
 func (s *CASStore) openVerifiedBlob(hash string) (io.ReadCloser, error) {
+	return s.openVerifiedBlobWithFlag(hash, s.quarantined(hash))
+}
+
+// openVerifiedBlobWithFlag is openVerifiedBlob with a pre-read quarantine flag
+// so callers that already hold a bbolt View do not open a second one.
+func (s *CASStore) openVerifiedBlobWithFlag(hash string, flagged bool) (io.ReadCloser, error) {
 	if s.readQuorum.Load() != 0 {
 		if err := s.verifyReadQuorum(hash); err != nil {
 			return nil, err
@@ -357,37 +363,38 @@ func (s *CASStore) openVerifiedBlob(hash string) (io.ReadCloser, error) {
 	if rc, ok := s.redirectedRead(hash); ok {
 		return s.wrapReadCacheStream(hash, rc), nil
 	}
-	flagged := s.quarantined(hash)
 	f, err := s.blobs.GetBlob(hash)
 	if err == nil && !flagged {
-		if s.VerifyOnRead {
-			if s.degradedRead && s.rebuildSource != nil {
-				// Corruption at EOF must not be served silently: mark-and-hold so
-				// the next read degrades to a survivor and the loop re-repairs.
-				vr := newVerifyingReader(f, hash)
-				vr.onCorrupt = func() {
-					log.Printf("AUDIT: STORAGE degraded read: blob %s failed verification; mark-and-hold for self-heal", hash)
-					_ = s.quarantineMark(hash)
-				}
-				return s.wrapReadCacheStream(hash, &verifyingReadCloser{verifyingReader: vr, underlying: f}), nil
-			}
-			return s.wrapReadCacheStream(hash, s.verifier.Verify(f, hash)), nil
-		}
-		return s.wrapReadCacheStream(hash, f), nil
+		return s.wrapLocalVerifiedReader(f, hash), nil
 	}
 	if err != nil && err != syscall.ENOENT && !os.IsNotExist(err) {
 		return nil, err
 	}
+	return s.recoverMissingBlob(hash)
+}
 
-	// Local copy missing or untrustworthy: try survivor-set degraded read.
+func (s *CASStore) wrapLocalVerifiedReader(f io.ReadCloser, hash string) io.ReadCloser {
+	if !s.VerifyOnRead {
+		return s.wrapReadCacheStream(hash, f)
+	}
+	if s.degradedRead && s.rebuildSource != nil {
+		// Corruption at EOF must not be served silently: mark-and-hold so the
+		// next read degrades to a survivor and the loop re-repairs.
+		vr := newVerifyingReader(f, hash)
+		vr.onCorrupt = func() {
+			log.Printf("AUDIT: STORAGE degraded read: blob %s failed verification; mark-and-hold for self-heal", hash)
+			_ = s.quarantineMark(hash)
+		}
+		return s.wrapReadCacheStream(hash, &verifyingReadCloser{verifyingReader: vr, underlying: f})
+	}
+	return s.wrapReadCacheStream(hash, s.verifier.Verify(f, hash))
+}
+
+func (s *CASStore) recoverMissingBlob(hash string) (io.ReadCloser, error) {
 	if !s.degradedRead || s.rebuildSource == nil {
 		return nil, syscall.ENOENT
 	}
-	restored, ferr := s.fetchVerifiedToLocal(hash)
-	if ferr != nil {
-		return nil, ferr
-	}
-	return restored, nil
+	return s.fetchVerifiedToLocal(hash)
 }
 
 // redirectedRead asks the optional redirect seam for a healthy replica and
