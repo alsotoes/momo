@@ -89,29 +89,14 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 	if len(m.Nodes) == 0 {
 		return nil, fmt.Errorf("cluster map has no nodes: %w", syscall.EINVAL)
 	}
-
 	if replicationFactor <= 0 {
 		return nil, fmt.Errorf("invalid replication factor: %d: %w", replicationFactor, syscall.EINVAL)
 	}
-
 	if objectHash == "" {
 		return nil, fmt.Errorf("invalid object hash: empty: %w", syscall.EINVAL)
 	}
 
-	// Filter out zero/negative-weight nodes: a disabled or decommissioned node
-	// (Weight <= 0) must never receive data, even when replicationFactor is
-	// large enough that last-sorted zero-score nodes would otherwise be selected.
-	eligible := make([]*Node, 0, len(m.Nodes))
-	domainsConfigured := false
-	for _, node := range m.Nodes {
-		if node != nil && node.Weight > 0 && !node.Drained.Load() {
-			eligible = append(eligible, node)
-			if node.Domain != "" {
-				domainsConfigured = true
-			}
-		}
-	}
-
+	eligible, domainsConfigured := eligiblePlacementNodes(m)
 	if len(eligible) == 0 {
 		return nil, fmt.Errorf("cluster map has no nodes with positive weight: %w", syscall.EINVAL)
 	}
@@ -126,13 +111,44 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 		return treePlacement(eligible, objectHash, replicationFactor), nil
 	}
 
-	type score struct {
-		node  *Node
-		value float64
+	scores := scorePlacementNodes(eligible, objectHash)
+	// Sort nodes by score descending. SliceStable guarantees that nodes with
+	// tied scores keep their declaration order, making placement deterministic
+	// when node order varies between runs (fix #646).
+	sort.SliceStable(scores, func(i, j int) bool {
+		return scores[i].value > scores[j].value
+	})
+	if !domainsConfigured {
+		return flatPlacement(scores, replicationFactor), nil
 	}
+	return domainSpreadPlacement(scores, replicationFactor), nil
+}
 
-	scores := make([]score, len(eligible))
+type placementScore struct {
+	node  *Node
+	value float64
+}
 
+// eligiblePlacementNodes filters out zero/negative-weight or drained nodes.
+func eligiblePlacementNodes(m *ClusterMap) ([]*Node, bool) {
+	// Filter out zero/negative-weight nodes: a disabled or decommissioned node
+	// (Weight <= 0) must never receive data, even when replicationFactor is
+	// large enough that last-sorted zero-score nodes would otherwise be selected.
+	eligible := make([]*Node, 0, len(m.Nodes))
+	domainsConfigured := false
+	for _, node := range m.Nodes {
+		if node != nil && node.Weight > 0 && !node.Drained.Load() {
+			eligible = append(eligible, node)
+			if node.Domain != "" {
+				domainsConfigured = true
+			}
+		}
+	}
+	return eligible, domainsConfigured
+}
+
+func scorePlacementNodes(eligible []*Node, objectHash string) []placementScore {
+	scores := make([]placementScore, len(eligible))
 	for i, node := range eligible {
 		// Calculate a deterministic float score between 0 and 1 for this node/hash pair.
 		h := sha256.New()
@@ -157,38 +173,26 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 		var finalScore float64
 		if floatVal > 0 && floatVal < 1.0 && node.Weight > 0 && !node.Drained.Load() {
 			finalScore = -float64(node.Weight) / math.Log(floatVal)
-		} else {
-			finalScore = 0
 		}
-
-		scores[i] = score{node: node, value: finalScore}
+		scores[i] = placementScore{node: node, value: finalScore}
 	}
+	return scores
+}
 
-	// Sort nodes by score descending. SliceStable guarantees that nodes with
-	// tied scores keep their declaration order, making placement deterministic
-	// when node order varies between runs (fix #646).
-	sort.SliceStable(scores, func(i, j int) bool {
-		return scores[i].value > scores[j].value
-	})
-
-	// Failure-domain spread (R1, #929): when at least one node declares a
-	// Domain, select the replica set that maximizes the number of distinct
-	// failure domains, tie-broken by descending finalScore. The greedy pass
-	// below is equivalent to brute-force over replica sets: scores are sorted
-	// descending, so the first visit of each domain picks that domain's
-	// highest-scoring node and domains enter in order of their best score.
-	// When no node declares a Domain, keep the legacy top-R selection so the
-	// hot path and benchmark numbers are unchanged for existing clusters.
+func flatPlacement(scores []placementScore, replicationFactor int) []*Node {
 	result := make([]*Node, 0, replicationFactor)
-	if !domainsConfigured {
-		for i := 0; i < replicationFactor; i++ {
-			result = append(result, scores[i].node)
-		}
-		return result, nil
+	for i := 0; i < replicationFactor; i++ {
+		result = append(result, scores[i].node)
 	}
+	return result
+}
 
+// domainSpreadPlacement picks one replica per failure domain (R1, #929), then
+// fills remaining slots by score in shared domains (degraded fallback).
+func domainSpreadPlacement(scores []placementScore, replicationFactor int) []*Node {
 	used := make(map[string]struct{}, replicationFactor)
 	selected := make(map[*Node]struct{}, replicationFactor)
+	result := make([]*Node, 0, replicationFactor)
 	for _, s := range scores {
 		if len(result) == replicationFactor {
 			break
@@ -207,19 +211,23 @@ func (m *ClusterMap) Placement(objectHash string, replicationFactor int) (nodes 
 	if len(result) < replicationFactor {
 		log.Printf("WARNING: replication factor %d exceeds %d distinct failure domains; placing replicas in shared failure domains (DEGRADED)",
 			replicationFactor, len(used))
-		for _, s := range scores {
-			if len(result) == replicationFactor {
-				break
-			}
-			if _, ok := selected[s.node]; ok {
-				continue
-			}
-			selected[s.node] = struct{}{}
-			result = append(result, s.node)
-		}
+		result = fillSharedDomains(result, selected, scores, replicationFactor)
 	}
+	return result
+}
 
-	return result, nil
+func fillSharedDomains(result []*Node, selected map[*Node]struct{}, scores []placementScore, replicationFactor int) []*Node {
+	for _, s := range scores {
+		if len(result) == replicationFactor {
+			break
+		}
+		if _, ok := selected[s.node]; ok {
+			continue
+		}
+		selected[s.node] = struct{}{}
+		result = append(result, s.node)
+	}
+	return result
 }
 
 func filterTierEligible(m *ClusterMap, eligible []*Node) []*Node {
