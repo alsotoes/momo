@@ -1,10 +1,10 @@
 # 0158-recovery-qos-followup-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 #1439 left two follow-ups: paused/throttled QoS waits could block shutdown, and
@@ -23,14 +23,14 @@ a class seam only until implemented.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1513
-- PR: 
+- PR: #1515
 - Spec: `openspec/changes/recovery-qos-followup-v1/`
 - Blog: 
 

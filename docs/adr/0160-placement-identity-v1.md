@@ -1,10 +1,10 @@
 # 0160-placement-identity-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Nodes computed targets from local config; differing weights, drain flags or
@@ -23,14 +23,14 @@ pre-rollout placement-diff tool.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1438
-- PR: 
+- PR: #1518
 - Spec: `openspec/changes/placement-identity-v1/`
 - Blog: 
 

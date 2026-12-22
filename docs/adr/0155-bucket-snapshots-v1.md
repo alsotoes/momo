@@ -1,10 +1,10 @@
 # 0155-bucket-snapshots-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Per-bucket point-in-time restore needed an immutable metadata snapshot without
@@ -21,14 +21,14 @@ duplicating immutable CAS blobs.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1441
-- PR: 
+- PR: #1527
 - Spec: `openspec/changes/bucket-snapshots-v1/`
 - Blog: 
 

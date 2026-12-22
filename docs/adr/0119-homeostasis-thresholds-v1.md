@@ -32,7 +32,7 @@ None documented.
 
 ## References
 - Issue: #1417
-- PR: 
+- PR: #1418
 - Spec: `openspec/changes/homeostasis-thresholds-v1/`
 - Blog: docs/blog/posts/084-admission-does-not-know-your-hardware.md
 

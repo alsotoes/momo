@@ -1,10 +1,10 @@
 # 0153-crush-tree-placement-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 CRUSH lite (flat weighted rendezvous) is default; an opt-in tree placement lets
@@ -21,14 +21,14 @@ changing existing clusters.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1454
-- PR: 
+- PR: #1526
 - Spec: `openspec/changes/crush-tree-placement-v1/`
 - Blog: 
 

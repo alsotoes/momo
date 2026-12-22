@@ -32,7 +32,7 @@ None documented.
 
 ## References
 - Issue: #1483
-- PR: 
+- PR: #1484
 - Spec: `openspec/changes/peer-hop-observation-fixes-v1/`
 - Blog: docs/blog/posts/096-peer-hops-are-not-primary-uploads.md
 

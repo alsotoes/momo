@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Decentralized SWIM-Gossip Stigmergy and Anti-Starvation
 
+**PR:** https://github.com/alsotoes/momo/pull/1479
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1475 (business brief)
 - https://github.com/alsotoes/momo/issues/1474 (PrimarySplay feedback and guardrails)

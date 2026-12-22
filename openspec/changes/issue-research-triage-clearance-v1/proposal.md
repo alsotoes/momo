@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Issue Research Notes and Triage Clearance
 
+**PR:** https://github.com/alsotoes/momo/pull/1498
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1497 (tracking)
 

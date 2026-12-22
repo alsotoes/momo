@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Cooperative Peer Cache Advertisement and Persistent Client Cache
 
+**PR:** https://github.com/alsotoes/momo/pull/1506
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1466 (tracking)
 - https://github.com/alsotoes/momo/issues/1451 (load-aware read redirection sibling)

@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Portable Tenant Archive and Verified Erasure
 
+**PR:** https://github.com/alsotoes/momo/pull/1532
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1461
 
 ## Why

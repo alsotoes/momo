@@ -1,10 +1,10 @@
 # 0164-placement-epoch-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 #1438 detected fingerprint mismatch but carried no configuration epoch; rolling
@@ -21,14 +21,14 @@ changes need epoch-aware detection while keeping reads available.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1520
-- PR: 
+- PR: #1524
 - Spec: `openspec/changes/placement-epoch-v1/`
 - Blog: 
 

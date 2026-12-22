@@ -1,10 +1,10 @@
 # 0151-auto-drain-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Manual `[daemon.N] drain` and placement migration exist, but a node detecting
@@ -25,14 +25,14 @@ to serve reads, migrate owned bytes, and exit safely instead of failing hard.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: docs/blog/posts/108-self-drain-with-a-safe-abort.md
 
 ## References
 - Issue: #1450
-- PR: 
+- PR: #1508
 - Spec: `openspec/changes/auto-drain-v1/`
 - Blog: docs/blog/posts/108-self-drain-with-a-safe-abort.md
 

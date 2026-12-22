@@ -1,10 +1,10 @@
 # 0114-s3-object-tagging
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Object tagging answered `501 NotImplemented` and `x-amz-tagging` on a PUT was
@@ -25,8 +25,8 @@ everyday command.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

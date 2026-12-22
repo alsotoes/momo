@@ -34,7 +34,7 @@ None documented.
 
 ## References
 - Issue: #1426
-- PR: 
+- PR: #1507
 - Spec: `openspec/changes/compression-at-rest-v1/`
 - Blog: docs/blog/posts/107-compress-before-encrypt.md
 

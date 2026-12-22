@@ -9,6 +9,8 @@ github_pr_id: 1557
 ---
 # Change: Single bbolt View for CASStore.GetMeta
 
+**PR:** https://github.com/alsotoes/momo/pull/1557
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1556
 
 ## Why

@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+Medium
 
 ## Context
 DD-5 requires async cross-region without a central coordinator; the issue is a
@@ -21,14 +21,14 @@ design-first item ("do not implement ad hoc").
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
+- **Code**: Done
 - **Tests**: Planned
-- **Docs**: Planned
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1455
-- PR: 
+- PR: #1534
 - Spec: `openspec/changes/geo-stretch-multisite-v1/`
 - Blog: 
 

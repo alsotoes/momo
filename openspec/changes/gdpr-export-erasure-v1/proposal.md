@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Portable Export Archives and Verifiable Tenant Erasure
 
+**PR:** https://github.com/alsotoes/momo/pull/1532
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1461 (business brief)
 - https://github.com/alsotoes/momo/issues/1444 (per-tenant encryption keys)

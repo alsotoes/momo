@@ -1,10 +1,10 @@
 # 0157-recovery-qos-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Scrub had no rate limit, rebuild was bounded only by workers, and rebalance had
@@ -24,14 +24,14 @@ starving foreground traffic and gives future EC repair the same budget.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: docs/blog/posts/110-one-background-budget.md
 
 ## References
 - Issue: #1439
-- PR: 
+- PR: #1510
 - Spec: `openspec/changes/recovery-qos-v1/`
 - Blog: docs/blog/posts/110-one-background-budget.md
 

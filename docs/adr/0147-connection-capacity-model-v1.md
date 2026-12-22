@@ -37,7 +37,7 @@ None documented.
 
 ## References
 - Issue: #1448
-- PR: 
+- PR: #1499
 - Spec: `openspec/changes/connection-capacity-model-v1/`
 - Blog: docs/blog/posts/101-connection-capacity-from-buffers.md
 

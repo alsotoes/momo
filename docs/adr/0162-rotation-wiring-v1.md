@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+Medium
 
 ## Context
 Rotation primitives existed, but the tenant-scoped encrypted store had a single
@@ -22,14 +22,14 @@ decryption or to retire a key fail-closed.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Partial
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1445
-- PR: 
+- PR: #1522
 - Spec: `openspec/changes/rotation-wiring-v1/`
 - Blog: 
 

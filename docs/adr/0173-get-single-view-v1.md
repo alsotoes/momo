@@ -1,10 +1,10 @@
 # 0173-get-single-view-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Each successful `CASStore.Get` paid three bbolt Views (namespace lookup,
@@ -20,14 +20,14 @@ quarantine check inside `openVerifiedBlob`, and metadata/path/modtime).
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1560
-- PR: 
+- PR: #1561
 - Spec: `openspec/changes/get-single-view-v1/`
 - Blog: 
 

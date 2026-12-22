@@ -53,7 +53,7 @@ None documented.
 
 ## References
 - Issue: #1482
-- PR: 
+- PR: #1493
 - Spec: `openspec/changes/contextual-size-routing-v1/`
 - Blog: docs/blog/posts/098-size-buckets-cannot-route-primarysplay.md
 

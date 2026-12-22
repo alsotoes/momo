@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Peer-Hop Contextual Mode and Observation Guards
 
+**PR:** https://github.com/alsotoes/momo/pull/1484
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1483 (business brief)
 - https://github.com/alsotoes/momo/issues/1480 (predecessor runtime fixes)

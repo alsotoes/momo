@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+Medium
 
 ## Context
 FUSE POSIX advisory byte-range locking needs a bounded local lock manager before
@@ -20,14 +20,14 @@ mount/distributed integration.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Partial
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1458
-- PR: 
+- PR: #1536
 - Spec: `openspec/changes/momofs-posix-coherence-v1/`
 - Blog: 
 

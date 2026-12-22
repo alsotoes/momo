@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Placement Identity Fingerprint and Diff Tool
 
+**PR:** https://github.com/alsotoes/momo/pull/1518
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1438, https://github.com/alsotoes/momo/issues/1408, https://github.com/alsotoes/momo/issues/1427
 
 ## Why

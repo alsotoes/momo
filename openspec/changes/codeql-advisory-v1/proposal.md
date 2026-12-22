@@ -9,6 +9,8 @@ github_pr_id: 1549
 ---
 # Change: GitHub CodeQL Advisory Analysis
 
+**PR:** https://github.com/alsotoes/momo/pull/1549
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1548
 
 ## Why

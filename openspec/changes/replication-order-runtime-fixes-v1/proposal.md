@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Replication-Order Runtime Correctness Fixes
 
+**PR:** https://github.com/alsotoes/momo/pull/1481
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1480 (business brief)
 - https://github.com/alsotoes/momo/issues/1474 (PrimarySplay feedback and guardrails)

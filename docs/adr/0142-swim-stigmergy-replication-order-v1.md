@@ -33,7 +33,7 @@ None documented.
 
 ## References
 - Issue: #1475
-- PR: 
+- PR: #1479
 - Spec: `openspec/changes/swim-stigmergy-replication-order-v1/`
 - Blog: docs/blog/posts/094-let-every-node-teach-the-order.md
 

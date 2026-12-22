@@ -7,11 +7,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"go.uber.org/goleak"
 )
 
 func tkey(c byte) string { return strings.Repeat(string([]byte{c}), 64) }
 
 func TestTenantEncryptionPerTenantAndCrossTenantDenial(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	inner, err := NewLocalBlobStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("local: %v", err)
@@ -73,6 +76,7 @@ func TestTenantEncryptionConstructorValidation(t *testing.T) {
 }
 
 func TestTenantEncryptionLegacyFallbackAndRestart(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	dir := t.TempDir()
 	inner, err := NewLocalBlobStore(dir)
 	if err != nil {
@@ -121,6 +125,7 @@ func TestTenantEncryptionLegacyFallbackAndRestart(t *testing.T) {
 }
 
 func TestTenantEncryptionLegacyGetDeleteAndNoDefault(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	inner, _ := NewLocalBlobStore(t.TempDir())
 	s, _ := NewTenantEncryptedBlobStore(inner, tkey('a'), map[string]string{"t": tkey('b')})
 	if err := s.PutBlob("lh", bytes.NewReader([]byte("legacy"))); err != nil {
@@ -156,6 +161,7 @@ func TestTenantEncryptionLegacyGetDeleteAndNoDefault(t *testing.T) {
 }
 
 func TestTenantEncryptionRotationAndRetire(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	inner, _ := NewLocalBlobStore(t.TempDir())
 	s, err := NewTenantEncryptedBlobStore(inner, tkey('a'), map[string]string{"t": tkey('b')})
 	if err != nil {

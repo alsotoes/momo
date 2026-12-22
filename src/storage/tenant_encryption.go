@@ -254,12 +254,20 @@ func decryptFrom(inner BlobStore, key string, cipher *momocrypto.Cipher) (result
 	}
 	pr, pw := io.Pipe()
 	go func() {
-		defer func() { _ = innerRC.Close() }()
-		if derr := cipher.DecryptStream(innerRC, pw); derr != nil {
+		if derr := decryptToPipe(cipher, innerRC, pw); derr != nil {
 			_ = pw.CloseWithError(fmt.Errorf("tenant decryption failed: %w", derr))
-			return
 		}
-		_ = pw.Close()
 	}()
 	return pr, nil
+}
+
+// decryptToPipe streams decryption into pw and carries the goroutine panic
+// boundary (Rule 37); the caller closes pw with the returned error.
+func decryptToPipe(cipher *momocrypto.Cipher, innerRC io.ReadCloser, pw *io.PipeWriter) (err error) {
+	defer common.RecoverErr("TenantEncryptedBlobStore.Get", &err)
+	defer func() { _ = innerRC.Close() }()
+	if derr := cipher.DecryptStream(innerRC, pw); derr != nil {
+		return derr
+	}
+	return pw.Close()
 }

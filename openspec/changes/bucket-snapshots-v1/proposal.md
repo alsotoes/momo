@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Per-Bucket Metadata Snapshots and Restore
 
+**PR:** https://github.com/alsotoes/momo/pull/1527
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1441
 
 ## Why

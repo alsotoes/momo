@@ -9,6 +9,8 @@ github_pr_id: 1561
 ---
 # Change: Collapse CASStore.Get Metadata and Quarantine Reads
 
+**PR:** https://github.com/alsotoes/momo/pull/1561
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1560
 
 ## Why

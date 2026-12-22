@@ -1,10 +1,10 @@
 # 0117-cooperative-cache-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Reads had no bounded local memory cache and peers could not advertise cached
@@ -25,14 +25,14 @@ restart with no optional local persistent cache.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: docs/blog/posts/106-cooperative-cache-hint-not-replica.md
 
 ## References
 - Issue: #1466
-- PR: 
+- PR: #1506
 - Spec: `openspec/changes/cooperative-cache-v1/`
 - Blog: docs/blog/posts/106-cooperative-cache-hint-not-replica.md
 

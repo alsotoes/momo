@@ -1,10 +1,10 @@
 # 0175-localblob-writer-pool-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 `LocalBlobStore.PutBlob` allocated a fresh 64 KiB `bufio.Writer` per object,
@@ -20,14 +20,14 @@ creating avoidable garbage on small-object writes.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1558
-- PR: 
+- PR: #1559
 - Spec: `openspec/changes/localblob-writer-pool-v1/`
 - Blog: 
 

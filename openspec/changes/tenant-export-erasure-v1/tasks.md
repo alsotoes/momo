@@ -1,7 +1,15 @@
 # Tasks: Tenant Export Erasure
 
+## Code
+
 - [x] ExportTenantArchive + VerifyTenantArchive checksums/bounds
 - [x] EraseTenant + VerifyTenantErased
-- [x] Tests export/verify/tamper/erase/validation
-- [x] Docs/OpenSpec/ADR no-blog + issue notes + validators
 - [x] PR/merge/master checks
+
+## Tests
+
+- [x] Tests export/verify/tamper/erase/validation
+
+## Docs
+
+- [x] Docs/OpenSpec/ADR no-blog + issue notes + validators

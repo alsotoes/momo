@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Tunable Read Quorum and Critical-Read Consistency
 
+**PR:** https://github.com/alsotoes/momo/pull/1509
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1443 (tracking)
 - https://github.com/alsotoes/momo/issues/1427 (EC read-quorum hook)

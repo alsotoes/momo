@@ -34,7 +34,7 @@ None documented.
 
 ## References
 - Issue: #1474
-- PR: 
+- PR: #1478
 - Spec: `openspec/changes/primarysplay-feedback-guardrails-v1/`
 - Blog: docs/blog/posts/093-warn-before-you-rewire.md
 

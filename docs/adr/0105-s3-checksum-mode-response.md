@@ -1,10 +1,10 @@
 # 0105-s3-checksum-mode-response
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 `appendS3MetaHeaders` echoed every persisted S3 header, including
@@ -29,8 +29,8 @@ default) aborts the download with `AWS_ERROR_S3_RESPONSE_CHECKSUM_MISMATCH`.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

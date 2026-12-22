@@ -1,10 +1,10 @@
 # 0159-metadata-shard-split-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 The metadata ring had a fixed 256-shard ceiling. Growing metadata volume needs a
@@ -22,14 +22,14 @@ versioned, bounded split protocol that preserves quorum and existing data.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1452
-- PR: 
+- PR: #1517
 - Spec: `openspec/changes/metadata-shard-split-v1/`
 - Blog: 
 

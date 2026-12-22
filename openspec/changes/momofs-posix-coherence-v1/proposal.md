@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: POSIX Coherence Phase 1 Lock Manager
 
+**PR:** https://github.com/alsotoes/momo/pull/1536
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1458
 
 ## Why

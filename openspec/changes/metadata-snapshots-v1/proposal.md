@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Scheduled Metadata Snapshots and Restore Verification
 
+**PR:** https://github.com/alsotoes/momo/pull/1529
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1457, https://github.com/alsotoes/momo/issues/1441
 
 ## Why

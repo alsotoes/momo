@@ -35,7 +35,7 @@ None documented.
 
 ## References
 - Issue: #1434
-- PR: 
+- PR: #1435
 - Spec: `openspec/changes/native-control-timeouts-v1/`
 - Blog: docs/blog/posts/089-native-deadlines-that-respect-progress.md
 

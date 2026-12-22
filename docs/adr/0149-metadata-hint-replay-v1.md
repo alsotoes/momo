@@ -43,7 +43,7 @@ None documented.
 
 ## References
 - Issue: #1446
-- PR: 
+- PR: #1496
 - Spec: `openspec/changes/metadata-hint-replay-v1/`
 - Blog: docs/blog/posts/100-hints-that-wait-for-the-sweep.md
 

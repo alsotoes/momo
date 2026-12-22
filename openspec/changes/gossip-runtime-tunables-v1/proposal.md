@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Bounded Runtime Gossip/SWIM Tunables Snapshot
 
+**PR:** https://github.com/alsotoes/momo/pull/1500
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1449 (tracking)
 - https://github.com/alsotoes/momo/issues/1403 (adaptive systems umbrella)

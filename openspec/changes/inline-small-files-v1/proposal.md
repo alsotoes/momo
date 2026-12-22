@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Inline Small Blobs in Metadata
 
+**PR:** https://github.com/alsotoes/momo/pull/1528
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1462
 
 ## Why

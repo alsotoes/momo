@@ -1,10 +1,10 @@
 # 0111-s3-upload-part-copy
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 `UploadPartCopy` (`PUT /{bucket}/{key}?uploadId=…&partNumber=N` with
@@ -26,8 +26,8 @@ moving the bytes through the client.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

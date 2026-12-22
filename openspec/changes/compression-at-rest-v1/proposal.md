@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Transparent Compression at Rest
 
+**PR:** https://github.com/alsotoes/momo/pull/1507
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1426 (business brief)
 

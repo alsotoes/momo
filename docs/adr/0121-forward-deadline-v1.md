@@ -31,7 +31,7 @@ None documented.
 
 ## References
 - Issue: #1419
-- PR: 
+- PR: #1420
 - Spec: `openspec/changes/forward-deadline-v1/`
 - Blog: docs/blog/posts/085-a-deadline-that-scales-with-the-object.md
 

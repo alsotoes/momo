@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Erasure-Coded Replication (Phase 1 Codec)
 
+**PR:** https://github.com/alsotoes/momo/pull/1535
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1427
 
 ## Why

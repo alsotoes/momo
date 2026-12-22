@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Trusted PrimarySplay Feedback, Warn Mode, and Guardrails
 
+**PR:** https://github.com/alsotoes/momo/pull/1478
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1474 (business brief)
 - https://github.com/alsotoes/momo/issues/1425 (prerequisite correctness and observation)

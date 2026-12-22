@@ -1,10 +1,10 @@
 # 0163-shard-split-autocomplete-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 #1452 left `CompleteSplit` manual with no verification. Operators need a checked
@@ -21,14 +21,14 @@ commit path and opt-in auto-complete without background goroutines.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1519
-- PR: 
+- PR: #1523
 - Spec: `openspec/changes/shard-split-autocomplete-v1/`
 - Blog: 
 

@@ -1,10 +1,10 @@
 # 0094-reviewer-deterministic-gates
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 The AI reviewer computes artifact presence from the repository, but the model
@@ -24,9 +24,9 @@ false claim blocked the merge and cost a re-review cycle.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References

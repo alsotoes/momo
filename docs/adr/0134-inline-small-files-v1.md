@@ -4,7 +4,7 @@
 Proposed
 
 ## Confidence
-Low
+Medium
 
 ## Context
 Tiny objects paid backend blob-store latency. Data-on-MDT stores small payloads
@@ -21,14 +21,14 @@ inline in metadata without changing content hashes or APIs.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Partial
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1462
-- PR: 
+- PR: #1528
 - Spec: `openspec/changes/inline-small-files-v1/`
 - Blog: 
 

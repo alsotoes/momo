@@ -1,10 +1,10 @@
 # 0168-large-object-striping-v1
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 Large objects benefit from progressive striped layout while default behavior
@@ -21,14 +21,14 @@ must stay unchanged.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
-- **Docs**: Planned
+- **Code**: Done
+- **Tests**: Done
+- **Docs**: Done
 - **Blog post**: 
 
 ## References
 - Issue: #1463
-- PR: 
+- PR: #1530
 - Spec: `openspec/changes/large-object-striping-v1/`
 - Blog: 
 

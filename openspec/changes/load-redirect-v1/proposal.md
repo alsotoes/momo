@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Load-Aware Read Redirection and Swarm Cohesion
 
+**PR:** https://github.com/alsotoes/momo/pull/1505
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1451 (tracking)
 - https://github.com/alsotoes/momo/issues/1442 (bounded access heat sibling)

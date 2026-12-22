@@ -144,12 +144,9 @@ func (e *EncryptedBlobStore) GetBlob(hash string) (result io.ReadCloser, err err
 	// chunks without buffering the entire blob in memory.
 	pr, pw := io.Pipe()
 	go func() {
-		defer innerRC.Close()
-		if decErr := e.cipher.DecryptStream(innerRC, pw); decErr != nil {
-			pw.CloseWithError(fmt.Errorf("decryption failed: %w", decErr))
-			return
+		if decErr := decryptToPipe(e.cipher, innerRC, pw); decErr != nil {
+			_ = pw.CloseWithError(fmt.Errorf("decryption failed: %w", decErr))
 		}
-		pw.Close()
 	}()
 
 	return pr, nil

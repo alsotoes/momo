@@ -1,10 +1,10 @@
 # 0107-s3-composite-checksum-omission
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 A multipart object's checksum is a **composite**: a checksum of the part
@@ -25,8 +25,8 @@ standard client abort the download with
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

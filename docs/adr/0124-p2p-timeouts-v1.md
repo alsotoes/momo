@@ -32,7 +32,7 @@ None documented.
 
 ## References
 - Issue: #1421
-- PR: 
+- PR: #1422
 - Spec: `openspec/changes/p2p-timeouts-v1/`
 - Blog: docs/blog/posts/086-gossip-needs-its-own-timeouts.md
 

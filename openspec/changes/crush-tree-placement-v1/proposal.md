@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Opt-In CRUSH Tree Placement
 
+**PR:** https://github.com/alsotoes/momo/pull/1526
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1454, https://github.com/alsotoes/momo/issues/1438
 
 ## Why

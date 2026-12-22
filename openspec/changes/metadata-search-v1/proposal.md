@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Bounded Filtered Metadata Search
 
+**PR:** https://github.com/alsotoes/momo/pull/1525
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1465
 
 ## Why

@@ -1,10 +1,10 @@
 # 0106-s3-client-compatibility
 
 ## Status
-Proposed
+Accepted
 
 ## Confidence
-Low
+High
 
 ## Context
 The gateway's S3 surface is verified with hand-written curl requests and unit
@@ -24,8 +24,8 @@ are trivial for a standard S3 client to expose.
 None documented.
 
 ## Implementation Status
-- **Code**: Planned
-- **Tests**: Planned
+- **Code**: Done
+- **Tests**: Done
 - **Docs**: Planned
 - **Blog post**: 
 

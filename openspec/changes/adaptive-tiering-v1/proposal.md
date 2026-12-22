@@ -9,6 +9,8 @@ github_pr_id:
 ---
 # Change: Capability-Tag Tier Placement
 
+**PR:** https://github.com/alsotoes/momo/pull/1533
+
 **Related Issues:** https://github.com/alsotoes/momo/issues/1453
 
 ## Why
