@@ -258,7 +258,8 @@ func deleteStaleNames(tx *bolt.Tx, ns *bolt.Bucket, prefix string, keep map[stri
 }
 
 // DeleteBucketSnapshot removes snapshot metadata (objects untouched).
-func (s *CASStore) DeleteBucketSnapshot(id string) error {
+func (s *CASStore) DeleteBucketSnapshot(id string) (err error) {
+	defer common.RecoverErr("CASStore.DeleteBucketSnapshot", &err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.db.Update(func(tx *bolt.Tx) error {
@@ -391,7 +392,10 @@ func (s *CASStore) RestoreMetadataSnapshot(id string) (restored int, err error) 
 }
 
 // DeleteMetadataSnapshot removes snapshot metadata (#1457).
-func (s *CASStore) DeleteMetadataSnapshot(id string) error { return s.DeleteBucketSnapshot(id) }
+func (s *CASStore) DeleteMetadataSnapshot(id string) (err error) {
+	defer common.RecoverErr("CASStore.DeleteMetadataSnapshot", &err)
+	return s.DeleteBucketSnapshot(id)
+}
 
 // StartMetadataSnapshots schedules metadata snapshots with retention (#1457).
 func (s *CASStore) StartMetadataSnapshots(interval time.Duration, keep int) {

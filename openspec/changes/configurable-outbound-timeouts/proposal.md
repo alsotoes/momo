@@ -1,5 +1,7 @@
 # Change: Configurable Outbound Dial and Idle Timeouts
 
+**PR:** https://github.com/alsotoes/momo/pull/1412
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1411
 - https://github.com/alsotoes/momo/issues/1403 (umbrella: adaptive systems maturity)

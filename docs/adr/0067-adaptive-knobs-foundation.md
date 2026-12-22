@@ -35,7 +35,7 @@ None documented.
 
 ## References
 - Issue: #1404
-- PR: 
+- PR: #1405
 - Spec: `openspec/changes/adaptive-knobs-foundation/`
 - Blog: 
 

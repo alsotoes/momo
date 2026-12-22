@@ -1,5 +1,7 @@
 # Change: Steering Rules and AI Flying Solo Workflow Fixes v1
 
+**PR:** https://github.com/alsotoes/momo/pull/1492
+
 **Related Issues:**
 - https://github.com/alsotoes/momo/issues/1491 (tracking)
 

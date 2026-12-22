@@ -53,7 +53,7 @@ None documented.
 
 ## References
 - Issue: #1491
-- PR: 
+- PR: #1492
 - Spec: `openspec/changes/steering-workflow-fixes-v1/`
 - Blog: 
 

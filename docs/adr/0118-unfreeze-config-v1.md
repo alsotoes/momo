@@ -32,7 +32,7 @@ None documented.
 
 ## References
 - Issue: #1406
-- PR: 
+- PR: #1407
 - Spec: `openspec/changes/unfreeze-config-v1/`
 - Blog: docs/blog/posts/080-the-knobs-you-cannot-turn.md
 
