@@ -102,15 +102,25 @@ func convertLifecycleRule(r lifecycleRuleXML) (storage.LifecycleRule, error) {
 		rule.StorageClass = strings.TrimSpace(r.Transition.StorageClass)
 	}
 	if r.AbortIncompleteMultipartUpload != nil {
-		if r.AbortIncompleteMultipartUpload.DaysAfterInitiation <= 0 {
-			return storage.LifecycleRule{}, fmt.Errorf("lifecycle AbortIncompleteMultipartUpload requires DaysAfterInitiation > 0: %w", syscall.EINVAL)
+		days, aerr := parseAbortIncompleteDays(r.AbortIncompleteMultipartUpload.DaysAfterInitiation)
+		if aerr != nil {
+			return storage.LifecycleRule{}, aerr
 		}
-		rule.AbortIncompleteDays = r.AbortIncompleteMultipartUpload.DaysAfterInitiation
+		rule.AbortIncompleteDays = days
 	}
 	if rule.ExpirationDays == 0 && rule.TransitionDays == 0 && rule.AbortIncompleteDays == 0 {
 		return storage.LifecycleRule{}, fmt.Errorf("lifecycle rule has no Expiration, Transition or AbortIncompleteMultipartUpload action: %w", syscall.EINVAL)
 	}
 	return rule, nil
+}
+
+// parseAbortIncompleteDays validates the AbortIncompleteMultipartUpload
+// threshold (#1639): DaysAfterInitiation must be positive.
+func parseAbortIncompleteDays(days int) (int, error) {
+	if days <= 0 {
+		return 0, fmt.Errorf("lifecycle AbortIncompleteMultipartUpload requires DaysAfterInitiation > 0: %w", syscall.EINVAL)
+	}
+	return days, nil
 }
 
 // FormatLifecycleConfigurationXML renders the GET ?lifecycle response body.
