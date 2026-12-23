@@ -15,6 +15,7 @@ related:
   - 011-s3-https-tls-enforcement
   - 034-s3-501-discipline-object-subresources
   - 035-s3-501-discipline-remaining-ops
+  - 113-abort-stale-multipart-per-bucket
 ---
 S3 is a large API, and momo implements the part of it a storage backend actually
 needs. The rest has to fail in a way a client can understand. For a long time,

@@ -38,6 +38,9 @@ type lifecycleRuleXML struct {
 		Days         int    `xml:"Days"`
 		StorageClass string `xml:"StorageClass"`
 	} `xml:"Transition"`
+	AbortIncompleteMultipartUpload *struct {
+		DaysAfterInitiation int `xml:"DaysAfterInitiation"`
+	} `xml:"AbortIncompleteMultipartUpload"`
 }
 
 // lifecycleConfigurationXML mirrors the S3 <LifecycleConfiguration> document.
@@ -98,8 +101,14 @@ func convertLifecycleRule(r lifecycleRuleXML) (storage.LifecycleRule, error) {
 		rule.TransitionDays = r.Transition.Days
 		rule.StorageClass = strings.TrimSpace(r.Transition.StorageClass)
 	}
-	if rule.ExpirationDays == 0 && rule.TransitionDays == 0 {
-		return storage.LifecycleRule{}, fmt.Errorf("lifecycle rule has no Expiration or Transition action: %w", syscall.EINVAL)
+	if r.AbortIncompleteMultipartUpload != nil {
+		if r.AbortIncompleteMultipartUpload.DaysAfterInitiation <= 0 {
+			return storage.LifecycleRule{}, fmt.Errorf("lifecycle AbortIncompleteMultipartUpload requires DaysAfterInitiation > 0: %w", syscall.EINVAL)
+		}
+		rule.AbortIncompleteDays = r.AbortIncompleteMultipartUpload.DaysAfterInitiation
+	}
+	if rule.ExpirationDays == 0 && rule.TransitionDays == 0 && rule.AbortIncompleteDays == 0 {
+		return storage.LifecycleRule{}, fmt.Errorf("lifecycle rule has no Expiration, Transition or AbortIncompleteMultipartUpload action: %w", syscall.EINVAL)
 	}
 	return rule, nil
 }
@@ -127,6 +136,9 @@ func FormatLifecycleConfigurationXML(cfg storage.LifecycleConfig) []byte {
 			fmt.Fprintf(&b, "<Transition><Days>%d</Days><StorageClass>", r.TransitionDays)
 			xmlEscape(&b, r.StorageClass)
 			b.WriteString("</StorageClass></Transition>")
+		}
+		if r.AbortIncompleteDays > 0 {
+			fmt.Fprintf(&b, "<AbortIncompleteMultipartUpload><DaysAfterInitiation>%d</DaysAfterInitiation></AbortIncompleteMultipartUpload>", r.AbortIncompleteDays)
 		}
 		b.WriteString("</Rule>")
 	}

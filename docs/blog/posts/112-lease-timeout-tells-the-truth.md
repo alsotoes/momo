@@ -11,7 +11,7 @@ categories:
   - p2p
 summary: "Wire the long-refused [p2p] lease_timeout into the S3 delete lease with 1..3600 bounds, keep native deletes on their operation timeout, and let the old honest refusal retire."
 artifacts: [{type: spec, path: openspec/changes/lease-timeout-wiring-v1}, {type: issue, id: "1636"}]
-related: ["072-configuration-that-cannot-lie", "071-making-refusals-visible", "101-connection-capacity-from-buffers"]
+related: ["072-configuration-that-cannot-lie", "071-making-refusals-visible", "101-connection-capacity-from-buffers", "113-abort-stale-multipart-per-bucket"]
 difficulty: "intermediate"
 pattern: "honest-knob-becomes-real"
 teaches:

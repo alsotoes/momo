@@ -18,16 +18,18 @@ const (
 	LifecycleDisabled = "Disabled"
 )
 
-// LifecycleRule is one S3 lifecycle rule. Only the two actions momo supports
-// are modelled: Expiration (delete) and Transition (storage-class change).
-// A rule with neither action is inert.
+// LifecycleRule is one S3 lifecycle rule. Three actions are modelled:
+// Expiration (delete), Transition (storage-class change) and
+// AbortIncompleteMultipartUpload (abort unfinished multipart uploads after N
+// days, #1639). A rule with no action is inert.
 type LifecycleRule struct {
-	ID             string `json:"id"`
-	Status         string `json:"status"` // Enabled | Disabled
-	Prefix         string `json:"prefix"`
-	ExpirationDays int    `json:"expiration_days,omitempty"`
-	TransitionDays int    `json:"transition_days,omitempty"`
-	StorageClass   string `json:"storage_class,omitempty"`
+	ID                  string `json:"id"`
+	Status              string `json:"status"` // Enabled | Disabled
+	Prefix              string `json:"prefix"`
+	ExpirationDays      int    `json:"expiration_days,omitempty"`
+	TransitionDays      int    `json:"transition_days,omitempty"`
+	StorageClass        string `json:"storage_class,omitempty"`
+	AbortIncompleteDays int    `json:"abort_incomplete_days,omitempty"`
 }
 
 // LifecycleConfig is the ordered rule set for one bucket.
@@ -114,6 +116,21 @@ func matchingRule(cfg LifecycleConfig, name string) (LifecycleRule, bool) {
 		}
 	}
 	return LifecycleRule{}, false
+}
+
+// AbortIncompleteDaysFor returns the AbortIncompleteMultipartUpload threshold in
+// days from the first Enabled rule with an abort action whose prefix matches
+// key (#1639).
+func (cfg LifecycleConfig) AbortIncompleteDaysFor(key string) (int, bool) {
+	for _, r := range cfg.Rules {
+		if r.Status != LifecycleEnabled {
+			continue
+		}
+		if r.AbortIncompleteDays > 0 && strings.HasPrefix(key, r.Prefix) {
+			return r.AbortIncompleteDays, true
+		}
+	}
+	return 0, false
 }
 
 // EvaluateLifecycle applies bucket's lifecycle rules to its objects, returning
