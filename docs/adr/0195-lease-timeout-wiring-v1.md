@@ -28,7 +28,7 @@ None documented.
 
 ## References
 - Issue: #1636
-- PR: 
+- PR: #1679
 - Spec: `openspec/changes/lease-timeout-wiring-v1/`
 - Blog: docs/blog/posts/112-lease-timeout-tells-the-truth.md
 

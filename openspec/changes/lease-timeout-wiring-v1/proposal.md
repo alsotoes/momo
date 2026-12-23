@@ -5,11 +5,11 @@ github_issue_title: "feat(p2p): wire [p2p] lease_timeout into destructive-operat
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, severity:medium, design]
-github_pr_id:
+github_pr_id: 1679
 ---
 # Change: Wire lease_timeout Into the S3 Delete Lease
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1679
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1636, https://github.com/alsotoes/momo/issues/1323
 
