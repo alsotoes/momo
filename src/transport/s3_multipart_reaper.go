@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"github.com/alsotoes/momo/src/common"
 	"log"
 	"os"
 	"path/filepath"
@@ -140,7 +141,7 @@ func ReapExpiredMultipartUploads(ttl time.Duration, now time.Time, tempRoot stri
 		delete(uploads, id)
 		removeSpill(dir)
 		sessions++
-		log.Printf("AUDIT: multipart upload %s expired after %s (bucket=%s key=%s)", id, ttl, up.bucket, up.key)
+		log.Printf("AUDIT: multipart upload %s expired after %s (bucket=%s key=%s)", common.SanitizeLog(id), ttl, common.SanitizeLog(up.bucket), common.SanitizeLog(up.key))
 	}
 	muUploads.Unlock()
 

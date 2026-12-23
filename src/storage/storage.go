@@ -1071,7 +1071,7 @@ func (s *CASStore) loadMetaFromReplicas(name string) bool {
 	}
 	// Metadata-only write: at-rest bytes are irrelevant here.
 	if perr := s.PutWithMetadata(name, dm.Hash, dm.Size, dm.RemotePath, nil, MetadataFields{VectorClock: dm.VectorClock, ShardKey: dm.ShardKey, MetadataReplicas: dm.MetadataReplicas}); perr != nil {
-		log.Printf("AUDIT: failed to apply resolved metadata for %q: %v", name, perr)
+		log.Printf("AUDIT: failed to apply resolved metadata for %q: %v", common.SanitizeLog(name), common.SanitizeLog(perr.Error()))
 		return false
 	}
 	return true
@@ -1168,7 +1168,7 @@ func (s *CASStore) GetS3Meta(name string) map[string]string {
 		var err error
 		headers, err = common.UnmarshalS3MetaJSON(data)
 		if err != nil {
-			log.Printf("AUDIT: failed to decode S3 metadata for %s: %v", name, err)
+			log.Printf("AUDIT: failed to decode S3 metadata for %s: %v", common.SanitizeLog(name), common.SanitizeLog(err.Error()))
 		}
 		return nil
 	})

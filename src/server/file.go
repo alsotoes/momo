@@ -252,7 +252,7 @@ func releaseTenantQuota(tenantID string, quota tenantQuotaAdjuster, fileName str
 		return
 	}
 	if rerr := quota.AdjustTenantQuota(tenantID, -deltaBytes, -deltaObjects); rerr != nil {
-		log.Printf("AUDIT: failed to release tenant quota for %s: %v", fileName, common.SanitizeLog(rerr.Error()))
+		log.Printf("AUDIT: failed to release tenant quota for %s: %v", common.SanitizeLog(fileName), common.SanitizeLog(rerr.Error()))
 	}
 }
 
@@ -261,7 +261,7 @@ func releaseTenantQuota(tenantID string, quota tenantQuotaAdjuster, fileName str
 // failed, and a reporting failure must not mask the original error.
 func reportStorageError(comm transport.Communicator, fileName string, cause error) {
 	if rerr := comm.OnStorageError(cause); rerr != nil {
-		log.Printf("AUDIT: OnStorageError failed for %s: %v", fileName, common.SanitizeLog(rerr.Error()))
+		log.Printf("AUDIT: OnStorageError failed for %s: %v", common.SanitizeLog(fileName), common.SanitizeLog(rerr.Error()))
 	}
 }
 
@@ -295,7 +295,7 @@ func auditPut(comm transport.Communicator, store storage.Store, fileName string)
 		RequestID: strconv.FormatInt(time.Now().UnixNano(), 10),
 	}
 	if err := store.WriteAuditLog(entry); err != nil {
-		log.Printf("AUDIT: Failed to write audit log for %s: %v", common.SanitizeLog(fileName), err)
+		log.Printf("AUDIT: Failed to write audit log for %s: %v", common.SanitizeLog(fileName), common.SanitizeLog(err.Error()))
 	}
 }
 

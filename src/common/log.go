@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -27,13 +28,17 @@ func LogStdOut(logApp bool) {
 // All control bytes below 0x20 are replaced with '_' except tab (\x09) which is
 // preserved. This neutralizes CRLF, null bytes, ANSI escape sequences (ESC \x1b),
 // and other control characters that could manipulate terminals or hide log content.
+// The explicit ReplaceAll newline/CR normalization is a CodeQL-recognized
+// sanitizer barrier; the byte loop strips remaining control characters.
 func SanitizeLog(input string) string {
-	if !hasControlByte(input) {
-		return input
+	cleaned := strings.ReplaceAll(input, "\n", "_")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "_")
+	if !hasControlByte(cleaned) {
+		return cleaned
 	}
 
-	b := make([]byte, len(input))
-	copy(b, input)
+	b := make([]byte, len(cleaned))
+	copy(b, cleaned)
 	for i := range b {
 		if b[i] < 0x20 && b[i] != '\t' {
 			b[i] = '_'

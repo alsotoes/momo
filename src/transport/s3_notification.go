@@ -217,7 +217,7 @@ func (m *S3Communicator) dispatchNotification(bucket, key, versionID string, eve
 		retryMax = defaultNotificationRetryMax
 	}
 	if _, err := ds.DispatchNotification(bucket, key, versionID, eventType, time.Now(), retryMax); err != nil {
-		log.Printf("AUDIT: notification dispatch failed for %s: %v", key, common.SanitizeLog(err.Error()))
+		log.Printf("AUDIT: notification dispatch failed for %s: %v", common.SanitizeLog(key), common.SanitizeLog(err.Error()))
 	}
 }
 

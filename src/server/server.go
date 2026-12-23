@@ -105,7 +105,7 @@ func persistS3Meta(store storage.Store, key string, meta common.FileMetadata) {
 		return
 	}
 	if err := ps.PutS3Meta(key, meta.S3Headers); err != nil {
-		log.Printf("AUDIT: Error persisting S3 metadata for %s: %v", key, common.SanitizeLog(err.Error()))
+		log.Printf("AUDIT: Error persisting S3 metadata for %s: %v", common.SanitizeLog(key), common.SanitizeLog(err.Error()))
 	}
 }
 
@@ -137,7 +137,7 @@ func afterS3ObjectWriteBucket(store storage.Store, bucket, key, hash string, siz
 		} else if versioned {
 			vid, rerr := vs.RecordVersion(bucket, key, hash, size)
 			if rerr != nil {
-				log.Printf("AUDIT: failed to record version for %s: %v", key, common.SanitizeLog(rerr.Error()))
+				log.Printf("AUDIT: failed to record version for %s: %v", common.SanitizeLog(key), common.SanitizeLog(rerr.Error()))
 			} else {
 				versionID = vid
 			}
@@ -158,7 +158,7 @@ func dispatchObjectEvent(store storage.Store, bucket, key, versionID string, eve
 		return
 	}
 	if _, err := ns.DispatchNotification(bucket, key, versionID, eventType, time.Now(), retryMax); err != nil {
-		log.Printf("AUDIT: notification dispatch failed for %s: %v", key, common.SanitizeLog(err.Error()))
+		log.Printf("AUDIT: notification dispatch failed for %s: %v", common.SanitizeLog(key), common.SanitizeLog(err.Error()))
 	}
 }
 

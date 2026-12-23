@@ -996,7 +996,7 @@ func (m *MetadataRPCProvider) PutMetadata(args *PutMetadataArgs) (*PutMetadataRe
 	acks := 0
 	if m.isLocalReplica(replicas) {
 		if aerr := m.applyLocally(args); aerr != nil {
-			log.Printf("AUDIT: local metadata apply failed for %q: %v", args.Name, aerr)
+			log.Printf("AUDIT: local metadata apply failed for %q: %v", common.SanitizeLog(args.Name), common.SanitizeLog(aerr.Error()))
 		} else {
 			acks++
 		}
@@ -1447,6 +1447,6 @@ func (m *MetadataRPCProvider) applyResolvedLocally(replicas []int32, name string
 	}
 	if err := m.store.PutWithMetadata(name, winner.Hash, winner.Size, winner.RemotePath, nil,
 		storage.MetadataFields{VectorClock: winner.VectorClock, ShardKey: shardKey, MetadataReplicas: winner.MetadataReplicas}); err != nil {
-		log.Printf("AUDIT: failed to cache resolved metadata for %q: %v", name, err)
+		log.Printf("AUDIT: failed to cache resolved metadata for %q: %v", common.SanitizeLog(name), common.SanitizeLog(err.Error()))
 	}
 }

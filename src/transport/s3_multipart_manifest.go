@@ -65,11 +65,11 @@ func writeManifest(uploadID string, up *multipartUpload) {
 
 	data, err := json.Marshal(manifest)
 	if err != nil {
-		log.Printf("AUDIT: multipart manifest marshal failed for %s: %v", uploadID, err)
+		log.Printf("AUDIT: multipart manifest marshal failed for %s: %v", common.SanitizeLog(uploadID), common.SanitizeLog(err.Error()))
 		return
 	}
 	if err := writeAtomic(filepath.Join(dir, multipartManifestName), data); err != nil {
-		log.Printf("AUDIT: multipart manifest write failed for %s: %v", uploadID, err)
+		log.Printf("AUDIT: multipart manifest write failed for %s: %v", common.SanitizeLog(uploadID), common.SanitizeLog(err.Error()))
 	}
 }
 
