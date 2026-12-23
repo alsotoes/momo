@@ -71,10 +71,11 @@ func (b *LocalBlobStore) SyncBlob(hash string) (err error) {
 		}
 	}()
 
-	if err := validateBlobHash(hash); err != nil {
+	blobPath, err := b.blobPath(hash)
+	if err != nil {
 		return err
 	}
-	f, err = os.Open(b.blobPath(hash))
+	f, err = os.Open(blobPath)
 	if err != nil {
 		return fmt.Errorf("durability: open blob to sync %s: %w", hash, err)
 	}
@@ -99,10 +100,11 @@ func (b *LocalBlobStore) SyncDir(hash string) (err error) {
 		}
 	}()
 
-	if err := validateBlobHash(hash); err != nil {
+	blobPath, err := b.blobPath(hash)
+	if err != nil {
 		return err
 	}
-	d, err = os.Open(filepath.Dir(b.blobPath(hash)))
+	d, err = os.Open(filepath.Dir(blobPath))
 	if err != nil {
 		return fmt.Errorf("durability: open blob dir for %s: %w", hash, err)
 	}
@@ -157,11 +159,10 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		}
 	}()
 
-	if err := validateBlobHash(hash); err != nil {
+	blobPath, err := b.blobPath(hash)
+	if err != nil {
 		return err
 	}
-
-	blobPath := b.blobPath(hash)
 	if err := os.MkdirAll(filepath.Dir(blobPath), 0755); err != nil {
 		return putBlobFSFailure("create tiered dir", err)
 	}
@@ -237,10 +238,11 @@ func putBlobWriteFailure(action string, err error) error {
 func (b *LocalBlobStore) GetBlob(hash string) (rc io.ReadCloser, err error) {
 	defer common.RecoverErr("LocalBlobStore.GetBlob", &err)
 
-	if err := validateBlobHash(hash); err != nil {
+	blobPath, err := b.blobPath(hash)
+	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(b.blobPath(hash))
+	f, err := os.Open(blobPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, err
@@ -254,10 +256,11 @@ func (b *LocalBlobStore) GetBlob(hash string) (rc io.ReadCloser, err error) {
 func (b *LocalBlobStore) DeleteBlob(hash string) (err error) {
 	defer common.RecoverErr("LocalBlobStore.DeleteBlob", &err)
 
-	if err := validateBlobHash(hash); err != nil {
+	blobPath, err := b.blobPath(hash)
+	if err != nil {
 		return err
 	}
-	err = os.Remove(b.blobPath(hash))
+	err = os.Remove(blobPath)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("storage error: failed to delete blob: %w", syscall.EIO)
 	}
@@ -302,20 +305,30 @@ func isDotComponent(part string) bool {
 
 // blobPath transforms a hash into a tiered directory path.
 // Hash "abcdef123..." -> "base/blobs/ab/cd/ef/abcdef123..."
-func (b *LocalBlobStore) blobPath(hash string) string {
-	if len(hash) < 6 {
-		return filepath.Join(b.base, "blobs", hash)
+func (b *LocalBlobStore) blobPath(hash string) (string, error) {
+	if err := validateBlobHash(hash); err != nil {
+		return "", err
 	}
-	return filepath.Join(b.base, "blobs", hash[0:2], hash[2:4], hash[4:6], hash)
+	var rel string
+	if len(hash) < 6 {
+		rel = filepath.Join("blobs", hash)
+	} else {
+		rel = filepath.Join("blobs", hash[0:2], hash[2:4], hash[4:6], hash)
+	}
+	if !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("storage error: invalid blob path: %w", syscall.EINVAL)
+	}
+	return filepath.Join(b.base, rel), nil
 }
 
 // BlobExists reports whether the blob's bytes are physically present.
 func (b *LocalBlobStore) BlobExists(hash string) (exists bool, err error) {
 	defer common.RecoverErr("LocalBlobStore.BlobExists", &err)
-	if err := validateBlobHash(hash); err != nil {
+	blobPath, err := b.blobPath(hash)
+	if err != nil {
 		return false, err
 	}
-	_, err = os.Stat(b.blobPath(hash))
+	_, err = os.Stat(blobPath)
 	if err == nil {
 		return true, nil
 	}
@@ -328,10 +341,11 @@ func (b *LocalBlobStore) BlobExists(hash string) (exists bool, err error) {
 // BlobSize reports a blob's size from its directory entry.
 func (b *LocalBlobStore) BlobSize(hash string) (size int64, err error) {
 	defer common.RecoverErr("LocalBlobStore.BlobSize", &err)
-	if err := validateBlobHash(hash); err != nil {
+	blobPath, err := b.blobPath(hash)
+	if err != nil {
 		return 0, err
 	}
-	info, err := os.Stat(b.blobPath(hash))
+	info, err := os.Stat(blobPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, err
