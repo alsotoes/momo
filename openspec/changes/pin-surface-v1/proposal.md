@@ -5,11 +5,11 @@ github_issue_title: "feat(storage): expose GC pinning via public API and add per
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, severity:medium, security, design]
-github_pr_id:
+github_pr_id: 1682
 ---
 # Change: Public Pin Surface, Auto-Pin Policy and Pin Telemetry
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1682
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1577, https://github.com/alsotoes/momo/issues/1464
 

@@ -29,7 +29,7 @@ None documented.
 
 ## References
 - Issue: #1577
-- PR: 
+- PR: #1682
 - Spec: `openspec/changes/pin-surface-v1/`
 - Blog: docs/blog/posts/115-pins-you-can-reach.md
 
