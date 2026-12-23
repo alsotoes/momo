@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,6 +28,11 @@ const (
 	// EvaporationInterval controls how frequently lazy evaporation triggers.
 	EvaporationInterval = 1 * time.Second
 )
+
+// pheromoneSlots is the lock-free score table capacity (#1635 B8). Client node
+// IDs are daemon indices (0..len(daemons)-1); rare out-of-range ids use the
+// mutex-guarded overflow map.
+const pheromoneSlots = 4096
 
 // Adaptive pheromone tuning bounds (Phase 3 of adaptive-thresholds-v1, #1145).
 // A volatile network should forget stale trails quickly; a stable one should
@@ -71,13 +77,22 @@ type PheromoneRouter interface {
 }
 
 // antColonyRouter is the concrete, thread-safe implementation of PheromoneRouter.
+// Trail reads and updates are lock-free via an atomic float64-bit table (#1635
+// B8); only the adaptive tuning statistics take a small mutex.
 type antColonyRouter struct {
-	mu            sync.RWMutex
-	pheromones    map[int]float64
-	lastEvaporate time.Time
+	// scores holds math.Float64bits of each trail. Zero means "not observed"
+	// and reads as InitialPheromone (trails are always >= MinPheromone).
+	scores [pheromoneSlots]atomic.Uint64
+	// overflow holds trails for node ids outside the lock-free table.
+	overflowMu sync.Mutex
+	overflow   map[int]float64
 
-	// Adaptive tuning state (Phase 3, #1145). Defaults are the package
-	// constants; learning moves them within the clamp bounds.
+	// lastEvaporate is the last lazy-evaporation time in Unix nanoseconds.
+	lastEvaporate atomic.Int64
+
+	// mu guards the adaptive tuning state (Phase 3, #1145). Defaults are the
+	// package constants; learning moves them within the clamp bounds.
+	mu          sync.Mutex
 	evaporation float64
 	penalty     float64
 	// RTT statistics: EWMA mean and variance over successful transfers.
@@ -90,24 +105,69 @@ type antColonyRouter struct {
 
 // NewPheromoneRouter creates a new Ant Colony PheromoneRouter.
 func NewPheromoneRouter() PheromoneRouter {
-	return &antColonyRouter{
-		pheromones:    make(map[int]float64),
-		lastEvaporate: time.Now(),
-		evaporation:   EvaporationFactor,
-		penalty:       FailurePenaltyFactor,
+	r := &antColonyRouter{
+		overflow:    make(map[int]float64),
+		evaporation: EvaporationFactor,
+		penalty:     FailurePenaltyFactor,
 	}
+	r.lastEvaporate.Store(time.Now().UnixNano())
+	return r
+}
+
+// loadScore returns the current trail for id without locking on the table path.
+func (r *antColonyRouter) loadScore(id int) float64 {
+	if id >= 0 && id < pheromoneSlots {
+		if bits := r.scores[id].Load(); bits != 0 {
+			return math.Float64frombits(bits)
+		}
+		return InitialPheromone
+	}
+	r.overflowMu.Lock()
+	v, ok := r.overflow[id]
+	r.overflowMu.Unlock()
+	if !ok {
+		return InitialPheromone
+	}
+	return v
+}
+
+// updateScore applies fn to id's trail with a lock-free CAS loop on the table
+// path and the overflow mutex for out-of-range ids.
+func (r *antColonyRouter) updateScore(id int, fn func(float64) float64) {
+	if id >= 0 && id < pheromoneSlots {
+		for {
+			oldBits := r.scores[id].Load()
+			cur := InitialPheromone
+			if oldBits != 0 {
+				cur = math.Float64frombits(oldBits)
+			}
+			if r.scores[id].CompareAndSwap(oldBits, math.Float64bits(fn(cur))) {
+				return
+			}
+		}
+	}
+	r.overflowMu.Lock()
+	cur, ok := r.overflow[id]
+	if !ok {
+		cur = InitialPheromone
+	}
+	r.overflow[id] = fn(cur)
+	r.overflowMu.Unlock()
+}
+
+// setPheromone stores an exact trail value for id (tests and tests helpers).
+func (r *antColonyRouter) setPheromone(id int, v float64) {
+	if id >= 0 && id < pheromoneSlots {
+		r.scores[id].Store(math.Float64bits(v))
+		return
+	}
+	r.overflowMu.Lock()
+	r.overflow[id] = v
+	r.overflowMu.Unlock()
 }
 
 // RecordSuccess strengthens the trail: fast completions yield higher rewards.
 func (r *antColonyRouter) RecordSuccess(nodeID int, rtt time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	cur, ok := r.pheromones[nodeID]
-	if !ok {
-		cur = InitialPheromone
-	}
-
 	// Reward formula: faster RTT yields greater reward, clamped to [0.1, 2.0].
 	reward := 0.5
 	if rtt > 0 {
@@ -120,54 +180,77 @@ func (r *antColonyRouter) RecordSuccess(nodeID int, rtt time.Duration) {
 		}
 	}
 
+	r.updateScore(nodeID, func(cur float64) float64 {
+		cur += reward
+		if cur > MaxPheromone {
+			cur = MaxPheromone
+		}
+		return cur
+	})
+
+	r.mu.Lock()
 	r.observeRTTLocked(rtt)
-	cur += reward
-	if cur > MaxPheromone {
-		cur = MaxPheromone
-	}
-	r.pheromones[nodeID] = cur
+	r.mu.Unlock()
 }
 
 // RecordFailure applies a severe penalty (tau *= 0.2) to rapidly shed traffic from a sick node.
 func (r *antColonyRouter) RecordFailure(nodeID int) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	cur, ok := r.pheromones[nodeID]
-	if !ok {
-		cur = InitialPheromone
-	}
-
 	r.failures++
 	r.attempts++
 	r.observePenaltyLocked()
-	cur *= r.penalty
-	if cur < MinPheromone {
-		cur = MinPheromone
-	}
-	r.pheromones[nodeID] = cur
+	penalty := r.penalty
+	r.mu.Unlock()
+
+	r.updateScore(nodeID, func(cur float64) float64 {
+		cur *= penalty
+		if cur < MinPheromone {
+			cur = MinPheromone
+		}
+		return cur
+	})
 }
 
-// Evaporate decays all trails toward MinPheromone. Must be called with lock held or via public Evaporate().
+// Evaporate decays all trails toward MinPheromone.
 func (r *antColonyRouter) Evaporate() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evaporateLocked()
+	r.lastEvaporate.Store(time.Now().UnixNano())
+	r.decayScores()
 }
 
-func (r *antColonyRouter) evaporateLocked() {
-	for id, p := range r.pheromones {
-		decayed := p * r.evaporation
+// decayScores applies the current evaporation factor to every trail.
+func (r *antColonyRouter) decayScores() {
+	r.mu.Lock()
+	evap := r.evaporation
+	r.mu.Unlock()
+
+	for id := range r.scores {
+		for {
+			oldBits := r.scores[id].Load()
+			if oldBits == 0 {
+				break
+			}
+			decayed := math.Float64frombits(oldBits) * evap
+			if decayed < MinPheromone {
+				decayed = MinPheromone
+			}
+			if r.scores[id].CompareAndSwap(oldBits, math.Float64bits(decayed)) {
+				break
+			}
+		}
+	}
+	r.overflowMu.Lock()
+	for id, p := range r.overflow {
+		decayed := p * evap
 		if decayed < MinPheromone {
 			decayed = MinPheromone
 		}
-		r.pheromones[id] = decayed
+		r.overflow[id] = decayed
 	}
-	r.lastEvaporate = time.Now()
+	r.overflowMu.Unlock()
 }
 
 // observeRTTLocked folds one successful RTT into the running statistics and
-// re-derives the evaporation factor. Caller holds the write lock.
+// re-derives the evaporation factor. Caller holds mu.
 func (r *antColonyRouter) observeRTTLocked(rtt time.Duration) {
 	if rtt <= 0 {
 		return
@@ -196,7 +279,7 @@ func (r *antColonyRouter) observeRTTLocked(rtt time.Duration) {
 }
 
 // observePenaltyLocked re-derives the failure penalty from the observed failure
-// ratio. A high failure rate earns a harsher penalty. Caller holds the lock.
+// ratio. A high failure rate earns a harsher penalty. Caller holds mu.
 func (r *antColonyRouter) observePenaltyLocked() {
 	if r.attempts == 0 {
 		return
@@ -220,19 +303,27 @@ func clampFloat(v, lo, hi float64) float64 {
 
 // Tuning exposes the pheromone constants in force, for observability and tests.
 func (r *antColonyRouter) Tuning() (evaporation, penalty float64, rttSamples int) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.evaporation, r.penalty, r.rttSamples
 }
 
 // GetPheromone returns the current reputation score for a node.
 func (r *antColonyRouter) GetPheromone(nodeID int) float64 {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if p, ok := r.pheromones[nodeID]; ok {
-		return p
+	return r.loadScore(nodeID)
+}
+
+// claimLazyEvaporation triggers decay when the interval elapsed, letting only
+// one concurrent caller win the claim.
+func (r *antColonyRouter) claimLazyEvaporation() {
+	now := time.Now().UnixNano()
+	last := r.lastEvaporate.Load()
+	if now-last < int64(EvaporationInterval) {
+		return
 	}
-	return InitialPheromone
+	if r.lastEvaporate.CompareAndSwap(last, now) {
+		r.decayScores()
+	}
 }
 
 // SelectReplica chooses a candidate using weighted roulette-wheel selection.
@@ -252,56 +343,31 @@ func (r *antColonyRouter) SelectReplica(replicas []*common.Node) (selected *comm
 		return replicas[0], nil
 	}
 
-	r.mu.Lock()
-	if time.Since(r.lastEvaporate) >= EvaporationInterval {
-		r.evaporateLocked()
-	}
-	total := r.sumPheromonesLocked(replicas)
-	r.mu.Unlock()
+	r.claimLazyEvaporation()
 
-	if total <= 0 {
-		return replicas[0], nil
-	}
-
-	pick := rand.Float64() * total
-
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.sampleReplicaLocked(replicas, pick), nil
-}
-
-func (r *antColonyRouter) sumPheromonesLocked(replicas []*common.Node) float64 {
 	total := 0.0
 	for _, n := range replicas {
 		if n == nil {
 			continue
 		}
-		p, ok := r.pheromones[n.ID]
-		if !ok {
-			p = InitialPheromone
-			r.pheromones[n.ID] = p
-		}
-		total += p
+		total += r.loadScore(n.ID)
 	}
-	return total
-}
+	if total <= 0 {
+		return replicas[0], nil
+	}
 
-func (r *antColonyRouter) sampleReplicaLocked(replicas []*common.Node, pick float64) *common.Node {
+	pick := rand.Float64() * total
 	running := 0.0
 	for _, n := range replicas {
 		if n == nil {
 			continue
 		}
-		p, ok := r.pheromones[n.ID]
-		if !ok {
-			p = InitialPheromone
-		}
-		running += p
+		running += r.loadScore(n.ID)
 		if pick <= running {
-			return n
+			return n, nil
 		}
 	}
-	return replicas[0]
+	return replicas[0], nil
 }
 
 // PrioritizeReplicas orders the candidates from highest weighted priority to lowest,
