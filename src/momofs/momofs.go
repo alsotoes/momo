@@ -62,6 +62,7 @@ type EntryType uint8
 const (
 	EntryFile EntryType = iota + 1
 	EntryDir
+	EntrySymlink
 )
 
 // Entry is one POSIX directory entry carried in a directory manifest.
@@ -77,6 +78,11 @@ type Entry struct {
 	// ObjName is the backing-store object name for native (non-momofs) files;
 	// for manifest-managed files it is empty and fileKey(Hash) is used.
 	ObjName string `json:"-"`
+	// Target is the symlink target when Type is EntrySymlink (#1634).
+	Target string `json:"tg,omitempty"`
+	// Xattrs holds the entry's extended attributes (#1634), bounded by the
+	// MaxXattr* limits and validated on set.
+	Xattrs map[string][]byte `json:"xa,omitempty"`
 }
 
 // dirManifest is the content-addressed payload of a directory object.
@@ -913,7 +919,7 @@ func (f *FS) Link(src, dst string) error {
 	if e == nil {
 		return fmt.Errorf("momofs: no such entry %q: %w", src, syscall.ENOENT)
 	}
-	if e.Type != EntryFile {
+	if e.Type != EntryFile && e.Type != EntrySymlink {
 		return fmt.Errorf("momofs: cannot link directory: %w", syscall.EPERM)
 	}
 
@@ -927,13 +933,17 @@ func (f *FS) Link(src, dst string) error {
 	}
 
 	// Second reference under the destination path (dedup keeps one blob, the
-	// hash refcount becomes 2 — GC-aligned with the two live links).
-	if err := f.store.Put(objKey(dst), e.Hash, e.Size, dst, nil); err != nil {
-		return err
+	// hash refcount becomes 2 — GC-aligned with the two live links). Symlinks
+	// carry no blob and only reuse the manifest entry (#1634).
+	if e.Type == EntryFile {
+		if err := f.store.Put(objKey(dst), e.Hash, e.Size, dst, nil); err != nil {
+			return err
+		}
 	}
 	dm.Entries = append(dm.Entries, &Entry{
-		Name: dBase, Type: EntryFile, Mode: e.Mode, UID: e.UID, GID: e.GID,
-		Size: e.Size, MTime: e.MTime, Hash: e.Hash,
+		Name: dBase, Type: e.Type, Mode: e.Mode, UID: e.UID, GID: e.GID,
+		Size: e.Size, MTime: e.MTime, Hash: e.Hash, Target: e.Target,
+		Xattrs: cloneXattrs(e.Xattrs),
 	})
 	if err := f.writeManifest(dParent, dm); err != nil {
 		return err

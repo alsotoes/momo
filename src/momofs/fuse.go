@@ -100,15 +100,27 @@ func newFuseRoot(f *FS) *fuseDir {
 	return &fuseDir{root: r, path: "/"}
 }
 
+// entryFuseMode maps a manifest entry type onto its FUSE file-type bits.
+func entryFuseMode(e *Entry) uint32 {
+	switch e.Type {
+	case EntryDir:
+		return fuse.S_IFDIR
+	case EntrySymlink:
+		return fuse.S_IFLNK
+	default:
+		return fuse.S_IFREG
+	}
+}
+
 func (r *fuseRoot) attrFromEntry(e *Entry, attr *fuse.Attr) {
 	mode := e.Mode & 0o7777
-	if e.Type == EntryDir {
-		mode |= fuse.S_IFDIR
-	} else {
-		mode |= fuse.S_IFREG
-	}
+	mode |= entryFuseMode(e)
 	attr.Mode = mode
-	attr.Size = uint64(e.Size)
+	if e.Type == EntrySymlink {
+		attr.Size = uint64(len(e.Target))
+	} else {
+		attr.Size = uint64(e.Size)
+	}
 	attr.Uid = e.UID
 	attr.Gid = e.GID
 	if e.MTime > 0 {
@@ -140,9 +152,12 @@ func (r *fuseRoot) nodeFor(ctx context.Context, parent *fs.Inode, p string, mode
 		return n, 0
 	}
 	var n *fs.Inode
-	if mode&syscall.S_IFDIR != 0 {
+	switch mode & syscall.S_IFMT {
+	case syscall.S_IFDIR:
 		n = parent.NewInode(ctx, &fuseDir{root: r, path: p}, fs.StableAttr{Mode: mode})
-	} else {
+	case syscall.S_IFLNK:
+		n = parent.NewInode(ctx, &fuseSymlink{root: r, path: p}, fs.StableAttr{Mode: mode})
+	default:
 		n = parent.NewInode(ctx, &fuseFile{root: r, path: p}, fs.StableAttr{Mode: mode})
 	}
 	r.nodes[p] = n
@@ -257,13 +272,7 @@ func (d *fuseDir) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (
 	if err != nil {
 		return nil, toFuseErr(p, err)
 	}
-	var mode uint32
-	if entryIsDir(e) {
-		mode = fuse.S_IFDIR
-	} else {
-		mode = fuse.S_IFREG
-	}
-	ch, errno = d.root.nodeFor(ctx, &d.Inode, p, mode)
+	ch, errno = d.root.nodeFor(ctx, &d.Inode, p, entryFuseMode(e))
 	if errno != 0 {
 		return nil, errno
 	}
@@ -345,25 +354,27 @@ func (d *fuseDir) Rename(ctx context.Context, name string, newParent fs.InodeEmb
 func (d *fuseDir) Link(ctx context.Context, target fs.InodeEmbedder, name string, out *fuse.EntryOut) (ch *fs.Inode, errno syscall.Errno) {
 	defer fuseRecover(&errno)
 	// target is an existing inode (the *fs.Inode), whose operations are the
-	// momofs node it wraps.
-	var tf *fuseFile
+	// momofs node it wraps (regular file or symlink).
+	var srcPath string
 	switch ops := target.EmbeddedInode().Operations().(type) {
 	case *fuseFile:
-		tf = ops
+		srcPath = ops.path
+	case *fuseSymlink:
+		srcPath = ops.path
 	default:
 		return nil, syscall.EINVAL
 	}
 	dst := joinPath(d.path, name)
-	if err := d.root.core.Link(tf.path, dst); err != nil {
+	if err := d.root.core.Link(srcPath, dst); err != nil {
 		return nil, toFuseErr(dst, err)
-	}
-	ch, errno = d.root.nodeFor(ctx, &d.Inode, dst, fuse.S_IFREG)
-	if errno != 0 {
-		return nil, errno
 	}
 	e, err := d.root.core.Lookup(dst)
 	if err != nil {
 		return nil, toFuseErr(dst, err)
+	}
+	ch, errno = d.root.nodeFor(ctx, &d.Inode, dst, entryFuseMode(e))
+	if errno != 0 {
+		return nil, errno
 	}
 	d.root.attrFromEntry(e, &out.Attr)
 	return ch, 0
@@ -386,11 +397,7 @@ func (d *fuseDir) Readdir(ctx context.Context) (stream fs.DirStream, errno sysca
 	names = append(names, fuse.DirEntry{Mode: fuse.S_IFDIR, Name: "."})
 	names = append(names, fuse.DirEntry{Mode: fuse.S_IFDIR, Name: ".."})
 	for _, e := range entries {
-		mode := uint32(fuse.S_IFREG)
-		if e.Type == EntryDir {
-			mode = fuse.S_IFDIR
-		}
-		names = append(names, fuse.DirEntry{Mode: mode, Name: e.Name})
+		names = append(names, fuse.DirEntry{Mode: entryFuseMode(e), Name: e.Name})
 	}
 	return fs.NewListDirStream(names), 0
 }

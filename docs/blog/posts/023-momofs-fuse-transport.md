@@ -24,6 +24,7 @@ related:
 - 022-momofs-posix-core
 - 004-cas-content-addressable-store
 - 028-roadmap-and-research
+- 117-symlinks-and-xattrs-in-cas-momofs
 ---
 We had a filesystem core — directories as content-addressed manifests, files as
 blobs, atomic rename, hardlinks. We had no way for a normal program to *use* it.
