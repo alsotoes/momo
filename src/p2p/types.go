@@ -159,8 +159,15 @@ type RPC struct {
 
 // Encode serializes an RPC into a binary frame.
 // The returned slice is self-contained (no references to r.Payload).
+// maxRPCPayloadSize is the largest payload that fits the 1 MiB RPC frame
+// accepted by DecodeRPC (4-byte length + 1-byte type + 4-byte from + payload).
+const maxRPCPayloadSize = maxPayloadSize - 5
+
 func (r *RPC) Encode() []byte {
-	totalLen := 1 + 4 + len(r.Payload)
+	if r == nil || len(r.Payload) > maxRPCPayloadSize {
+		return nil
+	}
+	totalLen := 5 + len(r.Payload)
 	buf := make([]byte, 4+totalLen)
 	binary.BigEndian.PutUint32(buf[0:4], uint32(totalLen))
 	buf[4] = byte(r.Type)

@@ -292,3 +292,15 @@ func TestReplayAllHintsSkipsPeersThatAreNotAlive(t *testing.T) {
 		t.Fatalf("hint not cleared after sweeping replay: %+v", hints)
 	}
 }
+
+func TestStoreMetadataHintSkipsOversizedPayload(t *testing.T) {
+	p, _, store := newHintProvider(t, map[int32]bool{})
+	p.storeMetadataHint(2, "too-big", metadataHintKindReplicate, make([]byte, maxPayloadSize))
+	hints, err := store.ListMetadataHints(2)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(hints) != 0 {
+		t.Fatalf("oversized hint must be skipped, got %d", len(hints))
+	}
+}

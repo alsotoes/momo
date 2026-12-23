@@ -348,6 +348,10 @@ func (t *TCPTransport) Broadcast(rpc *RPC) (result int) {
 
 	peers := t.peerMap.All()
 	encoded := rpc.Encode()
+	if encoded == nil {
+		log.Printf("P2P broadcast rejected: RPC payload too large (errno=%d)", syscall.EBADMSG)
+		return 0
+	}
 	sent := 0
 	for _, p := range peers {
 		if p.ID == rpc.From {
@@ -389,6 +393,9 @@ func (t *TCPTransport) Send(peerID int32, rpc *RPC) (err error) {
 		return fmt.Errorf("peer %d has no connection: %w", peerID, syscall.ENOTCONN)
 	}
 	encoded := rpc.Encode()
+	if encoded == nil {
+		return fmt.Errorf("RPC payload too large: %w", syscall.EBADMSG)
+	}
 	peer.writeMu.Lock()
 	defer peer.writeMu.Unlock()
 	_ = conn.SetWriteDeadline(time.Now().Add(t.writeTimeout()))

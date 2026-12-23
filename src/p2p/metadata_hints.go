@@ -36,6 +36,10 @@ func (m *MetadataRPCProvider) storeMetadataHint(peer int32, name string, kind by
 	if m.store == nil || len(args) == 0 {
 		return
 	}
+	if len(args) > maxPayloadSize-1 {
+		log.Printf("AUDIT: metadata hint payload too large for peer %d: %d bytes", peer, len(args))
+		return
+	}
 	now := time.Now()
 	if _, err := m.store.PruneMetadataHints(now.Add(-MetadataHintTTL)); err != nil {
 		log.Printf("AUDIT: metadata hint prune failed: %v (errno=%d)", err, syscall.EIO)
