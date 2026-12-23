@@ -153,6 +153,9 @@ type S3Communicator struct {
 	globalLister GlobalLister
 	// LeaseAcquirer for lease-based consensus on deletes (optional)
 	leaseAcquirer LeaseAcquirer
+	// deleteLeaseTimeout bounds the S3 delete lease (#1636). Zero means the
+	// 10s package default; wired from [p2p] lease_timeout by the daemon.
+	deleteLeaseTimeout time.Duration
 	// DeletePropagator for P2P delete fan-out (optional)
 	deletePropagator DeletePropagator
 	// OPRFService for threshold-OPRF evaluation (optional). Configured by the
@@ -272,6 +275,15 @@ func (m *S3Communicator) SetConfiguredBucket(bucket string) {
 func (m *S3Communicator) SetNotificationRetryMax(n int) {
 	if n >= 1 {
 		m.notificationRetryMax = n
+	}
+}
+
+// SetDeleteLeaseTimeout sets the lease duration used by S3 delete operations
+// (#1636, from [p2p] lease_timeout). Non-positive values are ignored so the
+// 10s package default applies.
+func (m *S3Communicator) SetDeleteLeaseTimeout(d time.Duration) {
+	if d > 0 {
+		m.deleteLeaseTimeout = d
 	}
 }
 
@@ -4024,11 +4036,20 @@ func (m *S3Communicator) deleteBatchKey(bucket, k string) (bool, *s3DeleteError,
 	return true, nil, releaseLease
 }
 
+// deleteLeaseDuration returns the configured S3 delete lease duration,
+// defaulting to 10s (#1636).
+func (m *S3Communicator) deleteLeaseDuration() time.Duration {
+	if m.deleteLeaseTimeout > 0 {
+		return m.deleteLeaseTimeout
+	}
+	return 10 * time.Second
+}
+
 func (m *S3Communicator) acquireDeleteLease(k string) (func(), error) {
 	if m.leaseAcquirer == nil {
 		return nil, nil
 	}
-	if err := m.leaseAcquirer.AcquireLease(k, 10*time.Second); err != nil {
+	if err := m.leaseAcquirer.AcquireLease(k, m.deleteLeaseDuration()); err != nil {
 		return nil, err
 	}
 	return func() { _ = m.leaseAcquirer.ReleaseLease(k) }, nil

@@ -471,7 +471,8 @@ The `LeaseManager` provides time-bound, self-expiring leases for destructive ope
 
 Metadata RPC deadlines are `10×` the cluster's measured mean RTT, clamped to
 `[500 ms, 10 s]`; an explicit `RPCTimeout` overrides, and an unknown RTT falls
-back to the published 5 s default. Lease requests keep their own `lease_timeout`.
+back to the published 5 s default. The S3 delete lease honors `[p2p]
+lease_timeout` (#1636); native deletes keep their operation timeout.
 
 ### Server Integration
 
@@ -483,7 +484,7 @@ back to the published 5 s default. Lease requests keep their own `lease_timeout`
 
 ```ini
 [p2p]
-lease_timeout = 10  # seconds
+lease_timeout = 10  # seconds; S3 delete lease duration (1..3600, #1636)
 ```
 
 ## OPRF Evaluation RPC

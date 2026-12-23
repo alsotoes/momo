@@ -676,6 +676,11 @@ func (rt *daemonRuntime) configureCluster(comm transport.Communicator) {
 		if laComm, ok := comm.(interface{ SetLeaseAcquirer(transport.LeaseAcquirer) }); ok {
 			laComm.SetLeaseAcquirer(NewLeaseAcquirerAdapter(rt.leaseManager))
 		}
+		// #1636: the S3 delete lease honors [p2p] lease_timeout; the native
+		// path keeps its caller-supplied operation timeout (#666).
+		if ltComm, ok := comm.(interface{ SetDeleteLeaseTimeout(time.Duration) }); ok {
+			ltComm.SetDeleteLeaseTimeout(time.Duration(rt.cfg.P2P.LeaseTimeout) * time.Second)
+		}
 	}
 	if rt.oprfService != nil {
 		if opComm, ok := comm.(interface{ SetOPRFService(transport.OPRFService) }); ok {

@@ -1971,9 +1971,13 @@ func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 
 	p2pCfg.LeaseTimeout = 10
 	if section.HasKey("lease_timeout") {
-		// 🛡️ issue #1323: lease durations are supplied per call (the S3 delete
-		// path passes its own), so this key would silently do nothing.
-		return ConfigurationP2P{}, fmt.Errorf("'lease_timeout' is not implemented yet (callers pass their own lease duration): see https://github.com/alsotoes/momo/issues/1323: %w", syscall.ENOTSUP)
+		// Wired since #1636: the S3 delete lease path consumes this duration;
+		// the native path keeps its caller-supplied operation timeout (#666).
+		lease, lerr := section.Key("lease_timeout").Int()
+		if lerr != nil || lease < 1 || lease > 3600 {
+			return ConfigurationP2P{}, fmt.Errorf("'lease_timeout' must be an integer between 1 and 3600 seconds: %w", syscall.EINVAL)
+		}
+		p2pCfg.LeaseTimeout = lease
 	}
 
 	p2pCfg.TLSCertFile = section.Key("tls_cert_file").String()
