@@ -22,5 +22,25 @@ func startBackgroundMaintenance(ctx context.Context, cfg common.Configuration, d
 	// directory behind entirely). Parts live under the daemon's data dir, not a
 	// shared temp directory, so the sweep only ever deletes what it created.
 	transport.SetMultipartSpillRoot(dataDir)
+	// #1639: per-bucket S3 lifecycle AbortIncompleteMultipartUpload rules
+	// shorten the global multipart_upload_ttl for matching uploads.
+	transport.SetMultipartLifecycleResolver(multipartLifecycleResolverFor(store))
 	return transport.StartMultipartReaper(ctx, transport.MultipartTTLFromConfig(cfg.Storage.MultipartUploadTTL))
+}
+
+// multipartLifecycleResolverFor builds the AbortIncompleteMultipartUpload lookup
+// from a CASStore's bucket lifecycle configurations (#1639). nil when the store
+// is not a CASStore or lifecycle read fails (failing open to the global TTL).
+func multipartLifecycleResolverFor(store storage.Store) func(bucket, key string) (int, bool) {
+	cs, ok := store.(*storage.CASStore)
+	if !ok {
+		return nil
+	}
+	return func(bucket, key string) (int, bool) {
+		cfg, found, err := cs.BucketLifecycle(bucket)
+		if err != nil || !found {
+			return 0, false
+		}
+		return cfg.AbortIncompleteDaysFor(key)
+	}
 }

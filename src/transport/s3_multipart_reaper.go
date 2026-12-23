@@ -33,6 +33,33 @@ var multipartSpillRootOverride struct {
 	dir string
 }
 
+// multipartLifecycleResolver maps a (bucket, key) to the enabled
+// AbortIncompleteMultipartUpload threshold in days from the bucket's S3
+// lifecycle rules (#1639). Nil means no per-bucket rules apply.
+var multipartLifecycleResolver struct {
+	mu sync.RWMutex
+	fn func(bucket, key string) (days int, ok bool)
+}
+
+// SetMultipartLifecycleResolver installs the per-bucket AbortIncompleteMultipartUpload
+// lookup used by the reaper. Nil clears it.
+func SetMultipartLifecycleResolver(fn func(bucket, key string) (days int, ok bool)) {
+	multipartLifecycleResolver.mu.Lock()
+	multipartLifecycleResolver.fn = fn
+	multipartLifecycleResolver.mu.Unlock()
+}
+
+// multipartAbortDaysFor consults the installed resolver, if any.
+func multipartAbortDaysFor(bucket, key string) (int, bool) {
+	multipartLifecycleResolver.mu.RLock()
+	fn := multipartLifecycleResolver.fn
+	multipartLifecycleResolver.mu.RUnlock()
+	if fn == nil {
+		return 0, false
+	}
+	return fn(bucket, key)
+}
+
 // SetMultipartSpillRoot places multipart parts below dir. The daemon calls this
 // with its data directory; without it the spill falls back to a private
 // per-user cache directory.
@@ -123,7 +150,9 @@ func multipartReapIntervalFor(ttl time.Duration) time.Duration {
 // ReapExpiredMultipartUploads drops incomplete multipart sessions older than ttl
 // along with their spooled parts, and removes spill directories left behind by a
 // daemon that died mid-upload. Returns how many sessions and directories were
-// removed. A ttl <= 0 disables reaping entirely.
+// removed. A ttl <= 0 disables reaping entirely. A matching enabled bucket
+// lifecycle AbortIncompleteMultipartUpload rule expires an upload earlier than
+// the global ttl; the earliest applicable deadline wins (#1639).
 func ReapExpiredMultipartUploads(ttl time.Duration, now time.Time, tempRoot string) (sessions, orphans int) {
 	if ttl <= 0 {
 		return 0, 0
@@ -132,7 +161,13 @@ func ReapExpiredMultipartUploads(ttl time.Duration, now time.Time, tempRoot stri
 
 	muUploads.Lock()
 	for id, up := range uploads {
-		if up.createdAt.After(cutoff) {
+		uploadCutoff := cutoff
+		if days, ok := multipartAbortDaysFor(up.bucket, up.key); ok && days > 0 {
+			if ruleCutoff := now.Add(-time.Duration(days) * 24 * time.Hour); ruleCutoff.After(uploadCutoff) {
+				uploadCutoff = ruleCutoff
+			}
+		}
+		if up.createdAt.After(uploadCutoff) {
 			continue
 		}
 		up.mu.Lock()
@@ -141,7 +176,7 @@ func ReapExpiredMultipartUploads(ttl time.Duration, now time.Time, tempRoot stri
 		delete(uploads, id)
 		removeSpill(dir)
 		sessions++
-		log.Printf("AUDIT: multipart upload %s expired after %s (bucket=%s key=%s)", common.SanitizeLog(id), ttl, common.SanitizeLog(up.bucket), common.SanitizeLog(up.key))
+		log.Printf("AUDIT: multipart upload %s expired after %s (bucket=%s key=%s)", common.SanitizeLog(id), now.Sub(uploadCutoff).Round(time.Second), common.SanitizeLog(up.bucket), common.SanitizeLog(up.key))
 	}
 	muUploads.Unlock()
 
