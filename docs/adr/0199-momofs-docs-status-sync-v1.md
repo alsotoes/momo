@@ -30,7 +30,7 @@ None documented.
 
 ## References
 - Issue: #1619
-- PR: 
+- PR: #1683
 - Spec: `openspec/changes/momofs-docs-status-sync-v1/`
 - Blog: 
 

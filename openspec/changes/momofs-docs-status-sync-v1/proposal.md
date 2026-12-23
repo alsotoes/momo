@@ -5,11 +5,11 @@ github_issue_title: "docs: sync momofs/COMPARISON roadmap, limitations and recov
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, severity:low]
-github_pr_id:
+github_pr_id: 1683
 ---
 # Change: Sync momofs/COMPARISON Docs With Shipped State
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1683
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1619
 
