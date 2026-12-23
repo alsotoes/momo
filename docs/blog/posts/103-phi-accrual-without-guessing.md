@@ -13,7 +13,7 @@ categories:
   - p2p
 summary: "SWIM suspicion used a timeout adjusted by RTT EWMA, with no statistical confidence score. An optional phi-accrual detector adds a bounded inter-arrival score, warn/enforce modes, threshold/2 hysteresis, and telemetry while leaving default behavior and wire protocol unchanged."
 artifacts: [{type: spec, path: openspec/changes/phi-failure-detector-v1}, {type: adr, path: docs/adr/0135-phi-failure-detector-v1.md}, {type: issue, id: "1459"}]
-related: ["026-metrics-observability", "102-gossip-tunables-without-restart"]
+related: ["026-metrics-observability", "102-gossip-tunables-without-restart", "116-smaller-heartbeats-without-breaking-old-peers"]
 difficulty: "intermediate"
 pattern: "bounded-phi-accrual"
 teaches:

@@ -74,6 +74,7 @@ All RPCs use a binary, length-prefixed frame format for zero-allocation encoding
 | `MsgLoad` | 24 | Bounded load summary published with heartbeats (R11) |
 | `MsgDeleteMetadata` | 25 | Metadata tombstone propagation (R6 v2) |
 | `MsgDeleteMetadataResponse` | 26 | Tombstone acknowledgement |
+| `MsgHeartbeatGzip` | 32 | Gzip-compressed `HeartbeatPayload`, sent only to peers that advertised `GossipCapHeartbeatGzip` (#1618) |
 
 ### Heartbeat Payload
 
@@ -82,6 +83,16 @@ All RPCs use a binary, length-prefixed frame format for zero-allocation encoding
 ```
 
 Maximum peers per heartbeat: `MaxPeersInHeartbeat = 256` (prevents CPU exhaustion via malicious packets).
+
+Optional capability trailer (#1618), appended after the peer entries:
+
+```
+[4 bytes: magic "MCP1"] [4 bytes: capability bits]
+```
+
+Capability bits: bit 0 = `GossipCapHeartbeatGzip`. Older decoders ignore
+trailing bytes, so the trailer is mixed-version safe; receivers learn a sender's
+capabilities from it and store them on the peer record.
 
 ## Gossip Protocol
 
@@ -92,8 +103,16 @@ Every `HeartbeatInterval` (default: 1s), the gossiper:
    **adaptive** (issue #825): `ceil(ln N)` for `N` alive peers, bounded to
    `[1, 10]`, so small clusters stay lean and large clusters converge faster. A
    positive `fanout` is a fixed override.
-2. Encodes its current peer list as a `HeartbeatPayload`
-3. Sends a `MsgHeartbeat` RPC to each selected peer
+2. Encodes its current peer list as a `HeartbeatPayload` (with the capability
+   trailer advertising `GossipCapHeartbeatGzip`)
+3. Sends a `MsgHeartbeat` RPC to each selected peer that has not advertised
+   `GossipCapHeartbeatGzip`, or a `MsgHeartbeatGzip` RPC to peers that have
+   (#1618). Compression is attempted once per heartbeat when the encoded payload
+   is at least `HeartbeatCompressThreshold` (256 bytes) and only used when the
+   gzip result is smaller; `BestSpeed` bounds CPU cost. Decompression is capped
+   at 1 MiB — malformed or oversized compressed payloads are rejected with
+   `EBADMSG` and counted. Counters: `momo_gossip_heartbeat_compressed_total`,
+   `momo_gossip_heartbeat_plain_total`, `momo_gossip_heartbeat_rejected_total`.
 
 ### Suspicion Loop
 
@@ -383,7 +402,8 @@ the refusing node's peers rather than loosening the guard.
 
 ## Future Work
 
-- Compression for large heartbeat payloads
+- Content-defined chunking and chunk-level deduplication follow-ups are tracked
+  in the issue backlog (#1630).
 
 ---
 

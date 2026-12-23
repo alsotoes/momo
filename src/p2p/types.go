@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -39,6 +40,7 @@ type Peer struct {
 	rtt      atomic.Int64             // EWMA round-trip time in nanoseconds (0 = unknown)
 	load     atomic.Pointer[PeerLoad] // last load report, nil until received
 	cache    atomic.Pointer[[]string] // last cache advertisement, nil until received
+	caps     atomic.Uint32            // gossip capability bits advertised by the peer (#1618)
 	conn     net.Conn
 	mu       sync.Mutex
 	writeMu  sync.Mutex
@@ -64,6 +66,25 @@ func (p *Peer) State() PeerState {
 func (p *Peer) SetState(s PeerState) {
 	p.state.Store(int32(s))
 }
+
+// Caps returns the gossip capability bits the peer advertised (#1618).
+func (p *Peer) Caps() uint32 { return p.caps.Load() }
+
+// SetCaps stores the advertised capability bits (monotonic OR).
+func (p *Peer) SetCaps(caps uint32) {
+	if caps == 0 {
+		return
+	}
+	for {
+		old := p.caps.Load()
+		if old&caps == caps || p.caps.CompareAndSwap(old, old|caps) {
+			return
+		}
+	}
+}
+
+// HasCap reports whether the peer advertised the capability bit.
+func (p *Peer) HasCap(capBit uint32) bool { return p.caps.Load()&capBit != 0 }
 
 // LastSeen returns the last heartbeat timestamp in UnixNano.
 func (p *Peer) LastSeen() time.Time {
@@ -145,7 +166,25 @@ const (
 	MsgDrain MessageType = 30
 	// #1438: gossip placement fingerprint (bounded string).
 	MsgPlacement MessageType = 31
+	// #1618: gzip-compressed HeartbeatPayload for peers that advertise
+	// GossipCapHeartbeatGzip.
+	MsgHeartbeatGzip MessageType = 32
 )
+
+// Gossip capability bits carried as a trailer in HeartbeatPayload (#1618) and
+// remembered per peer. Old decoders ignore trailing payload bytes, so the
+// trailer is mixed-version safe.
+const (
+	GossipCapHeartbeatGzip uint32 = 1 << 0
+)
+
+// heartbeatCapsMagic marks the optional capability trailer appended to an
+// encoded HeartbeatPayload.
+var heartbeatCapsMagic = [4]byte{'M', 'C', 'P', '1'}
+
+// HeartbeatCompressThreshold is the encoded payload size from which the sender
+// tries to compress a heartbeat (#1618). Smaller heartbeats stay plain.
+const HeartbeatCompressThreshold = 256
 
 // RPC is a remote procedure call exchanged between peers.
 // Wire format (binary, length-prefixed):
@@ -205,7 +244,13 @@ func DecodeRPC(r io.Reader) (*RPC, error) {
 //	[4 bytes: peer count] [for each peer: 4 bytes ID + 2 bytes addr len + addr bytes]
 type HeartbeatPayload struct {
 	Peers []PeerInfo
+	// Caps advertises the sender's gossip capability bits; encoded as an
+	// optional trailer that older decoders ignore (#1618).
+	Caps uint32
 }
+
+// heartbeatTrailerLen is the optional capability trailer size: magic + caps.
+const heartbeatTrailerLen = 8
 
 // PeerInfo is a compact peer representation for gossip payloads.
 type PeerInfo struct {
@@ -220,6 +265,9 @@ func (h *HeartbeatPayload) Encode() []byte {
 	for _, p := range h.Peers {
 		size += 4 + 2 + len(p.Addr)
 	}
+	if h.Caps != 0 {
+		size += heartbeatTrailerLen
+	}
 	buf := make([]byte, size)
 	binary.BigEndian.PutUint32(buf[0:4], uint32(count))
 	off := 4
@@ -232,7 +280,23 @@ func (h *HeartbeatPayload) Encode() []byte {
 		copy(buf[off:], p.Addr)
 		off += addrLen
 	}
+	if h.Caps != 0 {
+		copy(buf[off:off+4], heartbeatCapsMagic[:])
+		binary.BigEndian.PutUint32(buf[off+4:off+8], h.Caps)
+	}
 	return buf
+}
+
+// decodeHeartbeatCapsTrailer reads the optional capability trailer left after
+// the peer entries; absent or malformed trailers yield 0 caps and are ignored.
+func decodeHeartbeatCapsTrailer(data []byte, off int) uint32 {
+	if len(data)-off != heartbeatTrailerLen {
+		return 0
+	}
+	if !bytes.Equal(data[off:off+4], heartbeatCapsMagic[:]) {
+		return 0
+	}
+	return binary.BigEndian.Uint32(data[off+4 : off+8])
 }
 
 // DecodeHeartbeatPayload deserializes a HeartbeatPayload from binary.
@@ -272,7 +336,43 @@ func DecodeHeartbeatPayload(data []byte) (result *HeartbeatPayload, err error) {
 		off += addrLen
 		peers = append(peers, PeerInfo{ID: id, Addr: addr})
 	}
-	return &HeartbeatPayload{Peers: peers}, nil
+	return &HeartbeatPayload{Peers: peers, Caps: decodeHeartbeatCapsTrailer(data, off)}, nil
+}
+
+// CompressHeartbeatPayload gzips an encoded heartbeat payload at BestSpeed
+// (#1618). The caller only uses the result when it is smaller than the input.
+func CompressHeartbeatPayload(plain []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, fmt.Errorf("gzip init: %v: %w", err, syscall.EIO)
+	}
+	if _, err := zw.Write(plain); err != nil {
+		return nil, fmt.Errorf("gzip write: %v: %w", err, syscall.EIO)
+	}
+	if err := zw.Close(); err != nil {
+		return nil, fmt.Errorf("gzip close: %v: %w", err, syscall.EIO)
+	}
+	return buf.Bytes(), nil
+}
+
+// DecompressHeartbeatPayload inflates a compressed heartbeat payload with a
+// hard output cap of maxPayloadSize (zip-bomb defense, #1618). Malformed or
+// oversized output is rejected with EBADMSG.
+func DecompressHeartbeatPayload(data []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("malformed compressed heartbeat: %v: %w", err, syscall.EBADMSG)
+	}
+	defer func() { _ = zr.Close() }()
+	out, err := io.ReadAll(io.LimitReader(zr, maxPayloadSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to decompress heartbeat: %v: %w", err, syscall.EBADMSG)
+	}
+	if len(out) > maxPayloadSize {
+		return nil, fmt.Errorf("decompressed heartbeat exceeds %d bytes: %w", maxPayloadSize, syscall.EBADMSG)
+	}
+	return out, nil
 }
 
 // QueryType identifies the kind of scatter-gather query.
