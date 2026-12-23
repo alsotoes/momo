@@ -5,11 +5,11 @@ github_issue_title: "feat(s3): support lifecycle AbortIncompleteMultipartUpload 
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, testing, severity:low, design]
-github_pr_id:
+github_pr_id: 1680
 ---
 # Change: Honour Lifecycle AbortIncompleteMultipartUpload Rules
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1680
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1639
 

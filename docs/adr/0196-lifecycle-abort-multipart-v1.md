@@ -30,7 +30,7 @@ None documented.
 
 ## References
 - Issue: #1639
-- PR: 
+- PR: #1680
 - Spec: `openspec/changes/lifecycle-abort-multipart-v1/`
 - Blog: docs/blog/posts/113-abort-stale-multipart-per-bucket.md
 
