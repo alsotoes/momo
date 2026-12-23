@@ -344,7 +344,12 @@ func TestLocalBlobStore_HashValidation(t *testing.T) {
 	if ok, err := store.BlobExists("abc"); err != nil || !ok {
 		t.Fatalf("short valid hash exists: ok=%v err=%v", ok, err)
 	}
-	for _, bad := range []string{"", ".", "..", "......", "aa..bb", "../evil", "a/b", "a\\b", "a\x00b", "hash.dot"} {
+	for _, valid := range []string{"hash.dot", "hl.stripe.0", "dotted-name_1.2"} {
+		if err := store.PutBlob(valid, bytes.NewReader([]byte("ok"))); err != nil {
+			t.Fatalf("valid hash %q: %v", valid, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "......", "aa..bb", "../evil", "a/b", "a\\b", "a\x00b", "has/../x", "a..b..c"} {
 		assertBadBlobHashRejected(t, store, bad)
 	}
 }
