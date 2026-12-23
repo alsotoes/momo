@@ -1021,12 +1021,21 @@ an output limit (default 100, cap 1000). It scans the namespace bucket without
 adding a secondary index; invalid ranges return `EINVAL`.
 
 
-### Per-Bucket Metadata Snapshots (#1441)
+### Per-Bucket Metadata Snapshots (#1441, #1578)
 `CASStore.CreateBucketSnapshot` records metadata-only immutable snapshots for
 names under `bucket/` in `bucket_snapshots`/`bucket_snapshot_items` (bounded
 10000 objects). `RestoreBucketSnapshot` reconciles namespace metadata to a
 snapshot without copying immutable CAS blobs; missing ids return `ENOENT`.
-S3 route exposure remains follow-up integration.
+The S3 gateway exposes snapshots on the configured bucket (#1578): `PUT
+/{bucket}?snapshot` creates, `GET /{bucket}?snapshots` lists, `POST
+/{bucket}?snapshot-restore&snapshot-id=…` restores and `DELETE
+/{bucket}?snapshot&snapshot-id=…` deletes. Because the gateway's single
+configured bucket is the daemon namespace (objects are stored under their bare
+keys), these routes map onto the whole-store metadata snapshot API
+(`CreateMetadataSnapshot` and siblings); stores without the capability answer
+`501 NotImplemented`. Restore is namespace reconciliation only — immutable
+blobs are never copied, and on a versioned bucket it repoints the live
+namespace without writing new version records.
 
 
 ### Inline Small Blobs (#1462)

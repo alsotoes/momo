@@ -134,6 +134,8 @@ type S3Communicator struct {
 	// lifecycle is the R10 bucket-lifecycle capability of the store. Nil on
 	// stores without lifecycle support — every lifecycle route then 501s.
 	lifecycle LifecycleStore
+	// snapshots exposes per-bucket metadata snapshots (#1578).
+	snapshots SnapshotStore
 
 	// notification is the R10 bucket-notification capability of the store. Nil on
 	// stores without notification support – every notification route then 501s.
@@ -242,6 +244,9 @@ func (m *S3Communicator) SetStore(store storage.Store) {
 	}
 	if ls, ok := store.(LifecycleStore); ok {
 		m.lifecycle = ls
+	}
+	if ss, ok := store.(SnapshotStore); ok {
+		m.snapshots = ss
 	}
 	if ns, ok := store.(NotificationStore); ok {
 		m.notification = ns
@@ -995,6 +1000,12 @@ func (m *S3Communicator) handleS3Post(req *http.Request, bucket, key string) (in
 	if _, hasDelete := q["delete"]; hasDelete {
 		return m.handlePostBatchDelete(req, bucket)
 	}
+	if _, hasRestore := q["snapshot-restore"]; hasRestore && key == "" {
+		if m.snapshots == nil {
+			return 0, 0, m.rejectSnapshotsUnsupported(bucket)
+		}
+		return m.handlePostRestoreSnapshot(bucket, q)
+	}
 	mode, ts, err := m.parseS3HandshakeHeaders(req)
 	return mode, ts, err
 }
@@ -1112,12 +1123,10 @@ func (m *S3Communicator) handleGetBucketConfigRoutes(q url.Values, bucket string
 		code, ts, err := m.handleGetLifecycle(bucket)
 		return true, code, ts, err
 	}
-	// R10 Phase 3 (#938): bucket notification configuration.
-	if _, hasNotification := q["notification"]; hasNotification {
-		if m.notification == nil {
-			return true, 0, 0, m.rejectNotificationUnsupported(bucket)
-		}
-		code, ts, err := m.handleGetNotification(bucket)
+	if handled, code, ts, err := m.handleSnapshotsRoute(http.MethodGet, q, bucket); handled {
+		return true, code, ts, err
+	}
+	if handled, code, ts, err := m.handleGetNotificationRoute(q, bucket); handled {
 		return true, code, ts, err
 	}
 	// R10 Phase 4 (#938): bucket object-lock configuration.
@@ -1129,6 +1138,18 @@ func (m *S3Communicator) handleGetBucketConfigRoutes(q url.Values, bucket string
 		return true, code, ts, err
 	}
 	return false, 0, 0, nil
+}
+
+// handleGetNotificationRoute dispatches GET /{bucket}?notification.
+func (m *S3Communicator) handleGetNotificationRoute(q url.Values, bucket string) (bool, int, int64, error) {
+	if _, hasNotification := q["notification"]; !hasNotification {
+		return false, 0, 0, nil
+	}
+	if m.notification == nil {
+		return true, 0, 0, m.rejectNotificationUnsupported(bucket)
+	}
+	code, ts, err := m.handleGetNotification(bucket)
+	return true, code, ts, err
 }
 
 func (m *S3Communicator) handleS3ListObjects(req *http.Request, q url.Values, bucket string) (int, int64, error) {
@@ -1631,6 +1652,13 @@ func (m *S3Communicator) handleDeleteBucket(req *http.Request, bucket string) (i
 		}
 		return m.handleDeleteNotification(bucket)
 	}
+	// #1578: DELETE /{bucket}?snapshot&snapshot-id=... — delete a snapshot.
+	if _, hasSnapshot := q["snapshot"]; hasSnapshot {
+		if m.snapshots == nil {
+			return 0, 0, m.rejectSnapshotsUnsupported(bucket)
+		}
+		return m.handleDeleteSnapshot(bucket, q.Get("snapshot-id"))
+	}
 	files, err := m.listFiles(5 * time.Second)
 	if err != nil {
 		m.setWriteDeadline5()
@@ -1882,6 +1910,9 @@ func (m *S3Communicator) handlePutBucketConfigRoutes(req *http.Request, q url.Va
 			return true, 0, 0, m.rejectLifecycleUnsupported(bucket)
 		}
 		code, ts, err := m.handlePutLifecycle(req, bucket)
+		return true, code, ts, err
+	}
+	if handled, code, ts, err := m.handleSnapshotsRoute(http.MethodPut, q, bucket); handled {
 		return true, code, ts, err
 	}
 	// R10 Phase 3 (#938): PUT /{bucket}?notification — set bucket notification.
