@@ -15,6 +15,7 @@ related:
   - 004-cas-content-addressable-store
   - 023-momofs-fuse-transport
   - 005-crush-placement
+  - 117-symlinks-and-xattrs-in-cas-momofs
 ---
 For three releases momo was an object store: you wrote bytes under a key and read
 them back by that key. Then we asked a question that turned out to be the biggest

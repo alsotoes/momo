@@ -30,8 +30,9 @@
   automatic self-drain (#1450), read quorum (#1443), phi-accrual detection
   (#1459), metadata snapshots + scheduled PITR (#1457), bucket snapshots
   (#1441).
-- **momofs**: directories, atomic rename, hardlinks, S3/native visibility,
-  streaming spool writes, and a node-local advisory POSIX lock manager (#1458).
+- **momofs**: directories, atomic rename, hardlinks, symlinks and extended
+  attributes (#1634), S3/native visibility, streaming spool writes, and a
+  node-local advisory POSIX lock manager (#1458).
 
 ## Remaining gaps
 

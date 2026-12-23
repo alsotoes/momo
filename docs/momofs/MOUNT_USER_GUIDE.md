@@ -40,6 +40,13 @@ right-size block reads are the natural follow-ups (see ROADMAP).
   materialized as one CAS blob on close/flush.
 - **Rename** is atomic (manifest rewrite); **hardlinks** keep a store reference
   per live link so refcounts stay aligned with CAS GC.
+- **Symlinks** (`EntrySymlink`, target up to 4096 bytes) and **extended
+  attributes** (`user.`, `trusted.`, `security.`, `system.` namespaces; 64
+  attrs / 4096-byte value / 16 KiB total per entry) live in the parent
+  directory manifest entry and persist across restarts (#1634). Dangling
+  targets are allowed; loops are bounded by the kernel's `ELOOP`. Hardlinks
+  clone xattrs at link time; later xattr updates apply to the named entry
+  only. Symlink entries and xattrs stay out of S3/native object listings.
 - **Native ↔ mount consistency (R4-C3)**: objects written natively (S3/momo
   client) appear in the mount (subject to the store index TTL, default 1s),
   and mount writes are real store objects.
@@ -87,6 +94,9 @@ where stale-read tolerance is acceptable.
   materializes a whole new CAS blob on flush — correct, but whole-file-cost on
   large append-heavy workloads (see `tasks.md` "mmap/byte-range correctness").
 - **POSIX locks / flock** are not yet exported (follow-up task).
+- **Symlinks** are resolved by the kernel through `Readlink` (the FS core does
+  not follow links server-side); **xattrs** require a Linux namespace prefix and
+  the mount root `/` has no xattrs (`ENOTSUP`).
 - **Truncate (`ftruncate`)** size hints are accepted but truncation semantics
   land with the byte-range write follow-up.
 - Remote (S3-backed) stores are supported for writes only when the data dir is
