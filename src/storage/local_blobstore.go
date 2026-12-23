@@ -278,12 +278,26 @@ func validateBlobHash(hash string) error {
 	}
 	for i := 0; i < len(hash); i++ {
 		c := hash[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
 			continue
 		}
 		return fmt.Errorf("storage error: invalid hash: %w", syscall.EINVAL)
 	}
+	if isDotComponent(hash) {
+		return fmt.Errorf("storage error: invalid hash: dot traversal component: %w", syscall.EINVAL)
+	}
+	if len(hash) >= 6 {
+		for _, start := range []int{0, 2, 4} {
+			if isDotComponent(hash[start : start+2]) {
+				return fmt.Errorf("storage error: invalid hash: dot traversal component: %w", syscall.EINVAL)
+			}
+		}
+	}
 	return nil
+}
+
+func isDotComponent(part string) bool {
+	return part == "." || part == ".."
 }
 
 // blobPath transforms a hash into a tiered directory path.
