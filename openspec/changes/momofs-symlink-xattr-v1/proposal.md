@@ -5,11 +5,11 @@ github_issue_title: "feat(momofs): add FUSE symlink and extended attribute (xatt
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, severity:medium, design, FUSE, momofs]
-github_pr_id:
+github_pr_id: 1686
 ---
 # Change: MomoFS Symlinks and Extended Attributes
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1686
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1634
 

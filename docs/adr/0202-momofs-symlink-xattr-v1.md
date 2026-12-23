@@ -30,7 +30,7 @@ None documented.
 
 ## References
 - Issue: #1634
-- PR: 
+- PR: #1686
 - Spec: `openspec/changes/momofs-symlink-xattr-v1/`
 - Blog: docs/blog/posts/117-symlinks-and-xattrs-in-cas-momofs.md
 
