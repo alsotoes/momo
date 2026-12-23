@@ -11,7 +11,7 @@ categories:
   - s3
 summary: "Parse and honour the S3 lifecycle AbortIncompleteMultipartUpload action in the multipart reaper: per-bucket prefix-scoped deadlines, stricter-deadline-wins against the global TTL, and a fail-open resolver seam."
 artifacts: [{type: spec, path: openspec/changes/lifecycle-abort-multipart-v1}, {type: issue, id: "1639"}]
-related: ["009-s3-multipart-and-breadth", "033-s3-501-discipline-bucket-config", "112-lease-timeout-tells-the-truth"]
+related: ["009-s3-multipart-and-breadth", "033-s3-501-discipline-bucket-config", "112-lease-timeout-tells-the-truth", "114-snapshot-routes-where-the-client-is"]
 difficulty: "intermediate"
 pattern: "global-safety-net-plus-per-bucket-policy"
 teaches:
