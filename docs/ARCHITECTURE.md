@@ -957,9 +957,15 @@ bucket; `Unpin`, `IsPinned`, `PinInfo` manage it; pin/unpin/expiry emit audit
 log entries. Orphan GC and immediate evict-on-delete skip active pins and
 retain metadata/bytes; expiry releases protection with audit then normal
 collection. Pinned blobs remain ordinary blobs for scrub/rebuild/rebalance and
-survive restart; they are never counted as replicas. Pin API is storage-internal
-(callers enforce authorization) and never bypasses Object Lock. Existing
-objects default unpinned and GC behavior is unchanged.
+survive restart; they are never counted as replicas. The public surface added
+in #1577 is the S3 object subresource (`PUT/GET/DELETE /{bucket}/{key}?pin`
+with `X-Momo-Pin-Reason` and RFC3339 `X-Momo-Pin-Expiry`; 501 when the store
+lacks the capability) plus an opt-in `[pins]` auto-pin policy
+(`auto_pin_prefixes`, `auto_pin_expiry_days`) that pins new writes whose
+namespace name matches a prefix (identity `policy:auto-pin`). Authorization is
+the S3 gateway's normal handshake auth; pins never bypass Object Lock. Existing
+objects default unpinned and GC behavior is unchanged. Telemetry:
+`momo_pins_active` gauge and a `/health/detailed` `pins` block.
 
 
 ### Raw Backend Space Reclamation (#1460)

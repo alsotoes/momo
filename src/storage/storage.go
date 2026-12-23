@@ -305,6 +305,11 @@ type CASStore struct {
 	stripeSize         int64
 	scrubDepth         string
 	notifyAllowPrivate atomic.Bool
+
+	// Pin policy (#1577): namespace prefixes whose new writes are auto-pinned.
+	pinPolicyMu       sync.RWMutex
+	pinPolicyPrefixes []string
+	pinPolicyExpiry   time.Duration
 }
 
 // SetScrubDepth configures shallow/deep scrub mode (#1440).
@@ -489,10 +494,13 @@ type MetadataFields struct {
 // PutWithMetadata stores an object plus optional distributed metadata fields.
 // Used by the metadata RPC handler for quorum writes.
 func (s *CASStore) PutWithMetadata(name, hash string, size int64, remotePath string, content io.Reader, fields MetadataFields) (err error) {
-	_, err = s.putWithMetadata(putRequest{
+	applied, err := s.putWithMetadata(putRequest{
 		name: name, hash: hash, size: size, remotePath: remotePath, content: content,
 		vectorClock: fields.VectorClock, shardKey: fields.ShardKey, metadataReplicas: fields.MetadataReplicas,
 	})
+	if err == nil && applied {
+		s.maybeAutoPin(name, hash)
+	}
 	return err
 }
 
@@ -500,9 +508,13 @@ func (s *CASStore) PutWithMetadata(name, hash string, size int64, remotePath str
 // (Unix ns). A stale overwrite (finalTs < stored modtime) is ignored after
 // draining content; finalTs <= 0 keeps legacy Put/PutWithMetadata behavior.
 func (s *CASStore) PutWithTimestamp(name, hash string, size int64, remotePath string, content io.Reader, finalTs int64) (applied bool, err error) {
-	return s.putWithMetadata(putRequest{
+	applied, err = s.putWithMetadata(putRequest{
 		name: name, hash: hash, size: size, remotePath: remotePath, content: content, writeTs: finalTs,
 	})
+	if err == nil && applied {
+		s.maybeAutoPin(name, hash)
+	}
+	return applied, err
 }
 
 type putRequest struct {

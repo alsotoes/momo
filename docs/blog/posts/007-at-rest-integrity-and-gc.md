@@ -31,6 +31,7 @@ related:
 - 024-bolt-performance-engineering
 - 031-core-integrity-verification
 - 043-reduce-read-verify-hashing
+- 115-pins-you-can-reach
 ---
 Storage that quietly returns wrong bytes is worse than storage that fails
 loudly. A corrupted read that looks successful can poison downstream systems for

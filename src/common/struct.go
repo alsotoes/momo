@@ -559,6 +559,8 @@ type Configuration struct {
 	Cache ConfigurationCache
 	// ClientCache is the optional [client_cache] persistent client cache (#1466).
 	ClientCache ConfigurationClientCache
+	// Pins is the optional [pins] GC-pin policy config (#1577).
+	Pins ConfigurationPins
 	// CoordinationFailover holds the proactive coordination handoff settings.
 	CoordinationFailover ConfigurationCoordinationFailover
 	// Coordination holds the distributed-coordination election settings.
@@ -717,6 +719,14 @@ type ConfigurationClientCache struct {
 	Dir        string
 	MaxBytes   int64
 	TTLSeconds int
+}
+
+// ConfigurationPins controls the opt-in auto-pin write policy (#1577): writes
+// whose namespace name starts with one of Prefixes are pinned for ExpiryDays
+// days (0 = no expiry). Empty Prefixes disables the policy.
+type ConfigurationPins struct {
+	Prefixes   []string
+	ExpiryDays int
 }
 
 // ConfigurationLoadRedirect controls opt-in load-aware read redirection (#1451).

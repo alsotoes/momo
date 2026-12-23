@@ -828,6 +828,13 @@ Optional disabled-by-default persistent client cache used by `client.Download`. 
 -   **`max_bytes`** — Byte budget, must be `> 0`. Default: `8388608` (8 MiB).
 -   **`ttl_seconds`** — Entry TTL, must be `>= 1`. Default: `86400`.
 
+### `[pins]` — GC Pin Auto-Policy (#1577)
+
+Optional disabled-by-default policy that pins new writes whose namespace name starts with one of `auto_pin_prefixes`. Matching writes are pinned after success with identity `policy:auto-pin` and reason `auto-pin policy`; a pin failure never fails the write (it is audited). Pins protect blobs from GC and never bypass Object Lock. The S3 gateway exposes pin/unpin/inspect on `PUT/GET/DELETE /{bucket}/{key}?pin`; `momo_pins_active` and `/health/detailed` `pins` report the active pin count.
+
+-   **`auto_pin_prefixes`** — Comma-separated namespace prefixes (`legal/, compliance/`); `*` matches every name; empty disables the policy. Invalid entries fail config load with `EINVAL`.
+-   **`auto_pin_expiry_days`** — Pin lifetime in days; `0` means no expiry; valid `0`–`36500`; other values fail with `EINVAL`. Default: `0`.
+
 ### `[load_redirect]` — Load-Aware Read Redirection and Swarm Cohesion (#1451)
 
 Optional disabled-by-default read redirection using gossip peer load. When enabled, a saturated node (or a node whose in-flight load exceeds the fresh peer median × `cohesion_ratio`) may stream a verified read from an alive, healthy, less-loaded placement replica; one hop only, per-peer cooldown, local fallback on failure. Read-only: no placement or durability change.

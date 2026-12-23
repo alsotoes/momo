@@ -40,6 +40,8 @@ const (
 	sectionCache = "cache"
 	// sectionClientCache is the optional [client_cache] section (#1466).
 	sectionClientCache = "client_cache"
+	// sectionPins is the optional [pins] GC-pin policy section (#1577).
+	sectionPins = "pins"
 	// sectionAutoDrain is the optional [auto_drain] section (#1450).
 	sectionAutoDrain = "auto_drain"
 	// sectionConsistency is the optional [consistency] section (#1443).
@@ -325,6 +327,10 @@ func loadPolicyConfig(cfg *ini.File, config *Configuration) error {
 	if err := loadOptionalSectionInto(cfg, sectionClientCache, &config.ClientCache, loadClientCacheConfig); err != nil {
 		return err
 	}
+	config.Pins = defaultPinsConfig()
+	if err := loadOptionalSectionInto(cfg, sectionPins, &config.Pins, loadPinsConfig); err != nil {
+		return err
+	}
 	config.AutoDrain = defaultAutoDrainConfig()
 	if err := loadOptionalSectionInto(cfg, sectionAutoDrain, &config.AutoDrain, loadAutoDrainConfig); err != nil {
 		return err
@@ -552,6 +558,36 @@ func loadCacheConfig(section *ini.Section) (ConfigurationCache, error) {
 
 func defaultClientCacheConfig() ConfigurationClientCache {
 	return ConfigurationClientCache{Enabled: false, Dir: "", MaxBytes: 8 << 20, TTLSeconds: 86400}
+}
+
+// defaultPinsConfig is the disabled default: no auto-pin prefixes.
+func defaultPinsConfig() ConfigurationPins { return ConfigurationPins{} }
+
+// loadPinsConfig parses [pins] (#1577): auto_pin_prefixes is a comma-separated
+// list of namespace prefixes ("*" matches everything) and auto_pin_expiry_days
+// bounds the pin lifetime (0 = no expiry, valid 0..36500).
+func loadPinsConfig(section *ini.Section) (ConfigurationPins, error) {
+	var pc ConfigurationPins
+	pc.ExpiryDays = section.Key("auto_pin_expiry_days").MustInt(0)
+	if pc.ExpiryDays < 0 || pc.ExpiryDays > 36500 {
+		return ConfigurationPins{}, fmt.Errorf("'auto_pin_expiry_days' must be between 0 and 36500: %w", syscall.EINVAL)
+	}
+	raw := strings.TrimSpace(section.Key("auto_pin_prefixes").String())
+	if raw == "" {
+		return pc, nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		prefix := strings.TrimSpace(part)
+		if prefix == "*" {
+			pc.Prefixes = append(pc.Prefixes, "")
+			continue
+		}
+		if prefix == "" || strings.Contains(prefix, "*") || strings.ContainsAny(prefix, "\\") {
+			return ConfigurationPins{}, fmt.Errorf("'auto_pin_prefixes' has an invalid prefix %q: %w", prefix, syscall.EINVAL)
+		}
+		pc.Prefixes = append(pc.Prefixes, prefix)
+	}
+	return pc, nil
 }
 
 func loadClientCacheConfig(section *ini.Section) (ConfigurationClientCache, error) {
