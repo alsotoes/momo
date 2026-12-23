@@ -71,8 +71,8 @@ func (b *LocalBlobStore) SyncBlob(hash string) (err error) {
 		}
 	}()
 
-	if common.HasPathTraversalChars(hash) {
-		return fmt.Errorf("durability: invalid hash contains path traversal characters: %w", syscall.EINVAL)
+	if err := validateBlobHash(hash); err != nil {
+		return err
 	}
 	f, err = os.Open(b.blobPath(hash))
 	if err != nil {
@@ -99,8 +99,8 @@ func (b *LocalBlobStore) SyncDir(hash string) (err error) {
 		}
 	}()
 
-	if common.HasPathTraversalChars(hash) {
-		return fmt.Errorf("durability: invalid hash contains path traversal characters: %w", syscall.EINVAL)
+	if err := validateBlobHash(hash); err != nil {
+		return err
 	}
 	d, err = os.Open(filepath.Dir(b.blobPath(hash)))
 	if err != nil {
@@ -157,8 +157,8 @@ func (b *LocalBlobStore) PutBlob(hash string, content io.Reader) (err error) {
 		}
 	}()
 
-	if common.HasPathTraversalChars(hash) {
-		return fmt.Errorf("storage error: invalid hash contains path traversal characters: %w", syscall.EINVAL)
+	if err := validateBlobHash(hash); err != nil {
+		return err
 	}
 
 	blobPath := b.blobPath(hash)
@@ -237,8 +237,8 @@ func putBlobWriteFailure(action string, err error) error {
 func (b *LocalBlobStore) GetBlob(hash string) (rc io.ReadCloser, err error) {
 	defer common.RecoverErr("LocalBlobStore.GetBlob", &err)
 
-	if common.HasPathTraversalChars(hash) {
-		return nil, fmt.Errorf("storage error: invalid hash contains path traversal characters: %w", syscall.EINVAL)
+	if err := validateBlobHash(hash); err != nil {
+		return nil, err
 	}
 	f, err := os.Open(b.blobPath(hash))
 	if err != nil {
@@ -254,8 +254,8 @@ func (b *LocalBlobStore) GetBlob(hash string) (rc io.ReadCloser, err error) {
 func (b *LocalBlobStore) DeleteBlob(hash string) (err error) {
 	defer common.RecoverErr("LocalBlobStore.DeleteBlob", &err)
 
-	if common.HasPathTraversalChars(hash) {
-		return fmt.Errorf("storage error: invalid hash contains path traversal characters: %w", syscall.EINVAL)
+	if err := validateBlobHash(hash); err != nil {
+		return err
 	}
 	err = os.Remove(b.blobPath(hash))
 	if err != nil && !os.IsNotExist(err) {
@@ -266,6 +266,23 @@ func (b *LocalBlobStore) DeleteBlob(hash string) (err error) {
 
 // Close is a no-op for LocalBlobStore.
 func (b *LocalBlobStore) Close() error {
+	return nil
+}
+
+// validateBlobHash enforces a safe single-component alphabet for blob hashes.
+// Blob paths are derived from fixed slices of the hash (ab/cd/ef/hash); any
+// dot or separator could otherwise create traversal components like "..".
+func validateBlobHash(hash string) error {
+	if hash == "" {
+		return fmt.Errorf("storage error: invalid hash: empty: %w", syscall.EINVAL)
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return fmt.Errorf("storage error: invalid hash: %w", syscall.EINVAL)
+	}
 	return nil
 }
 
@@ -281,8 +298,8 @@ func (b *LocalBlobStore) blobPath(hash string) string {
 // BlobExists reports whether the blob's bytes are physically present.
 func (b *LocalBlobStore) BlobExists(hash string) (exists bool, err error) {
 	defer common.RecoverErr("LocalBlobStore.BlobExists", &err)
-	if common.HasPathTraversalChars(hash) {
-		return false, fmt.Errorf("storage error: invalid hash contains path traversal characters: %w", syscall.EINVAL)
+	if err := validateBlobHash(hash); err != nil {
+		return false, err
 	}
 	_, err = os.Stat(b.blobPath(hash))
 	if err == nil {
@@ -297,8 +314,8 @@ func (b *LocalBlobStore) BlobExists(hash string) (exists bool, err error) {
 // BlobSize reports a blob's size from its directory entry.
 func (b *LocalBlobStore) BlobSize(hash string) (size int64, err error) {
 	defer common.RecoverErr("LocalBlobStore.BlobSize", &err)
-	if common.HasPathTraversalChars(hash) {
-		return 0, fmt.Errorf("storage error: invalid hash contains path traversal characters: %w", syscall.EINVAL)
+	if err := validateBlobHash(hash); err != nil {
+		return 0, err
 	}
 	info, err := os.Stat(b.blobPath(hash))
 	if err != nil {
