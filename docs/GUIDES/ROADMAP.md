@@ -47,15 +47,16 @@ The production-readiness roadmap below is complete; closed items are no longer l
 
 | Item | Tracking | Notes |
 | :--- | :--- | :--- |
-| Adaptive maturity phases + new hardening features | #1403, #1425, #1426, #1427, #1438–#1461 | See open issues for specs and sequencing |
-| Multi-node integration harness | OpenSpec task lists | Unit suites drive the same code paths with in-process transports; a real multi-node harness remains a separate project |
+| Adaptive/hardening wave | #1403, #1425–#1466 (all closed) | Shipped: compression #1426, erasure codec #1427, RecoveryQoS #1439, scrub depth #1440, bucket snapshots #1441, read quorum #1443, tenant encryption/rotation #1444/#1445, hints #1446, auto-drain #1450, load redirect #1451, shard split #1452/#1519, tiering #1453, CRUSH tree #1454, geo design #1455, metadata snapshots #1457, locks #1458, phi-accrual #1459, raw reclaim #1460, tenant archive #1461, inline #1462, striping #1463, pinning #1464/#1577, metadata search #1465, cooperative+cache #1466 |
+| Open follow-ups | #1575–#1643 | Highest: erasure Mode 4 #1591, tenant encryption data-path #1594, GDPR erasure #1609, data WAL #1621, FUSE byte-range #1596 |
+| Multi-node integration harness | #1612 | Unit suites drive the same code paths with in-process transports; a real multi-node harness is a separate project |
 | Remaining adaptive/hardening work | `docs/REFERENCE/ADAPTIVE_GAPS.md`, `docs/momofs/LIMITATIONS.md` | Inventory of implemented and pending resilience/adaptive work |
 
 ## 🔴 Future Explorations
 
-- **Web UI Dashboard**: A real-time observability dashboard for the replication ring.
+- **Web UI Dashboard**: A real-time observability dashboard for the replication ring (#1610).
 - ~~**Auto-Balancing**~~: shipped as R11 (stigmergic disk shedding + on-join migration).
-- **Client SDKs**: Native SDKs for Python and Rust.
+- **Client SDKs**: Official Go, Python and Rust SDKs (#1611).
 
 ---
 
@@ -80,7 +81,7 @@ Ratified in [prod-ready-roadmap](../../openspec/changes/prod-ready-roadmap/specs
 | R6 | Metadata catalog HA + backup/recovery | ✅ Sharded quorum writes, tombstone propagation, any-node reads with vector-clock conflict resolution and read repair, backup/restore CLI (#934, #1142/#1233) |
 | R7 | Error model & ops | ✅ ENOSPC preserved end-to-end (507 on S3), cause-specific exit codes 2–6, `/health/detailed` (#935) |
 | R8 | Multi-tenancy + authorization + audit | ✅ Per-tenant keys, declarative tenants + bucket ACLs seeded from config, default-deny ACLs in the S3 gateway, tenant-scoped quotas enforced before the write, hash-chained audit log with denial records + rate-limited sampling, denial counters (#936, #1315, #1319, #1321, #1325) |
-| R9 | Secrets management | ✅ `env`/`file` providers behind a `SecretProvider` seam, versioned key registry, audited refusal on rotation, SIGHUP/HTTP reload (#937). Rotation is **not wired** to the data path (#1329) — the daemon keeps its configured secret; real rotation (envelope re-wrap, cluster-wide token rollout, OPRF re-sharing) is the remaining design task. |
+| R9 | Secrets management | ✅ `env`/`file` providers behind a `SecretProvider` seam, versioned key registry, audited refusal on rotation, SIGHUP/HTTP reload (#937); key rotation is wired into the data path for tenant encryption (#1445, PR #1522). External secret/KMS providers (vault, AWS/GCP/Azure) remain open as #1595. |
 
 ### P2 — S3 Breadth & Scale
 
@@ -111,4 +112,4 @@ configurable (`[server]`, `[coordination]`), and `/health/detailed` reports what
 node learned at runtime. See `docs/ARCHITECTURE.md` for the mechanics.
 
 ---
-*Last Updated: 2026-12-15*
+*Last Updated: 2026-12-23*

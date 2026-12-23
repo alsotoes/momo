@@ -1,14 +1,17 @@
 # Scrub & Self-Healing
 
-> Updated 2026-12-15 to reflect the implemented R2 self-heal pipeline. The
-> original target design for shallow/deep split and cross-node anti-entropy is
-> tracked by #1440; unified background I/O throttling is #1439.
+> Updated 2026-12-23 to reflect the implemented R2 self-heal pipeline. The
+> shallow/deep scrub split shipped in #1440 (PR #1531); unified background I/O
+> throttling shipped as RecoveryQoS (#1439, PRs #1510/#1514/#1515).
+> Cross-replica anti-entropy and Merkle sync remain open as #1586.
 
 ## 4.1 Implemented State
 
 - **Integrity scrub**: `src/storage/integrity.go` runs periodic SHA-256
   verification of stored blobs (content-address re-verification), detects
-  corruption, and marks bad blobs in the `quarantine` bucket.
+  corruption, and marks bad blobs in the `quarantine` bucket. `[storage]
+  scrub_depth` selects deep (default, full hash verification) or shallow
+  (existence-only) sweeps (#1440, PR #1531).
 - **Degraded read + rebuild**: `src/storage/rebuild.go` serves verified
   survivors on read (R2), restores missing/corrupt replicas to the configured
   replica count, and never propagates unverified bytes.
@@ -17,20 +20,26 @@
 - **GC**: `src/storage/gc.go` removes unreferenced blobs and expired
   tombstones; GC runs with P2P delete propagation and is coordinated with
   refcount/version records.
-- **Healing hooks**: metadata hints + read repair repair metadata replicas
-  (`src/p2p/metadata_rpc.go`); R11 rebalance repairs placement drift.
+- **Healing hooks**: metadata hints with a bounded replay sweep (#1446, PR
+  #1496) + read repair repair metadata replicas (`src/p2p/metadata_rpc.go`);
+  R11 rebalance repairs placement drift; GC pinning (#1464/#1577) protects
+  blobs from collection while a policy pin is active.
+- **Background budget**: one shared RecoveryQoS scheduler governs scrub,
+  rebuild and rebalance with per-class ops/byte buckets and foreground pause
+  hysteresis (#1439).
 
 ## 4.2 Remaining Work (tracked)
 
-- **Shallow/deep scrub split and cross-replica anti-entropy**: #1440.
-- **Unified recovery QoS / throttling** for scrub, rebuild, rebalance, and EC
-  repair: #1439.
+- **Cross-replica shallow/deep anti-entropy and Merkle sync**: #1586.
+- **Per-blob stored CRC32C checksum in `ObjectMeta`**: #1575.
+- **Erasure-coding repair class**: #1591 (RecoveryQoS leaves the seam).
 - **Recovery tests against live multi-node failures** continue to expand; see
   `docs/GUIDES/TESTING.md` and failover E2E targets.
 
 ## 4.3 Target Reference Design (future extension)
 
-The original multi-layer target remains useful for #1440:
+The original multi-layer target remains useful for #1586 (shallow/deep scrub
+itself shipped in #1440):
 
 - **Shallow scrub**: verify blob existence/local metadata and expected replica
   count; flag under-replication for repair.
