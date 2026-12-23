@@ -28,7 +28,7 @@ None documented.
 
 ## References
 - Issue: #1618
-- PR: 
+- PR: #1685
 - Spec: `openspec/changes/gossip-heartbeat-compression-v1/`
 - Blog: docs/blog/posts/116-smaller-heartbeats-without-breaking-old-peers.md
 

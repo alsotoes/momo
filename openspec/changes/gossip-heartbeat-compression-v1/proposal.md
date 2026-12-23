@@ -5,11 +5,11 @@ github_issue_title: "perf(p2p): compress large gossip heartbeat payloads"
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, severity:low, design]
-github_pr_id:
+github_pr_id: 1685
 ---
 # Change: Capability-Gated Gzip Heartbeat Compression
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1685
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1618
 
