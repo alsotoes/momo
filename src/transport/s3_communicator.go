@@ -136,6 +136,8 @@ type S3Communicator struct {
 	lifecycle LifecycleStore
 	// snapshots exposes per-bucket metadata snapshots (#1578).
 	snapshots SnapshotStore
+	// pins exposes GC pinning (#1577).
+	pins PinStore
 
 	// notification is the R10 bucket-notification capability of the store. Nil on
 	// stores without notification support – every notification route then 501s.
@@ -247,6 +249,9 @@ func (m *S3Communicator) SetStore(store storage.Store) {
 	}
 	if ss, ok := store.(SnapshotStore); ok {
 		m.snapshots = ss
+	}
+	if ps, ok := store.(PinStore); ok {
+		m.pins = ps
 	}
 	if ns, ok := store.(NotificationStore); ok {
 		m.notification = ns
@@ -1238,6 +1243,10 @@ func (m *S3Communicator) handleSetGetObjectRoute(req *http.Request, q url.Values
 	if q.Has("tagging") && key != "" {
 		return m.handleGetObjectTagging(bucket, key)
 	}
+	// Issue #1577: GET /{bucket}/{key}?pin.
+	if q.Has("pin") && key != "" {
+		return m.handleGetPin(bucket, key)
+	}
 	// R10 Phase 1 (#938): GET a specific object version.
 	if versionID := q.Get("versionId"); versionID != "" {
 		if m.versioning == nil {
@@ -1610,6 +1619,10 @@ func (m *S3Communicator) handleS3Delete(req *http.Request, bucket, key string) (
 	if key != "" && q.Has("tagging") {
 		return m.handleDeleteObjectTagging(bucket, key)
 	}
+	// Issue #1577: DELETE /{bucket}/{key}?pin.
+	if key != "" && q.Has("pin") {
+		return m.handleDeletePin(bucket, key)
+	}
 	if m.store == nil {
 		return 0, 0, m.writeStoreNotReady()
 	}
@@ -1948,6 +1961,11 @@ func (m *S3Communicator) handlePutObjectSubresourceRoutes(req *http.Request, q u
 	// Issue #1375: PUT /{bucket}/{key}?tagging.
 	if q.Has("tagging") {
 		code, ts, err := m.handlePutObjectTagging(req, bucket, key)
+		return true, code, ts, err
+	}
+	// Issue #1577: PUT /{bucket}/{key}?pin.
+	if q.Has("pin") {
+		code, ts, err := m.handlePutPin(req, bucket, key)
 		return true, code, ts, err
 	}
 	return false, 0, 0, nil

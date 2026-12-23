@@ -128,6 +128,11 @@ func (rt *daemonRuntime) openStorage(ctx context.Context) error {
 		if qerr := cs.EnableRecoveryQoS(rt.cfg.RecoveryQoS); qerr != nil {
 			return qerr
 		}
+		// #1577: [pins] auto-pin policy for new writes in the configured
+		// namespace prefixes.
+		if perr := cs.SetPinPolicy(rt.cfg.Pins.Prefixes, rt.cfg.Pins.ExpiryDays); perr != nil {
+			return perr
+		}
 	}
 	if rt.cfg.Cache.Enabled {
 		if cs, ok := store.(*storage.CASStore); ok {

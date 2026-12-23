@@ -78,6 +78,11 @@ type readCacheStatsProvider interface {
 	ReadCacheStats() storage.ReadCacheStats
 }
 
+// pinStatsProvider is the optional active GC-pin source (#1577).
+type pinStatsProvider interface {
+	PinStats() (active int, err error)
+}
+
 // recoveryQoSStatsProvider is the optional background QoS source (#1439).
 type recoveryQoSStatsProvider interface {
 	RecoveryQoS() *storage.RecoveryQoS
@@ -719,6 +724,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeGossipTunablesMetrics(w)
 	m.writePhiMetrics(w)
 	m.writeAccessHeatMetrics(w)
+	m.writePinMetrics(w)
 	m.writeReadCacheMetrics(w)
 	m.writeRecoveryQoSMetrics(w)
 	m.writeAutoDrainMetrics(w)
@@ -1280,6 +1286,8 @@ type DetailedHealthResponse struct {
 	PhiFailureDetector *PhiFailureDetectorHealth `json:"phi_failure_detector,omitempty"`
 	// AccessHeat is omitted when the storage provider lacks AccessHeatStats (#1442).
 	AccessHeat *AccessHeatHealth `json:"access_heat,omitempty"`
+	// Pins is omitted when the storage provider lacks PinStats (#1577).
+	Pins *PinsHealth `json:"pins,omitempty"`
 	// LoadRedirect is omitted when load redirection is not configured (#1451).
 	LoadRedirect *LoadRedirectHealth `json:"load_redirect,omitempty"`
 	// ReadCache is omitted when the read cache is not armed (#1466).
@@ -1322,6 +1330,7 @@ func (m *MetricsCollector) buildDetailedHealthResponse() DetailedHealthResponse 
 		GossipTunables:          m.healthGossipTunables(),
 		PhiFailureDetector:      m.healthPhi(),
 		AccessHeat:              m.healthAccessHeat(),
+		Pins:                    m.healthPins(),
 		LoadRedirect:            m.healthLoadRedirect(),
 		ReadCache:               m.healthReadCache(),
 		AutoDrain:               m.healthAutoDrain(),
@@ -1528,6 +1537,37 @@ func (m *MetricsCollector) healthAccessHeat() *AccessHeatHealth {
 		EvictionsHot:      st.EvictionsHot,
 		EvictionsFallback: st.EvictionsFallback,
 	}
+}
+
+// PinsHealth is the /health/detailed GC-pin telemetry block (#1577).
+type PinsHealth struct {
+	Active int `json:"active"`
+}
+
+// writePinMetrics emits the active GC pin gauge (#1577).
+func (m *MetricsCollector) writePinMetrics(w io.Writer) {
+	active := 0
+	if p, ok := m.storageOverride.(pinStatsProvider); ok && p != nil {
+		if n, err := p.PinStats(); err == nil {
+			active = n
+		}
+	}
+	_, _ = fmt.Fprintf(w, "# HELP momo_pins_active Active GC pins.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_pins_active gauge\n")
+	_, _ = fmt.Fprintf(w, "momo_pins_active %d\n", active)
+}
+
+// healthPins returns the GC-pin health block, or nil without a provider.
+func (m *MetricsCollector) healthPins() *PinsHealth {
+	hp, ok := m.storageOverride.(pinStatsProvider)
+	if !ok || hp == nil {
+		return nil
+	}
+	active, err := hp.PinStats()
+	if err != nil {
+		return nil
+	}
+	return &PinsHealth{Active: active}
 }
 
 func (m *MetricsCollector) healthPhi() *PhiFailureDetectorHealth {

@@ -11,7 +11,7 @@ categories:
   - s3
 summary: "Expose metadata-only snapshot create/list/restore/delete through S3 bucket subresources, mapping the gateway's single virtual bucket onto the whole-store metadata snapshot API and returning honest 404s and 501s."
 artifacts: [{type: spec, path: openspec/changes/snapshot-routes-v1}, {type: issue, id: "1578"}]
-related: ["113-abort-stale-multipart-per-bucket", "033-s3-501-discipline-bucket-config", "112-lease-timeout-tells-the-truth"]
+related: ["113-abort-stale-multipart-per-bucket", "033-s3-501-discipline-bucket-config", "112-lease-timeout-tells-the-truth", "115-pins-you-can-reach"]
 difficulty: "intermediate"
 pattern: "storage-api-behind-subresource-routes"
 teaches:

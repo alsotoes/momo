@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"syscall"
 	"time"
 
@@ -168,4 +169,80 @@ func (s *CASStore) auditPin(op, hash, identity, outcome string) {
 	if err := s.WriteAuditLog(entry); err != nil {
 		log.Printf("AUDIT: failed to write pin audit %s %s: %v", op, hash, err)
 	}
+}
+
+// SetPinPolicy configures auto-pinning of writes whose name starts with one of
+// prefixes (#1577). An empty prefix list disables the policy; a prefix that
+// contains a backslash or NUL is invalid. expiryDays bounds the policy pin
+// lifetime (0 = no expiry, 0..36500). Invalid input fails with EINVAL.
+func (s *CASStore) SetPinPolicy(prefixes []string, expiryDays int) error {
+	if expiryDays < 0 || expiryDays > 36500 {
+		return fmt.Errorf("auto_pin_expiry_days must be between 0 and 36500: %w", syscall.EINVAL)
+	}
+	clean := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		if strings.ContainsAny(p, "\\\x00") {
+			return fmt.Errorf("invalid auto-pin prefix %q: %w", p, syscall.EINVAL)
+		}
+		clean = append(clean, p)
+	}
+	s.pinPolicyMu.Lock()
+	s.pinPolicyPrefixes = clean
+	s.pinPolicyExpiry = time.Duration(expiryDays) * 24 * time.Hour
+	s.pinPolicyMu.Unlock()
+	return nil
+}
+
+// maybeAutoPin applies the [pins] auto-pin policy after a successful write
+// (#1577). A pin failure never fails the write; it is audited and logged.
+func (s *CASStore) maybeAutoPin(name, hash string) {
+	s.pinPolicyMu.RLock()
+	prefixes := s.pinPolicyPrefixes
+	expiry := s.pinPolicyExpiry
+	s.pinPolicyMu.RUnlock()
+	if len(prefixes) == 0 || hash == "" {
+		return
+	}
+	matched := false
+	for _, p := range prefixes {
+		if strings.HasPrefix(name, p) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return
+	}
+	var expiresAt time.Time
+	if expiry > 0 {
+		expiresAt = time.Now().Add(expiry)
+	}
+	if err := s.Pin(hash, "policy:auto-pin", "auto-pin policy", expiresAt); err != nil {
+		log.Printf("AUDIT: auto-pin policy failed for %s: %v", common.SanitizeLog(name), err)
+	}
+}
+
+// PinStats returns the number of active (unexpired) GC pins (#1577).
+func (s *CASStore) PinStats() (active int, err error) {
+	defer common.RecoverErr("CASStore.PinStats", &err)
+	now := time.Now().UnixNano()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketPins)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			var rec PinRecord
+			if jerr := json.Unmarshal(v, &rec); jerr != nil {
+				return nil
+			}
+			if rec.ExpiresAt == 0 || rec.ExpiresAt > now {
+				active++
+			}
+			return nil
+		})
+	})
+	return active, err
 }
