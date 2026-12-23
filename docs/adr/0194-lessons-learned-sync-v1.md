@@ -30,7 +30,7 @@ None documented.
 
 ## References
 - Issue: #1590
-- PR: 
+- PR: #1678
 - Spec: `openspec/changes/lessons-learned-sync-v1/`
 - Blog: 
 

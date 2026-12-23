@@ -5,11 +5,11 @@ github_issue_title: "docs: sync LESSONS_LEARNED.md status, remove duplicate sect
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation]
-github_pr_id:
+github_pr_id: 1678
 ---
 # Change: Sync LESSONS_LEARNED.md With Shipped State
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1678
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1590
 
