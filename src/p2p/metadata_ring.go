@@ -61,6 +61,16 @@ type vnodeEntry struct {
 
 var crc32Table = crc32.MakeTable(crc32.Castagnoli)
 
+// crc32Key hashes a string key with the ring's Castagnoli table without the
+// []byte(key) copy allocation (#1635 B3).
+func crc32Key(key string) uint32 {
+	crc := ^uint32(0)
+	for i := 0; i < len(key); i++ {
+		crc = crc32Table[byte(crc)^key[i]] ^ (crc >> 8)
+	}
+	return ^crc
+}
+
 // NewRing creates a new consistent hash ring from the given node IDs.
 func NewRing(nodeIDs []int32, replicaM int) *Ring {
 	r := &Ring{
@@ -130,7 +140,7 @@ func (r *Ring) UpdateNodes(nodeIDs []int32) {
 func (r *Ring) Lookup(key string) int32 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	h := crc32.Checksum([]byte(key), crc32Table)
+	h := crc32Key(key)
 	s := int(h % uint32(len(r.shards)))
 	return r.shards[s]
 }
@@ -144,7 +154,7 @@ func (r *Ring) Replicas(key string, M int) []int32 {
 }
 
 func (r *Ring) replicasIn(shards []int32, key string, M int) []int32 {
-	h := crc32.Checksum([]byte(key), crc32Table)
+	h := crc32Key(key)
 	if len(shards) == 0 {
 		return nil
 	}
@@ -336,7 +346,7 @@ func (r *Ring) MaybeSplit(objects int64, p SplitPolicy) (SplitPlan, bool, error)
 
 // ShardKey returns the shard key string for a given object name.
 func ShardKey(name string) string {
-	h := crc32.Checksum([]byte(name), crc32Table)
+	h := crc32Key(name)
 	return string(rune(h % MetadataShards))
 }
 

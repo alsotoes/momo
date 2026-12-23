@@ -10,6 +10,14 @@ The goal: **sub-millisecond metadata resolution, zero GC pauses on the read path
 
 ### B1. Zero-Allocation Metadata Resolution Hot Path
 
+> **Status (#1635)**: partially achieved. The metadata read path now resolves
+> name, object metadata, path and modtime in one bbolt `View` (#1556 PR #1557,
+> #1560 PR #1561); `BenchmarkCASStoreGetMeta` measures ~2.0 µs/op with 27
+> allocs/op and `BenchmarkCASStoreGet` ~11.5 µs/op, 35 allocs/op, down from
+> ~2.5 µs/30 allocs and ~13.2 µs/41 allocs. The remaining allocations are
+> inside bbolt iteration/value decoding and are retained by design; forcing
+> zero allocations past the DB boundary would duplicate the storage engine.
+
 The read hot path is: receive request → hash ring lookup → metadata RPC → serve blob. Every heap allocation in this path adds GC pressure and tail latency.
 
 ```
@@ -133,6 +141,14 @@ Current: io.Copy(client_conn, blob_reader)
 ```
 
 ### B3. Integer-Only Hash Ring
+
+> **Status (#1635)**: done. `p2p.Ring` already uses sorted integer vnodes,
+> CRC32C and `sort.Search`; `Lookup`/`Replicas` now hash string keys through a
+> zero-allocation `crc32Key` helper instead of copying keys to `[]byte`.
+> Measured on `BenchmarkMetadataRingLookup`: 0 B/op, 0 allocs/op (~54 ns/op;
+> previously 24 B/op, 1 alloc/op). `BenchmarkMetadataRingReplicas`: 40 B/op,
+> 2 allocs/op (~160 ns/op, the result slice and seen map). `crc32Key` is pinned
+> to `crc32.Checksum` in `TestCRC32KeyMatchesStdlib`.
 
 The consistent hash ring must use integer arithmetic only — no floating point, no allocations.
 
@@ -272,6 +288,13 @@ func (c *MetadataCache) Get(name []byte) (*ResolvedMeta, bool) {
 
 ### B7. Amortized Deadlines for Parallel Reads
 
+> **Status (#1635)**: not applicable by design. The client has no chunked
+> parallel fetch path to amortize — `DownloadWithFallbackRouter` tries
+> replicas sequentially and applies a single request deadline per attempt;
+> there are no per-chunk network deadline syscalls to remove. If chunked
+> parallel reads are ever added (#1612-style work), set one operation deadline
+> and check it in Go.
+
 Don't set a network deadline per chunk in parallel multi-node reads — set one deadline for the entire operation.
 
 ```go
@@ -303,6 +326,18 @@ func (p *blobProxy) FetchBlobParallel(ctx context.Context, hash []byte, size int
 ```
 
 ### B8. Pheromone Routing with Atomic Integers
+
+> **Status (#1635)**: done. `antColonyRouter` keeps each trail as float64 bits
+> in a fixed `[4096]atomic.Uint64` table (node ids are daemon indices; an
+> overflow map under a small mutex preserves exact semantics for out-of-range
+> ids), updates via CAS loops, and reads without locks; `SelectReplica` and
+> `GetPheromone` take no mutex on the hot path and lazy evaporation is claimed
+> with one atomic compare-and-swap. Adaptive tuning state (evaporation, penalty,
+> RTT EWMA) stays behind a small mutex because it is updated on feedback, not
+> on selection. Measured on `BenchmarkPheromoneSelectReplica`: ~74 ns/op,
+> 0 allocs/op vs ~97 ns/op, 0 allocs/op with the RWMutex map (~23% faster);
+> `TestPheromoneConcurrentLockFreeScores` runs the table and overflow paths
+> under `-race`.
 
 The ant-colony-inspired replica selection uses atomic integers — no locks, no floats, no allocations.
 

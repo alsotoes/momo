@@ -93,12 +93,12 @@ func TestPheromoneTuningPenaltyRecoversWithSuccesses(t *testing.T) {
 
 func TestPheromoneTuningAffectsEvaporation(t *testing.T) {
 	r := NewPheromoneRouter().(*antColonyRouter)
-	r.pheromones[1] = 10
+	r.setPheromone(1, 10)
 	// Drive the router volatile so evaporation is learned below the constant.
 	for i := 0; i < tuningMinSamples; i++ {
 		r.RecordSuccess(1, time.Duration(5+i*40)*time.Millisecond)
 	}
-	r.pheromones[1] = 10
+	r.setPheromone(1, 10)
 	evap, _, _ := r.Tuning()
 	r.Evaporate()
 	got := r.GetPheromone(1)
