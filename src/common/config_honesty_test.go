@@ -29,7 +29,6 @@ func TestGetConfig_UnimplementedKnobsAreRefused(t *testing.T) {
 		key   string
 	}{
 		{"metadata_ttl", "\n[momofs]\nmetadata_ttl = 30\n", "metadata_ttl"},
-		{"lease_timeout", "\n[p2p]\nenabled = true\nlease_timeout = 20\n", "lease_timeout"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

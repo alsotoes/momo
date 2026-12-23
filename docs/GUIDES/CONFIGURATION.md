@@ -616,7 +616,7 @@ Becomes a SWIM indirect ping fan-out.
     -   **Default:** `8`
 
 -   **`lease_timeout`**
-    -   **Description:** The timeout in seconds for lease-based consensus on destructive operations. **Not implemented** — callers pass their own lease duration (the S3 delete path uses 10s), so setting this key is a **load error** (#1323). The default of 10 is what the delete path already uses.
+    -   **Description:** The lease duration in seconds for lease-based consensus on S3 destructive operations (the delete lease consumes it since #1636). The native delete path keeps its caller-supplied operation timeout. Valid range `1`–`3600`; other values are a **load error** (`EINVAL`).
     -   **Type:** Integer
     -   **Default:** `10`
 

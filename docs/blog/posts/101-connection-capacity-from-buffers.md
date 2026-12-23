@@ -13,7 +13,7 @@ categories:
   - metrics
 summary: "Admission capacity was sized from a hardcoded 4 MiB per-connection estimate with no visible basis. An opt-in derived model computes the estimate from the actual bounded buffers and exposes capacity, ceilings, clamps, and the binding constraint in health and metrics while keeping the historical default."
 artifacts: [{type: spec, path: openspec/changes/connection-capacity-model-v1}, {type: adr, path: docs/adr/0147-connection-capacity-model-v1.md}, {type: issue, id: "1448"}]
-related: ["026-metrics-observability", "099-when-the-clock-says-tomorrow", "102-gossip-tunables-without-restart"]
+related: ["026-metrics-observability", "099-when-the-clock-says-tomorrow", "102-gossip-tunables-without-restart", "112-lease-timeout-tells-the-truth"]
 difficulty: "intermediate"
 pattern: "probe-basis-visible"
 teaches:
