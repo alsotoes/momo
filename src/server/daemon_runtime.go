@@ -430,6 +430,7 @@ func (rt *daemonRuntime) startCluster(ctx context.Context) bool {
 		})
 		rt.gossip.SetPlacementObserver(rt.observePeerPlacement)
 		rt.metrics.SetGossipTunables(rt.gossip.Tunables)
+		rt.metrics.SetGossipHeartbeatStats(rt.gossip.HeartbeatStats)
 		rt.metrics.SetReloadTunables(rt.applyTunablesPatch)
 		if st := rt.gossip.PhiStatus(); st.Mode != p2p.PhiModeOff {
 			rt.metrics.SetPhiStatus(rt.gossip.PhiStatus)

@@ -17,6 +17,7 @@ related:
   - 018-adaptive-scaling-peer-quality
   - 030-external-s3-client-replication-downgrade
   - 032-r5-metrics-phases-2-4
+  - 116-smaller-heartbeats-without-breaking-old-peers
 ---
 Momo's cluster has no leader. Nothing decides which machines exist, which are
 healthy, or where data belongs. Every node runs the same membership logic and

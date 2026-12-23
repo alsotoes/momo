@@ -194,6 +194,10 @@ type MetricsCollector struct {
 	// snapshot (#1449). Nil renders zero gauges and omits the health block.
 	gossipTunables func() p2p.GossipTunables
 
+	// gossipHeartbeatStats optionally supplies heartbeat compression counters
+	// (#1618). Nil renders zero counters.
+	gossipHeartbeatStats func() p2p.HeartbeatStats
+
 	// phiStatus optionally supplies the phi-accrual failure detector status
 	// (#1459). Nil renders zero gauges/counters and omits the health block.
 	phiStatus func() p2p.PhiStatus
@@ -312,6 +316,39 @@ func (m *MetricsCollector) SetConnectionCapacity(fn func() ConnectionCapacityInf
 // SetGossipTunables installs the gossip/SWIM tunables provider (#1449).
 func (m *MetricsCollector) SetGossipTunables(fn func() p2p.GossipTunables) {
 	m.gossipTunables = fn
+}
+
+// SetGossipHeartbeatStats installs the heartbeat compression counter provider
+// (#1618).
+func (m *MetricsCollector) SetGossipHeartbeatStats(fn func() p2p.HeartbeatStats) {
+	m.gossipHeartbeatStats = fn
+}
+
+// heartbeatStatsNow tolerates a panicking provider (Rule 37).
+func (m *MetricsCollector) heartbeatStatsNow() (st p2p.HeartbeatStats) {
+	if m.gossipHeartbeatStats == nil {
+		return st
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("CRITICAL: panic in gossip heartbeat stats provider: %v", r)
+		}
+	}()
+	return m.gossipHeartbeatStats()
+}
+
+// writeGossipHeartbeatMetrics emits heartbeat compression counters (#1618).
+func (m *MetricsCollector) writeGossipHeartbeatMetrics(w io.Writer) {
+	st := m.heartbeatStatsNow()
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_heartbeat_compressed_total Compressed gossip heartbeats sent.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_heartbeat_compressed_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_heartbeat_compressed_total %d\n", st.Compressed)
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_heartbeat_plain_total Uncompressed gossip heartbeats sent.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_heartbeat_plain_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_heartbeat_plain_total %d\n", st.Plain)
+	_, _ = fmt.Fprintf(w, "# HELP momo_gossip_heartbeat_rejected_total Compressed gossip heartbeats rejected.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE momo_gossip_heartbeat_rejected_total counter\n")
+	_, _ = fmt.Fprintf(w, "momo_gossip_heartbeat_rejected_total %d\n", st.Rejected)
 }
 
 // SetPhiStatus installs the phi-accrual failure detector provider (#1459).
@@ -722,6 +759,7 @@ func (m *MetricsCollector) writeMetrics(w io.Writer) {
 	m.writeMetadataHintMetrics(w)
 	m.writeConnectionCapacityMetrics(w)
 	m.writeGossipTunablesMetrics(w)
+	m.writeGossipHeartbeatMetrics(w)
 	m.writePhiMetrics(w)
 	m.writeAccessHeatMetrics(w)
 	m.writePinMetrics(w)

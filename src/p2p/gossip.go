@@ -161,6 +161,11 @@ type Gossiper struct {
 	drainProvider func() bool
 	// drainObserver learns peers' self-drain state (#1450).
 	drainObserver func(peerID int32, draining bool)
+
+	// #1618 heartbeat compression counters.
+	heartbeatsCompressed atomic.Uint64
+	heartbeatsPlain      atomic.Uint64
+	heartbeatsRejected   atomic.Uint64
 	// placementProvider publishes local placement fingerprint (#1438).
 	placementProvider func() PlacementInfo
 	// placementObserver learns peers' placement fingerprint (#1438).
@@ -517,20 +522,53 @@ func (g *Gossiper) sendHeartbeat() {
 	}
 
 	peerInfos := pm.PeerInfos()
-	payload := &HeartbeatPayload{Peers: peerInfos}
+	payload := &HeartbeatPayload{Peers: peerInfos, Caps: GossipCapHeartbeatGzip}
 	encoded := payload.Encode()
 
-	rpc := &RPC{
+	plainRPC := &RPC{
 		From:    g.cfg.LocalID,
 		Type:    MsgHeartbeat,
 		Payload: encoded,
 	}
+	// #1618: compress once per heartbeat and only for peers that advertised
+	// the capability; older peers keep receiving the plain payload.
+	var gzipRPC *RPC
+	if len(encoded) >= HeartbeatCompressThreshold {
+		if gz, cerr := CompressHeartbeatPayload(encoded); cerr != nil {
+			log.Printf("Gossip heartbeat compression failed: %v", cerr)
+		} else if len(gz) < len(encoded) {
+			gzipRPC = &RPC{From: g.cfg.LocalID, Type: MsgHeartbeatGzip, Payload: gz}
+		}
+	}
 
 	g.broadcastLoad(peers)
 	for _, peer := range peers {
+		rpc := plainRPC
+		if gzipRPC != nil && peer.HasCap(GossipCapHeartbeatGzip) {
+			rpc = gzipRPC
+			g.heartbeatsCompressed.Add(1)
+		} else {
+			g.heartbeatsPlain.Add(1)
+		}
 		if err := g.transport.Send(peer.ID, rpc); err != nil {
 			log.Printf("Gossip heartbeat to peer %d failed: %v (errno=%d)", peer.ID, err, syscall.EHOSTUNREACH)
 		}
+	}
+}
+
+// HeartbeatStats reports heartbeat compression counters (#1618).
+type HeartbeatStats struct {
+	Compressed uint64
+	Plain      uint64
+	Rejected   uint64
+}
+
+// HeartbeatStats returns this gossiper's heartbeat compression counters.
+func (g *Gossiper) HeartbeatStats() HeartbeatStats {
+	return HeartbeatStats{
+		Compressed: g.heartbeatsCompressed.Load(),
+		Plain:      g.heartbeatsPlain.Load(),
+		Rejected:   g.heartbeatsRejected.Load(),
 	}
 }
 
@@ -993,6 +1031,8 @@ func (g *Gossiper) HandleRPC(rpc *RPC) {
 	switch rpc.Type {
 	case MsgHeartbeat:
 		g.handleHeartbeat(rpc)
+	case MsgHeartbeatGzip:
+		g.handleHeartbeatGzip(rpc)
 	case MsgMembership:
 		g.handleMembership(rpc)
 	case MsgSuspect:
@@ -1056,10 +1096,35 @@ func (g *Gossiper) handleHeartbeat(rpc *RPC) {
 		log.Printf("Gossip: failed to decode heartbeat from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
 		return
 	}
+	g.handleHeartbeatPayload(rpc.From, payload)
+}
+
+// handleHeartbeatGzip inflates and processes a compressed heartbeat (#1618).
+// Malformed or oversized compressed payloads are rejected and counted.
+func (g *Gossiper) handleHeartbeatGzip(rpc *RPC) {
+	plain, err := DecompressHeartbeatPayload(rpc.Payload)
+	if err != nil {
+		g.heartbeatsRejected.Add(1)
+		log.Printf("Gossip: rejected compressed heartbeat from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
+		return
+	}
+	payload, err := DecodeHeartbeatPayload(plain)
+	if err != nil {
+		g.heartbeatsRejected.Add(1)
+		log.Printf("Gossip: failed to decode compressed heartbeat from peer %d: %v (errno=%d)", rpc.From, err, syscall.EBADMSG)
+		return
+	}
+	g.handleHeartbeatPayload(rpc.From, payload)
+}
+
+// handleHeartbeatPayload records the sender's advertised gossip capabilities
+// and processes the decoded membership entries (#1618).
+func (g *Gossiper) handleHeartbeatPayload(from int32, payload *HeartbeatPayload) {
+	g.recordSenderCaps(from, payload.Caps)
 
 	if len(payload.Peers) > MaxPeersInHeartbeat {
 		log.Printf("Gossip: heartbeat from peer %d contains %d peers, truncating to %d (errno=%d)",
-			rpc.From, len(payload.Peers), MaxPeersInHeartbeat, syscall.E2BIG)
+			from, len(payload.Peers), MaxPeersInHeartbeat, syscall.E2BIG)
 		payload.Peers = payload.Peers[:MaxPeersInHeartbeat]
 	}
 
@@ -1070,7 +1135,7 @@ func (g *Gossiper) handleHeartbeat(rpc *RPC) {
 		if g.transport.Peers().Get(pi.ID) == nil {
 			peer := NewPeer(pi.ID, pi.Addr)
 			g.transport.Peers().Add(peer)
-			log.Printf("Gossip: discovered new peer %d at %s via heartbeat from %d", pi.ID, pi.Addr, rpc.From)
+			log.Printf("Gossip: discovered new peer %d at %s via heartbeat from %d", pi.ID, pi.Addr, from)
 			g.cbMu.RLock()
 			onJoin := g.onJoin
 			g.cbMu.RUnlock()
@@ -1081,12 +1146,22 @@ func (g *Gossiper) handleHeartbeat(rpc *RPC) {
 		}
 	}
 
-	if peer := g.transport.Peers().Get(rpc.From); peer != nil {
+	if peer := g.transport.Peers().Get(from); peer != nil {
 		g.touchPeer(peer)
 		if peer.State() == PeerStateSuspect || peer.State() == PeerStateOffline {
 			peer.SetState(PeerStateAlive)
-			log.Printf("Gossip: peer %d restored to ALIVE via heartbeat (was %d)", rpc.From, peer.State())
+			log.Printf("Gossip: peer %d restored to ALIVE via heartbeat (was %d)", from, peer.State())
 		}
+	}
+}
+
+// recordSenderCaps learns a peer's advertised gossip capabilities (#1618).
+func (g *Gossiper) recordSenderCaps(from int32, caps uint32) {
+	if caps == 0 {
+		return
+	}
+	if sender := g.transport.Peers().Get(from); sender != nil {
+		sender.SetCaps(caps)
 	}
 }
 
