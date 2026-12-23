@@ -1908,6 +1908,21 @@ func parseP2PPhiConfig(section *ini.Section, cfg *ConfigurationP2P) error {
 	return nil
 }
 
+// parseLeaseTimeout reads [p2p] lease_timeout (#1636): the S3 delete lease
+// path consumes this duration; the native path keeps its caller-supplied
+// operation timeout (#666). Unset keeps the 10s default; values outside
+// 1..3600 fail with EINVAL naming the key.
+func parseLeaseTimeout(section *ini.Section) (int, error) {
+	if !section.HasKey("lease_timeout") {
+		return 10, nil
+	}
+	lease, err := section.Key("lease_timeout").Int()
+	if err != nil || lease < 1 || lease > 3600 {
+		return 0, fmt.Errorf("'lease_timeout' must be an integer between 1 and 3600 seconds: %w", syscall.EINVAL)
+	}
+	return lease, nil
+}
+
 // loadP2PConfig loads the [p2p] section from the configuration.
 func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 	var p2pCfg ConfigurationP2P
@@ -1969,15 +1984,9 @@ func loadP2PConfig(section *ini.Section) (ConfigurationP2P, error) {
 		p2pCfg.ScatterGatherTimeout = 5
 	}
 
-	p2pCfg.LeaseTimeout = 10
-	if section.HasKey("lease_timeout") {
-		// Wired since #1636: the S3 delete lease path consumes this duration;
-		// the native path keeps its caller-supplied operation timeout (#666).
-		lease, lerr := section.Key("lease_timeout").Int()
-		if lerr != nil || lease < 1 || lease > 3600 {
-			return ConfigurationP2P{}, fmt.Errorf("'lease_timeout' must be an integer between 1 and 3600 seconds: %w", syscall.EINVAL)
-		}
-		p2pCfg.LeaseTimeout = lease
+	p2pCfg.LeaseTimeout, err = parseLeaseTimeout(section)
+	if err != nil {
+		return ConfigurationP2P{}, err
 	}
 
 	p2pCfg.TLSCertFile = section.Key("tls_cert_file").String()
