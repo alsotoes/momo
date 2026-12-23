@@ -1698,7 +1698,7 @@ func (m *S3Communicator) releaseTenantQuota(key string, freedSize int64) {
 		return
 	}
 	if qErr := qm.AdjustTenantQuota(m.tenantID, -freedSize, -1); qErr != nil {
-		log.Printf("AUDIT: failed to release tenant quota for %s: %v", common.SanitizeLog(key), qErr)
+		log.Printf("AUDIT: failed to release tenant quota for %s: %v", common.SanitizeLog(key), common.SanitizeLog(qErr.Error()))
 	}
 }
 
@@ -1708,7 +1708,7 @@ func (m *S3Communicator) propagateDelete(key string) {
 		return
 	}
 	if pErr := m.deletePropagator.PropagateDelete(key, 5*time.Second); pErr != nil {
-		log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(key), pErr)
+		log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(key), common.SanitizeLog(pErr.Error()))
 	}
 }
 
@@ -3588,7 +3588,7 @@ func (m *S3Communicator) persistS3Checksum(key, hdr, value, algo string) {
 		}
 	}
 	if err := ps.PutS3Meta(key, headers); err != nil {
-		log.Printf("AUDIT: Error persisting S3 checksum for %s: %v", key, common.SanitizeLog(err.Error()))
+		log.Printf("AUDIT: Error persisting S3 checksum for %s: %v", common.SanitizeLog(key), common.SanitizeLog(err.Error()))
 	}
 }
 
@@ -3624,7 +3624,7 @@ func (m *S3Communicator) aliasCopy(key, srcKey string, rc io.Reader) (common.Fil
 			PutS3Meta(string, map[string]string) error
 		}); ok {
 			if pErr := ps.PutS3Meta(key, srcHeaders); pErr != nil {
-				log.Printf("AUDIT: Error persisting S3 metadata for copy %s: %v", key, pErr)
+				log.Printf("AUDIT: Error persisting S3 metadata for copy %s: %v", common.SanitizeLog(key), common.SanitizeLog(pErr.Error()))
 			}
 		}
 	}
@@ -4011,7 +4011,7 @@ func (m *S3Communicator) deleteBatchKey(bucket, k string) (bool, *s3DeleteError,
 	}
 	if m.deletePropagator != nil {
 		if pErr := m.deletePropagator.PropagateDelete(k, 5*time.Second); pErr != nil {
-			log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(k), pErr)
+			log.Printf("P2P delete propagation for %s partially failed: %v", common.SanitizeLog(k), common.SanitizeLog(pErr.Error()))
 		}
 	}
 	// R10 Phase 3 (#938): fire ObjectRemoved notifications per deleted key.
@@ -4873,7 +4873,7 @@ func (m *S3Communicator) recordMultipartVersion(bucket, key, hash string, size i
 	}
 	vid, rerr := m.versioning.RecordVersion(bucket, key, hash, size)
 	if rerr != nil {
-		log.Printf("AUDIT: failed to record multipart version for %s: %v", key, rerr)
+		log.Printf("AUDIT: failed to record multipart version for %s: %v", common.SanitizeLog(key), common.SanitizeLog(rerr.Error()))
 		return ""
 	}
 	return vid

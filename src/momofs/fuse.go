@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alsotoes/momo/src/common"
 	"io"
 	"log"
 	"path"
@@ -170,7 +171,7 @@ func toFuseErr(p string, err error) syscall.Errno {
 	if errors.As(err, &errno) {
 		return errno
 	}
-	log.Printf("momofs: fuse op %s: %v", p, err)
+	log.Printf("momofs: fuse op %s: %v", common.SanitizeLog(p), common.SanitizeLog(err.Error()))
 	return syscall.EIO
 }
 

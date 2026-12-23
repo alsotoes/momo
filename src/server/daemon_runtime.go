@@ -792,7 +792,7 @@ func (rt *daemonRuntime) readMetadata(comm transport.Communicator, remoteAddr st
 
 	// 🛡️ Sentinel: Sanitize Hash immediately to prevent path traversal in all downstream consumers.
 	if meta.Hash == "" || strings.Contains(meta.Hash, ".") || strings.Contains(meta.Hash, "/") || strings.Contains(meta.Hash, "\\") {
-		log.Printf("AUDIT: Invalid hash received from %s: %v", remoteAddr, common.SanitizeLog(meta.Hash))
+		log.Printf("AUDIT: Invalid hash received from %s: %v", common.SanitizeLog(remoteAddr), common.SanitizeLog(meta.Hash))
 		// ⚡ Bolt: Map to syscall.EBADMSG for POSIX compliance.
 		rt.metrics.IncErrors()
 		return meta, "", "", "", false
@@ -806,7 +806,7 @@ func (rt *daemonRuntime) readMetadata(comm transport.Communicator, remoteAddr st
 		return meta, "", "", "", false
 	}
 	if err := common.ValidatePath(rawFileName); err != nil {
-		log.Printf("AUDIT: Invalid filename received from %s: %v", remoteAddr, common.SanitizeLog(rawFileName))
+		log.Printf("AUDIT: Invalid filename received from %s: %v", common.SanitizeLog(remoteAddr), common.SanitizeLog(rawFileName))
 		rt.metrics.IncErrors()
 		return meta, "", "", "", false
 	}
@@ -850,7 +850,7 @@ func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, rem
 	// ⚡ Bolt: Content-Addressable Deduplication Check.
 	exists, err := rt.store.Has(meta.Hash)
 	if err != nil {
-		log.Printf("AUDIT: Storage error checking hash %s: %v", meta.Hash, common.SanitizeLog(err.Error()))
+		log.Printf("AUDIT: Storage error checking hash %s: %v", common.SanitizeLog(meta.Hash), common.SanitizeLog(err.Error()))
 		rt.metrics.IncErrors()
 		return false, false
 	}
@@ -867,7 +867,7 @@ func (rt *daemonRuntime) announceMetadataStatus(comm transport.Communicator, rem
 	status := transport.MetadataStatusSendPayload
 	if canDedup {
 		// ⚡ Bolt: Deduplication hit. Just update metadata mapping without reading payload.
-		log.Printf("AUDIT: Deduplication hit for %s (hash: %s)", remoteAddr, meta.Hash)
+		log.Printf("AUDIT: Deduplication hit for %s (hash: %s)", common.SanitizeLog(remoteAddr), common.SanitizeLog(meta.Hash))
 		rt.metrics.IncDedupHits()
 		status = transport.MetadataStatusSkipPayload
 	}
@@ -896,7 +896,7 @@ func (rt *daemonRuntime) ingest(comm transport.Communicator, req ingestRequest) 
 	}
 	placement, err := rt.cmap.Placement(meta.Hash, factor)
 	if err != nil {
-		log.Printf("AUDIT: Placement failed for %s: %v", meta.Hash, err)
+		log.Printf("AUDIT: Placement failed for %s: %v", common.SanitizeLog(meta.Hash), common.SanitizeLog(err.Error()))
 		rt.metrics.IncErrors()
 		return false
 	}
@@ -995,7 +995,7 @@ func (j *replicationJob) storeLocally() bool {
 		var err error
 		applied, err = putWithTimestamp(j.rt.store, j.storageKey, j.meta.Hash, j.meta.Size, j.remotePath, nil, j.finalTs)
 		if err != nil {
-			log.Printf("AUDIT: Error updating metadata for %s from %s: %v", j.fileName, j.remoteAddr, common.SanitizeLog(err.Error()))
+			log.Printf("AUDIT: Error updating metadata for %s from %s: %v", common.SanitizeLog(j.fileName), common.SanitizeLog(j.remoteAddr), common.SanitizeLog(err.Error()))
 			j.rt.metrics.IncErrors()
 			return false
 		}
@@ -1009,7 +1009,7 @@ func (j *replicationJob) storeLocally() bool {
 		}
 	}
 	if !applied {
-		log.Printf("AUDIT: Ignored stale overwrite for %s from %s (finalTs=%d)", common.SanitizeLog(j.storageKey), j.remoteAddr, j.finalTs)
+		log.Printf("AUDIT: Ignored stale overwrite for %s from %s (finalTs=%d)", common.SanitizeLog(j.storageKey), common.SanitizeLog(j.remoteAddr), j.finalTs)
 		return true
 	}
 	persistS3Meta(j.rt.store, j.storageKey, j.meta)
@@ -1173,7 +1173,7 @@ func (t *forwardTracker) wait(mc *MetricsCollector, fileName string) {
 	case <-done:
 		// all forwarders completed
 	case <-time.After(deadline):
-		log.Printf("AUDIT: Replication forwarding timed out after %v for %s", deadline, fileName)
+		log.Printf("AUDIT: Replication forwarding timed out after %v for %s", deadline, common.SanitizeLog(fileName))
 		mc.IncErrors()
 		t.fail()
 	}

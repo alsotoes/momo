@@ -14,6 +14,10 @@ import (
 	"github.com/alsotoes/momo/src/common"
 )
 
+// marshalMultipartManifest is a seam so the unreachable json.Marshal error path
+// stays testable without changing production behavior.
+var marshalMultipartManifest = json.Marshal
+
 // multipartManifestName is the per-upload manifest inside its spill directory. It
 // is what makes an in-flight upload survive a daemon restart (issue #1371).
 const multipartManifestName = "manifest.json"
@@ -63,13 +67,13 @@ func writeManifest(uploadID string, up *multipartUpload) {
 	}
 	up.mu.Unlock()
 
-	data, err := json.Marshal(manifest)
+	data, err := marshalMultipartManifest(manifest)
 	if err != nil {
-		log.Printf("AUDIT: multipart manifest marshal failed for %s: %v", uploadID, err)
+		log.Printf("AUDIT: multipart manifest marshal failed for %s: %v", common.SanitizeLog(uploadID), common.SanitizeLog(err.Error()))
 		return
 	}
 	if err := writeAtomic(filepath.Join(dir, multipartManifestName), data); err != nil {
-		log.Printf("AUDIT: multipart manifest write failed for %s: %v", uploadID, err)
+		log.Printf("AUDIT: multipart manifest write failed for %s: %v", common.SanitizeLog(uploadID), common.SanitizeLog(err.Error()))
 	}
 }
 

@@ -126,7 +126,7 @@ func (s *CASStore) DispatchNotification(bucket, key, versionID string, eventType
 			continue
 		}
 		if derr := dispatchToTarget(rule, bucket, key, versionID, eventType, webhookDispatchOptions{now: now, retryMax: retryMax, allowPrivate: s.notifyAllowPrivate.Load()}); derr != nil {
-			log.Printf("AUDIT: notification rule %s delivery failed for %s: %v", rule.ID, key, common.SanitizeLog(derr.Error()))
+			log.Printf("AUDIT: notification rule %s delivery failed for %s: %v", common.SanitizeLog(rule.ID), common.SanitizeLog(key), common.SanitizeLog(derr.Error()))
 			out.Failed++
 			continue
 		}
