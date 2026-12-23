@@ -299,13 +299,18 @@ func (vbs *VolumeBlobStore) payloadLimit() int64 {
 // needleCRC computes the CRC32C over the full needle frame
 // (Magic || Length || Hash || Flags || Payload), matching readNeedle.
 func needleCRC(hashBytes [32]byte, payload []byte) uint32 {
-	frame := make([]byte, NeedleHeaderSize+len(payload))
-	binary.BigEndian.PutUint32(frame[0:4], uint32(NeedleMagic))
-	binary.BigEndian.PutUint32(frame[4:8], uint32(len(payload)))
-	copy(frame[8:40], hashBytes[:])
-	binary.BigEndian.PutUint16(frame[40:42], uint16(NeedleFlagNone))
-	copy(frame[42:42+len(payload)], payload)
-	return crc32.Checksum(frame, crc32.MakeTable(crc32.Castagnoli))
+	h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
+	var word [4]byte
+	binary.BigEndian.PutUint32(word[:], uint32(NeedleMagic))
+	_, _ = h.Write(word[:])
+	binary.BigEndian.PutUint32(word[:], uint32(len(payload)))
+	_, _ = h.Write(word[:])
+	_, _ = h.Write(hashBytes[:])
+	var flags [2]byte
+	binary.BigEndian.PutUint16(flags[:], uint16(NeedleFlagNone))
+	_, _ = h.Write(flags[:])
+	_, _ = h.Write(payload)
+	return h.Sum32()
 }
 
 // reserveNeedleSlot returns the active volume plus the write offset, rolling

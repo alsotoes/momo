@@ -123,3 +123,18 @@ func TestPeer_Touch(t *testing.T) {
 		t.Errorf("Touch did not update LastSeen: first=%v, second=%v", first, second)
 	}
 }
+
+func TestRPCEncodeRejectsOversizedPayload(t *testing.T) {
+	oversize := &RPC{From: 1, Type: MsgHeartbeat, Payload: make([]byte, maxRPCPayloadSize+1)}
+	if got := oversize.Encode(); got != nil {
+		t.Fatalf("expected nil for oversized RPC, got %d bytes", len(got))
+	}
+	limit := &RPC{From: 1, Type: MsgHeartbeat, Payload: make([]byte, maxRPCPayloadSize)}
+	if got := limit.Encode(); got == nil || len(got) != 4+maxPayloadSize {
+		t.Fatalf("expected maximum RPC frame, got %d bytes", len(got))
+	}
+	var nilRPC *RPC
+	if nilRPC.Encode() != nil {
+		t.Fatal("nil RPC must encode to nil")
+	}
+}
