@@ -27,7 +27,7 @@ None documented.
 
 ## References
 - Issue: #1578
-- PR: 
+- PR: #1681
 - Spec: `openspec/changes/snapshot-routes-v1/`
 - Blog: docs/blog/posts/114-snapshot-routes-where-the-client-is.md
 

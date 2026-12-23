@@ -5,11 +5,11 @@ github_issue_title: "feat(s3): expose per-bucket metadata snapshots through S3/H
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, severity:low, design]
-github_pr_id:
+github_pr_id: 1681
 ---
 # Change: Expose Bucket Snapshots Through the S3 Gateway
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1681
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1578, https://github.com/alsotoes/momo/issues/1441, https://github.com/alsotoes/momo/issues/1457
 
