@@ -1123,20 +1123,10 @@ func (m *S3Communicator) handleGetBucketConfigRoutes(q url.Values, bucket string
 		code, ts, err := m.handleGetLifecycle(bucket)
 		return true, code, ts, err
 	}
-	// #1578: per-bucket metadata snapshots list.
-	if _, hasSnapshots := q["snapshots"]; hasSnapshots {
-		if m.snapshots == nil {
-			return true, 0, 0, m.rejectSnapshotsUnsupported(bucket)
-		}
-		code, ts, err := m.handleGetSnapshots(bucket)
+	if handled, code, ts, err := m.handleSnapshotsRoute(http.MethodGet, q, bucket); handled {
 		return true, code, ts, err
 	}
-	// R10 Phase 3 (#938): bucket notification configuration.
-	if _, hasNotification := q["notification"]; hasNotification {
-		if m.notification == nil {
-			return true, 0, 0, m.rejectNotificationUnsupported(bucket)
-		}
-		code, ts, err := m.handleGetNotification(bucket)
+	if handled, code, ts, err := m.handleGetNotificationRoute(q, bucket); handled {
 		return true, code, ts, err
 	}
 	// R10 Phase 4 (#938): bucket object-lock configuration.
@@ -1148,6 +1138,18 @@ func (m *S3Communicator) handleGetBucketConfigRoutes(q url.Values, bucket string
 		return true, code, ts, err
 	}
 	return false, 0, 0, nil
+}
+
+// handleGetNotificationRoute dispatches GET /{bucket}?notification.
+func (m *S3Communicator) handleGetNotificationRoute(q url.Values, bucket string) (bool, int, int64, error) {
+	if _, hasNotification := q["notification"]; !hasNotification {
+		return false, 0, 0, nil
+	}
+	if m.notification == nil {
+		return true, 0, 0, m.rejectNotificationUnsupported(bucket)
+	}
+	code, ts, err := m.handleGetNotification(bucket)
+	return true, code, ts, err
 }
 
 func (m *S3Communicator) handleS3ListObjects(req *http.Request, q url.Values, bucket string) (int, int64, error) {
@@ -1910,12 +1912,7 @@ func (m *S3Communicator) handlePutBucketConfigRoutes(req *http.Request, q url.Va
 		code, ts, err := m.handlePutLifecycle(req, bucket)
 		return true, code, ts, err
 	}
-	// #1578: PUT /{bucket}?snapshot — create a bucket metadata snapshot.
-	if _, hasSnapshot := q["snapshot"]; hasSnapshot {
-		if m.snapshots == nil {
-			return true, 0, 0, m.rejectSnapshotsUnsupported(bucket)
-		}
-		code, ts, err := m.handlePutSnapshot(bucket)
+	if handled, code, ts, err := m.handleSnapshotsRoute(http.MethodPut, q, bucket); handled {
 		return true, code, ts, err
 	}
 	// R10 Phase 3 (#938): PUT /{bucket}?notification — set bucket notification.

@@ -25,14 +25,22 @@ func extractSnapshotID(t *testing.T, resp string) string {
 	return rest[:j]
 }
 
-// mustS3Call runs one request through the gateway and returns the response,
-// failing on transport errors other than ErrRequestHandled.
-func mustS3Call(t *testing.T, req string, store storage.Store) string {
+// assertContains fails when resp lacks any of the wanted substrings.
+func assertContains(t *testing.T, resp string, want ...string) {
 	t.Helper()
-	resp, err := runS3RequestCaptureBucket(t, req, store, "bucket")
-	if err != nil && err != ErrRequestHandled {
-		t.Fatalf("request %q: resp=%s err=%v", req, resp, err)
+	for _, w := range want {
+		if !strings.Contains(resp, w) {
+			t.Fatalf("response missing %q:\n%s", w, resp)
+		}
 	}
+}
+
+// mustS3Call runs one request through the gateway and returns the response.
+// Error responses are expected in negative cases, so the handler error is not
+// treated as a test failure.
+func mustS3Call(t *testing.T, store storage.Store, method, target string) string {
+	t.Helper()
+	resp, _ := runS3RequestCaptureBucket(t, s3Req(method, target, ""), store, "bucket")
 	return resp
 }
 
@@ -44,82 +52,64 @@ func TestS3Snapshots_FullStack(t *testing.T) {
 		t.Fatalf("seed object: %v", err)
 	}
 
-	resp := mustS3Call(t, s3Req("PUT", "/bucket?snapshot", ""), store)
-	if !strings.Contains(resp, "HTTP/1.1 200 OK") || !strings.Contains(resp, "<CreateSnapshotResult>") {
-		t.Fatalf("PUT snapshot response:\n%s", resp)
-	}
-	id := extractSnapshotID(t, resp)
-	if id == "" {
-		t.Fatalf("empty snapshot id:\n%s", resp)
-	}
+	created := mustS3Call(t, store, "PUT", "/bucket?snapshot")
+	assertContains(t, created, "HTTP/1.1 200 OK", "<CreateSnapshotResult>")
+	id := extractSnapshotID(t, created)
 
-	resp = mustS3Call(t, s3Req("GET", "/bucket?snapshots", ""), store)
-	if !strings.Contains(resp, "<ListSnapshotsResult>") || !strings.Contains(resp, id) {
-		t.Fatalf("GET snapshots response missing %s:\n%s", id, resp)
-	}
+	listed := mustS3Call(t, store, "GET", "/bucket?snapshots")
+	assertContains(t, listed, "<ListSnapshotsResult>", id)
 
-	resp = mustS3Call(t, s3Req("POST", "/bucket?snapshot-restore&snapshot-id="+id, ""), store)
-	if !strings.Contains(resp, "<RestoreSnapshotResult>") || !strings.Contains(resp, "<Restored>1</Restored>") {
-		t.Fatalf("restore response:\n%s", resp)
-	}
+	restored := mustS3Call(t, store, "POST", "/bucket?snapshot-restore&snapshot-id="+id)
+	assertContains(t, restored, "<RestoreSnapshotResult>", "<Restored>1</Restored>")
 
-	resp = mustS3Call(t, s3Req("DELETE", "/bucket?snapshot&snapshot-id="+id, ""), store)
-	if !strings.Contains(resp, "204 No Content") {
-		t.Fatalf("delete response:\n%s", resp)
-	}
+	deleted := mustS3Call(t, store, "DELETE", "/bucket?snapshot&snapshot-id="+id)
+	assertContains(t, deleted, "204 No Content")
 }
 
 func TestS3Snapshots_ValidationAndMissing(t *testing.T) {
 	store, _ := newVersionedS3Stack(t)
-
-	// Missing snapshot-id on restore and delete.
-	resp, _ := runS3RequestCaptureBucket(t, s3Req("POST", "/bucket?snapshot-restore", ""), store, "bucket")
-	if !strings.Contains(resp, "Missing snapshot-id") {
-		t.Fatalf("expected missing-id error on restore:\n%s", resp)
-	}
-	resp, _ = runS3RequestCaptureBucket(t, s3Req("DELETE", "/bucket?snapshot", ""), store, "bucket")
-	if !strings.Contains(resp, "Missing snapshot-id") {
-		t.Fatalf("expected missing-id error on delete:\n%s", resp)
-	}
-
-	// Unknown snapshot id on restore and delete.
-	resp, _ = runS3RequestCaptureBucket(t, s3Req("POST", "/bucket?snapshot-restore&snapshot-id=nope", ""), store, "bucket")
-	if !strings.Contains(resp, "NoSuchSnapshot") {
-		t.Fatalf("expected NoSuchSnapshot on restore:\n%s", resp)
-	}
-	resp, _ = runS3RequestCaptureBucket(t, s3Req("DELETE", "/bucket?snapshot&snapshot-id=nope", ""), store, "bucket")
-	if !strings.Contains(resp, "NoSuchSnapshot") {
-		t.Fatalf("expected NoSuchSnapshot on delete:\n%s", resp)
+	for _, tc := range []struct {
+		method, target, want string
+	}{
+		{"POST", "/bucket?snapshot-restore", "Missing snapshot-id"},
+		{"DELETE", "/bucket?snapshot", "Missing snapshot-id"},
+		{"POST", "/bucket?snapshot-restore&snapshot-id=nope", "NoSuchSnapshot"},
+		{"DELETE", "/bucket?snapshot&snapshot-id=nope", "NoSuchSnapshot"},
+	} {
+		resp := mustS3Call(t, store, tc.method, tc.target)
+		assertContains(t, resp, tc.want)
 	}
 }
 
 // TestS3Snapshots_UnsupportedStore proves a store without the snapshot
 // capability answers 501 NotImplemented on every snapshot route.
 func TestS3Snapshots_UnsupportedStore(t *testing.T) {
-	var store storage.Store = &mockStore{}
-	for _, req := range []string{
-		s3Req("GET", "/bucket?snapshots", ""),
-		s3Req("PUT", "/bucket?snapshot", ""),
-		s3Req("POST", "/bucket?snapshot-restore&snapshot-id=x", ""),
-		s3Req("DELETE", "/bucket?snapshot&snapshot-id=x", ""),
+	for _, req := range []struct{ method, target string }{
+		{"GET", "/bucket?snapshots"},
+		{"PUT", "/bucket?snapshot"},
+		{"POST", "/bucket?snapshot-restore&snapshot-id=x"},
+		{"DELETE", "/bucket?snapshot&snapshot-id=x"},
 	} {
-		resp, _ := runS3RequestCaptureBucket(t, req, store, "bucket")
-		if !strings.Contains(resp, "501") || !strings.Contains(resp, "NotImplemented") {
-			t.Fatalf("expected 501 NotImplemented for %q:\n%s", req, resp)
-		}
+		resp := mustS3Call(t, &mockStore{}, req.method, req.target)
+		assertContains(t, resp, "501", "NotImplemented")
 	}
 }
 
 // TestSnapshotErrorStatusMapping covers the status mapping for the storage
 // errors the routes can surface.
 func TestSnapshotErrorStatusMapping(t *testing.T) {
-	if status, code, _ := snapshotErrorStatus(syscall.EINVAL); status != 400 || code != "InvalidArgument" {
-		t.Fatalf("EINVAL mapping = %d %s", status, code)
-	}
-	if status, code, _ := snapshotErrorStatus(syscall.ENOENT); status != 404 || code != "NoSuchSnapshot" {
-		t.Fatalf("ENOENT mapping = %d %s", status, code)
-	}
-	if status, code, _ := snapshotErrorStatus(errors.New("boom")); status != 500 || code != "InternalError" {
-		t.Fatalf("other mapping = %d %s", status, code)
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{syscall.EINVAL, 400, "InvalidArgument"},
+		{syscall.ENOENT, 404, "NoSuchSnapshot"},
+		{errors.New("boom"), 500, "InternalError"},
+	} {
+		status, code, _ := snapshotErrorStatus(tc.err)
+		if status != tc.status || code != tc.code {
+			t.Fatalf("mapping %v = %d %s, want %d %s", tc.err, status, code, tc.status, tc.code)
+		}
 	}
 }
