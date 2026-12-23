@@ -30,7 +30,7 @@ None documented.
 
 ## References
 - Issue: #1635
-- PR: 
+- PR: #1684
 - Spec: `openspec/changes/bolt-pheromone-atomics-v1/`
 - Blog: 
 

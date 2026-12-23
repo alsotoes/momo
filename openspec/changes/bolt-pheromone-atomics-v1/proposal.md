@@ -5,11 +5,11 @@ github_issue_title: "perf(momofs): complete remaining Bolt hot-path items (B1/B3
 github_issue_state: OPEN
 github_issue_assignee: alsotoes
 github_issue_labels: [enhancement, automation, testing, severity:low, design]
-github_pr_id:
+github_pr_id: 1684
 ---
 # Change: Lock-Free Pheromone Trails and Zero-Alloc Ring Lookup (Bolt B1/B3/B7/B8)
 
-**PR:** (filled on merge)
+**PR:** https://github.com/alsotoes/momo/pull/1684
 
 **Related Issues:** https://github.com/alsotoes/momo/issues/1635
 
